@@ -144,6 +144,13 @@ pub struct Seen {
     pub new_session: bool,
 }
 
+/// A world and the player's own tag, independent of the country in view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionIdentity {
+    pub world: usize,
+    pub player_tag: u64,
+}
+
 /// What is known of sessions, and how each thing that happens to them
 /// changes it.
 #[derive(Debug)]
@@ -153,7 +160,7 @@ pub struct Lifecycle {
     /// last begins another.
     number: u64,
     /// The world and the player's own tag the last game frame showed.
-    identity: Option<(usize, u64)>,
+    identity: Option<SessionIdentity>,
     /// The number of the session the last game frame showed.
     framed: u64,
     /// The session going on, by its number.
@@ -199,7 +206,7 @@ impl Lifecycle {
     /// would have ended it: with nothing read or reset since it began, the
     /// player's country changed, and otherwise the game's world was
     /// replaced as at a load.
-    pub fn frame_read(&mut self, identity: (usize, u64)) -> (Seen, Vec<Happening>) {
+    pub fn frame_read(&mut self, identity: SessionIdentity) -> (Seen, Vec<Happening>) {
         self.failing = None;
         if self.identity != Some(identity) {
             self.identity = Some(identity);
@@ -329,12 +336,12 @@ fn tell(happened: Vec<Happening>) {
     }
 }
 
-/// A game's safe frame of the game `world` was read, before what happened
-/// in it is collected: what it shows of sessions. A session is the world and
-/// the player's own tag: a change of the country in view leaves it going on
+/// Record the session seen at a safe frame before collecting changes.
+/// The world and the player's own tag identify the session. Changing
+/// the country in view leaves the session running
 /// (ADR observe-mode-acts-as-the-country-in-view).
-pub fn frame_read(world: usize, own_tag: u64, context_line: impl FnOnce() -> String) -> Seen {
-    let (seen, happened) = lifecycle(|l| l.frame_read((world, own_tag)));
+pub fn frame_read(identity: SessionIdentity, context_line: impl FnOnce() -> String) -> Seen {
+    let (seen, happened) = lifecycle(|l| l.frame_read(identity));
     eu4_harmony_core_base::set_session_number(seen.session);
     tell(happened);
     if seen.new_session {
@@ -420,14 +427,11 @@ pub fn in_game_menu_open(m: &eu4_harmony_core_native::memory::Memory) -> bool {
 }
 
 fn in_game_menu_visible(m: &eu4_harmony_core_native::memory::Memory) -> eu4_harmony_core_base::Result<bool> {
-    use eu4_harmony_core_native::objects::{campaign::classes as campaign_classes, gui::classes as gui_classes, World};
-    let Some(world) = World::current(m)? else {
-        return Ok(false);
-    };
-    let Some(manager) = world.map_manager(m)? else {
-        return Ok(false);
-    };
-    if !manager.is_class(m, campaign_classes::MAP_MANAGER)? {
+    use eu4_harmony_core_native::objects::{campaign::classes as campaign_classes, gui::classes as gui_classes, Application, InGameIdler};
+    // The OS main thread can present while the simulation thread owns the world.
+    let Some(app) = Application::current(m)? else { return Ok(false) };
+    let Some(manager) = InGameIdler::from_addr(app.current_idler(m)?) else { return Ok(false) };
+    if m.ptr(manager.addr())? != m.at(campaign_classes::MAP_MANAGER) {
         return Ok(false);
     }
     let Some(menu) = manager.menu(m)? else {
@@ -526,11 +530,11 @@ mod tests {
     use Happening::*;
 
     /// A world and the player's own tag, as a frame shows them.
-    const SPAIN: (usize, u64) = (0x1000, 1);
-    const FRANCE: (usize, u64) = (0x1000, 2);
-    const OTHER_WORLD: (usize, u64) = (0x2000, 1);
+    const SPAIN: SessionIdentity = SessionIdentity { world: 0x1000, player_tag: 1 };
+    const FRANCE: SessionIdentity = SessionIdentity { world: 0x1000, player_tag: 2 };
+    const OTHER_WORLD: SessionIdentity = SessionIdentity { world: 0x2000, player_tag: 1 };
 
-    fn began(l: &mut Lifecycle, identity: (usize, u64)) -> Vec<Happening> {
+    fn began(l: &mut Lifecycle, identity: SessionIdentity) -> Vec<Happening> {
         l.frame_read(identity).1
     }
 
@@ -653,9 +657,7 @@ mod tests {
     #[test]
     fn in_game_menu_visible_requires_live_menu_and_open_menu_panel() {
         use eu4_harmony_core_native::objects::{
-            campaign::{classes as campaign_classes, globals},
-            gui::classes as gui_classes,
-            GuiWindow, InGameIdler, SubwindowEntry, World,
+            application::globals, campaign::classes as campaign_classes, gui::classes as gui_classes, Application, GuiWindow, InGameIdler, SubwindowEntry,
         };
         use eu4_harmony_core_native::test_image::{Image, Object};
 
@@ -675,9 +677,12 @@ mod tests {
             .u64(GuiWindow::SUBWINDOWS, subwindows.at() as u64)
             .u64(GuiWindow::SUBWINDOWS_END, (subwindows.at() + SubwindowEntry::SIZE * 2) as u64);
         let manager = Object::new(InGameIdler::MENU + 8).u64(0, m.at(campaign_classes::MAP_MANAGER) as u64).u64(InGameIdler::MENU, menu.at() as u64);
-        let world_obj = Object::new(World::MAP_MANAGER + 8).u64(World::MAP_MANAGER, manager.at() as u64);
-        image.u64(globals::WORLD, world_obj.at() as u64);
-
+        image.u64(globals::APP, 0);
+        assert_eq!(in_game_menu_visible(m), Ok(false));
+        let app = Object::new(Application::CURRENT_IDLER + 8).u64(Application::CURRENT_IDLER, 0);
+        image.u64(globals::APP, app.at() as u64);
+        assert_eq!(in_game_menu_visible(m), Ok(false));
+        app.set(Application::CURRENT_IDLER, &(manager.at() as u64).to_le_bytes());
         assert_eq!(in_game_menu_visible(m), Ok(true));
 
         panel.set(GuiWindow::OPEN, &[0]);

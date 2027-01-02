@@ -16,7 +16,33 @@ use eu4_harmony_remote::{
     session::Session,
     time::TimeRequest,
 };
-use std::time::{Duration, Instant};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+/// Unscaled images kept beside a tour's measurements.
+pub(super) fn screenshot(path: &Path) -> Played<Frame> {
+    let bytes = fs::read(path).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+    let (width, height, bgr) = decode_png_bgr(&bytes).map_err(Stop::Failed)?;
+    Ok(Frame { width, height, frame_width: width, frame_height: height, bgr })
+}
+
+pub(super) fn read_table<T: serde::de::DeserializeOwned>(path: &Path) -> Played<Vec<T>> {
+    let text = fs::read_to_string(path).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+    let mut lines = text.lines();
+    let names = lines.next().unwrap_or_default().split('\t').collect::<Vec<_>>();
+    lines
+        .map(|line| {
+            let mut row = serde_json::json!({});
+            for (key, cell) in names.iter().zip(line.split('\t')) {
+                row[*key] = cell.parse::<u64>().map_err(|_| Stop::Failed(format!("invalid measurement {line}")))?.into();
+            }
+            serde_json::from_value(row).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))
+        })
+        .collect()
+}
 
 /// Decoded 24-bit BGR frame returned by `screenshot.take`.
 #[derive(Clone, Debug)]

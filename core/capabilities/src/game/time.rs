@@ -278,7 +278,7 @@ pub fn stop_at(caller: Caller, date: i32) -> GResult<Stop> {
 /// so that the next frame begins no other day, and a window that holds the game
 /// paused too (an event window, a message set to pause) does not let it run on
 /// once it closes.
-pub fn day_passed(m: &Memory, cross_presentation: fn(), has_deferred_events: fn() -> bool) {
+pub fn day_passed(m: &Memory, has_deferred_events: fn() -> bool) {
     if eu4_harmony_core_session::sessions::loading() {
         return;
     }
@@ -287,11 +287,6 @@ pub fn day_passed(m: &Memory, cross_presentation: fn(), has_deferred_events: fn(
     if !advancing {
         return;
     }
-    // Remote-control `advance` is active: acquire the presentation lock on the
-    // simulation thread before reading UI question state or toggling pause so
-    // it cannot race with concurrent OS main-thread L1 drawing. `drawing::day_ends`
-    // releases it immediately afterward.
-    cross_presentation();
     let ctx = match world_context_any(m) {
         Ok(ctx) => ctx,
         Err(e) => {

@@ -14,7 +14,7 @@
 //! Both lookups take a whole character and move the index over it; the
 //! measuring pass also appends the rest of its bytes to the word, ends the
 //! word after a non-ASCII character a line may break after, and on the OS main
-//! thread (outside an active D3D9 scene or prepared/L1 draw pass) grows an
+//! thread (outside an active D3D9 scene or prepared draw pass) grows an
 //! overflowed system font page immediately before `SetRenderTarget`,
 //! `BeginScene`, and UV reads so buttons and tooltips never bake temporary `?`
 //! fallbacks into their cached textures.

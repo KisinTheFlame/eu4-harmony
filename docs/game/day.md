@@ -7,6 +7,7 @@ Dates, speed, daily and monthly work, admitted frames and the state shared betwe
 - [The application, its frame and the idlers](day/frame-and-idlers.md)
 - [Frames inside a day and scheduled work](day/frame-scheduling.md)
 - [The monthly update, and what of it could run on several threads](day/monthly-update.md)
+- [How the simulation reads and changes the interface](day/simulation-interface.md)
 - [The game's random numbers, and drawing them on several threads](day/random.md)
 - [Safe points](day/safe-points.md)
 - [Threads](day/threads.md)

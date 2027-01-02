@@ -2,6 +2,15 @@
 
 Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05, statically (disassembly and scripts over the PE file); the sections up to the last were not tried in the game, and what was tried afterwards is in the last, "What the framework does, and what the game showed". What is marked _inferred_ was concluded from the shape of the code. Localisation texts quoted are the English files'.
 
+## Royal generals
+
+The military page's eligibility checks have different signatures. The
+ruler check at `0x307600` takes two arguments and the consort check at
+`0x307810` takes the country alone. The heir check at `0x307910` takes
+the country, a byte to ignore the modifier, and two optional outputs
+for the reason and detail. A caller asking only for eligibility must
+explicitly pass null pointers in both R8 and R9.
+
 ## The leader object
 
 A leader is 0xa8 bytes, class `0x1cbc1b8` (constructor `0x860fe0`; `NO_LEADER`, the null leader, is made once at `[0x233fec0]` by `0x860ed0`; a real leader answers yes at vtable `+0x50`, the null one no). Its writer (`0x861880`, slot `+0x10`) gives the fields their save keys:
@@ -47,6 +56,33 @@ The four skills are four i32 from `+0x44` in the order siege, maneuver, fire, sh
 - **Tooltip**: `0x145fc70`(…, element name) builds each recruit button's tooltip (`recruit_explorer`, `recruit_conquistador`, `recruit_admiral`, `recruit_general`), calls `0x307370` for the general (`0x1460b4a`), and writes the cost (`RECRUIT_<KIND>_IRO`, "This will cost you $COST$") and the upkeep (`0x3846f0`). The view's update `0xb7caf0` calls `0x307370` four times (`0xb7fe48`, `0xb800fe`, `0xb80504`, `0xb8081a`) to enable the buttons.
 - **Cost**: **`0x951980`(tag by value, spending kind, int, std::string* text)**, whole monarch points (finished by `0x9524d0`), kinds 3 general, 4 admiral, 5 conquistador, 6 explorer. Each starts from an int define times 1000: `PS_BUY_GENERAL` `[0x233f610]` (`0x95207d` `44 69 3d 88 d5 9e 01 e8 03 00 00`), `PS_BUY_ADMIRAL` `[0x233f60c]` (`0x951f23` `44 69 3d de d6 9e 01 e8 03 00 00`), `PS_BUY_CONQUISTADOR` `[0x233f668]` (`0x951c9d` `44 69 3d c0 d9 9e 01 e8 03 00 00`), `PS_BUY_EXPLORER` `[0x233f664]` (`0x951c90` `44 69 3d c9 d9 9e 01 e8 03 00 00`); all 50 in `defines.lua`. Modifiers: `0x14e` for all four (_inferred_ `leader_cost`), `0x133` for a general (_inferred_ `general_cost`), `0x176` for an admiral (_inferred_ `admiral_cost`); with `text` it writes them (`IMPR_FURTHER_MODIFIED_BY`).
 - The empty-ID static inference was subsequently checked: an all-zero ID successfully removed the assigned leader. Other unexamined assignment paths remain outside that test.
+
+### Confirmation and name entry
+
+The military page and the unit picker share `ConfirmAndNameLeaderDialog`
+in `eu3dialog.gui`. The constructor at `0x144a640` uses the Cradle of
+Civilization switch at `0x233ff24` with the usual DLC overrides. Only
+kinds 0 through 3 can be named. For kind 4, mode 0, 1 or 2 converts
+the ruler, heir or consort. Agreement at `0x144a940` dispatches those
+three cases separately. The consort description includes the prestige
+define at `0x233f840`.
+
+The constructor calls `0x15358a0` to exclude reserved characters from
+the editor. On opening or clicking random, `0x144ad00` seeds a private
+generator at `0x14c6f50` from the current time in seconds or the fixed
+seed. It draws once for sex and twice per name, retrying up to 50
+names when the candidate equals the current editor text. The editor
+setter is at slot `+0x80` and redraw is `0x1534bb0`. The tooltips at
+`0x144abe0` use `ND_RANDOM_NAME` and `LEADER_NAME`.
+
+The description at `0x144b000` uses the appropriate
+`CONFIRM_LEADER_DESC_*` text, then a line break and the effects of
+`0x86bff0` in the acting country's scope. This list always includes
+the general recruitment action and adds a kind-specific action for
+kinds 0 through 3. The military tooltip helper at `0xb814c0` calls
+the same list builder and describes the same effects, adding a line
+break only when they produce text. Naming adds another line break and
+`NAME_LEADER_DESCRIPTION` with the rolled pronoun.
 
 ## B. Assigning, removing and dismissing a leader
 

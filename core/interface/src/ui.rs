@@ -11,7 +11,7 @@
 //! state/click handling in `crate::bound_element`.
 use super::{
     bound_element::{self, BoundElement, ElementOps, Hears, LiveElements, Look, Shown},
-    native_gui::{self, Callback},
+    native_gui,
 };
 use eu4_harmony_core_base::{
     hosts::{self, Host},
@@ -199,6 +199,7 @@ struct Binding {
     /// The frame under its button area, which shows while any of the
     /// area's buttons and icons does.
     frame: Option<GuiWindow>,
+    applied_revision: Option<u64>,
 }
 
 /// Which button clicked a mod's button.
@@ -215,9 +216,11 @@ pub struct Click {
 #[derive(Default)]
 struct Ui {
     elements: Elements,
+    selected_army_id: Option<u64>,
+    selection_seq: u64,
+    evaluated_selection_seq: u64,
+    evaluated_army_id: Option<u64>,
     bindings: Vec<Binding>,
-    /// Wrappers of detached bindings; the game may still hold pointers to them.
-    retired: Vec<Callback>,
     clicks: Vec<Click>,
     reported: HashSet<String>,
     /// Set when a binding could not be detached safely; binding stops.
@@ -246,7 +249,20 @@ fn report_once(reported: &mut HashSet<String>, message: String) {
 /// Elements spliced this run, with the extension index that owns each, and
 /// the windows whose button area has a frame.
 pub fn set_elements(elements: Vec<(Element, Option<usize>)>, frames: Vec<Host>) {
-    with_ui(|ui| ui.elements.declare(elements, frames));
+    let changed = with_ui(|ui| {
+        let before = ui.elements.hosted.revision();
+        ui.elements.declare(elements, frames);
+        ui.selection_seq = 0;
+        ui.evaluated_selection_seq = 0;
+        ui.evaluated_army_id = None;
+        for binding in &mut ui.bindings {
+            binding.applied_revision = None;
+        }
+        ui.elements.hosted.revision() != before
+    });
+    if changed {
+        eu4_harmony_core_render::drawing::wake_main_loop();
+    }
 }
 
 trait HostNative: ElementOps {
@@ -366,6 +382,50 @@ fn bind_one(m: &Memory, root: GuiWindow, element: &Element) -> Result<Option<Bou
 }
 
 impl Ui {
+    fn has_army_panel_extensions(&self) -> bool {
+        self.fatal.is_none() && self.elements.declared.iter().any(|d| d.host == Host::ArmyPanel && d.extension.is_some())
+    }
+
+    fn update_selected_army_id(&mut self, id: Option<u64>) -> bool {
+        if self.selected_army_id == id {
+            return false;
+        }
+        self.selected_army_id = id;
+        if self.has_army_panel_extensions() {
+            self.selection_seq = self.selection_seq.wrapping_add(1);
+            return true;
+        }
+        false
+    }
+
+    fn begin_sim_evaluation(&self) -> (u64, Option<u64>) {
+        (self.selection_seq, self.selected_army_id)
+    }
+
+    fn finish_sim_evaluation(&mut self, (seq, army_id): (u64, Option<u64>)) -> bool {
+        let advanced = seq != self.evaluated_selection_seq && seq.wrapping_sub(self.evaluated_selection_seq) < (u64::MAX / 2);
+        if advanced {
+            self.evaluated_selection_seq = seq;
+            if self.selection_seq == seq {
+                self.evaluated_army_id = army_id;
+            }
+            true
+        } else {
+            if self.selection_seq == seq {
+                self.evaluated_army_id = army_id;
+            }
+            false
+        }
+    }
+
+    fn army_panel_extensions_ready(&self, target: Option<u64>, observing: bool) -> bool {
+        let Some(id) = target else { return true };
+        if observing || !self.has_army_panel_extensions() {
+            return true;
+        }
+        self.selected_army_id == Some(id) && self.evaluated_selection_seq == self.selection_seq && self.evaluated_army_id == Some(id)
+    }
+
     /// Detaches every binding `which` selects; their objects must still be alive.
     /// The clicks they heard are taken up first.
     fn detach(&mut self, native: &mut impl HostNative, which: impl Fn(&Binding) -> bool) -> Result<()> {
@@ -373,11 +433,11 @@ impl Ui {
         let (gone, kept) = std::mem::take(&mut self.bindings).into_iter().partition(|b| which(b));
         self.bindings = kept;
         let mut result = Ok(());
-        for mut binding in gone {
+        for binding in gone {
             native.detach_ordering(binding.root);
-            let unlinked = binding.bound.iter_mut().try_for_each(|b| native.unlink(&mut b.element));
-            self.retired.extend(binding.bound.into_iter().filter_map(|b| b.element.retire()));
-            result = result.and(unlinked);
+            for mut b in binding.bound {
+                result = result.and(native.unlink(&mut b.element));
+            }
         }
         result
     }
@@ -397,7 +457,7 @@ impl Ui {
         }
         // Teardown is noticed through the kill hook, so it must be this window's.
         native.check_window_kill(root).map_err(|e| format!("{host:?} {e}"))?;
-        let mut binding = Binding { host, holder, root, bound: Vec::new(), frame: None };
+        let mut binding = Binding { host, holder, root, bound: Vec::new(), frame: None, applied_revision: None };
         if self.elements.frames.contains(&host) {
             match native.bind_frame(root) {
                 Ok(frame) => binding.frame = Some(frame),
@@ -440,7 +500,6 @@ impl Ui {
                 native.detach_ordering(failed.root);
                 for mut b in failed.bound {
                     let _ = native.unlink(&mut b.element);
-                    self.retired.extend(b.element.retire());
                 }
             }
             return Err(e);
@@ -450,8 +509,10 @@ impl Ui {
         Ok(())
     }
 
-    fn apply(&mut self, native: &mut impl HostNative, host: Host) -> Result<()> {
-        let Some(binding) = self.bindings.iter_mut().find(|b| b.host == host) else { return Ok(()) };
+    fn apply(&mut self, native: &mut impl HostNative, host: Host) -> Result<bool> {
+        let rev = self.elements.hosted.revision();
+        let Some(binding) = self.bindings.iter_mut().find(|b| b.host == host) else { return Ok(false) };
+        let mut changed = binding.applied_revision != Some(rev);
         for b in &mut binding.bound {
             let declared = &self.elements.declared[b.index];
             let desired = self.elements.shown_for(declared, &|owner, text| native.resolve_text(owner, text));
@@ -468,9 +529,24 @@ impl Ui {
             }
             if native.frame_open(frame)? != any {
                 native.show_frame(frame, any)?;
+                changed = true;
             }
         }
-        Ok(())
+        binding.applied_revision = Some(rev);
+        Ok(changed)
+    }
+
+    fn reconcile_frame(&mut self, native: &mut impl HostNative, mut valid: impl FnMut(Host, usize, GuiWindow) -> bool) -> bool {
+        let rev = self.elements.hosted.revision();
+        let hosts: Vec<Host> = self.bindings.iter().filter(|b| b.applied_revision != Some(rev) && valid(b.host, b.holder, b.root)).map(|b| b.host).collect();
+        let mut changed = false;
+        for host in hosts {
+            match self.apply(native, host) {
+                Ok(applied) => changed |= applied,
+                Err(e) => report_once(&mut self.reported, e),
+            }
+        }
+        changed
     }
 
     fn retire(&mut self, native: &mut impl HostNative, which: impl Fn(&Binding) -> bool) {
@@ -521,24 +597,28 @@ fn bind_frame(m: &Memory, root: GuiWindow) -> Result<GuiWindow> {
 }
 
 fn panel_after(call: &mut Call) {
-    let m = call.memory();
-    if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !super::in_game(&m) {
+    if !call.faulted() {
+        refresh_army_panel(&call.memory(), call.arg(0));
+    }
+}
+
+pub fn refresh_army_panel(m: &Memory, panel_addr: usize) {
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !super::in_game(m) {
         return;
     }
-    let panel_addr = call.arg(0);
     with_ui(|ui| {
         if ui.fatal.is_some() {
             return;
         }
-        let mut native = GameHost(&m);
+        let mut native = GameHost(m);
         let result = (|| -> Result<()> {
             let panel = ArmyPanel::from_addr(panel_addr).ok_or("unexpected army panel class")?;
-            if !panel.is_class(&m, classes::ARMY_PANEL)? {
+            if !panel.is_class(m, classes::ARMY_PANEL)? {
                 return Err("unexpected army panel class".into());
             }
-            let root = panel.window(&m)?;
+            let root = panel.window(m)?;
             ui.bind(&mut native, Host::ArmyPanel, panel.addr(), root)?;
-            ui.apply(&mut native, Host::ArmyPanel)
+            ui.apply(&mut native, Host::ArmyPanel).map(|_| ())
         })();
         if let Err(e) = result {
             report_once(&mut ui.reported, e);
@@ -552,11 +632,13 @@ fn retire(m: Memory, which: impl Fn(&Binding) -> bool) {
 }
 
 fn panel_destroy(call: &mut Call) {
+    set_selected_army_id(None);
     let panel = call.arg(0);
     retire(call.memory(), |b| b.host == Host::ArmyPanel && b.holder == panel);
 }
 
 fn panel_recreate(call: &mut Call) {
+    set_selected_army_id(None);
     let panel = call.arg(0).checked_sub(ArmyPanel::INTERFACE);
     retire(call.memory(), |b| b.host == Host::ArmyPanel && Some(b.holder) == panel);
 }
@@ -587,17 +669,59 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-pub fn take_clicks() -> Vec<Click> {
+pub fn has_clicks() -> bool {
+    bound_element::has_clicks(Hears::Panels) || with_ui(|ui| !ui.clicks.is_empty())
+}
+
+pub fn poll_clicks(m: &Memory) {
+    if eu4_harmony_core_base::is_main_thread() {
+        with_ui(|ui| ui.hear_clicks(&mut GameHost(m)));
+    }
+}
+
+/// Reconciles live bound host windows whenever [`HostedElements`] advances its
+/// revision, polling button clicks in the same pass. Returns `true` when any
+/// live host window applied a newer desired state.
+pub fn frame(m: &Memory) -> bool {
+    if !eu4_harmony_core_base::is_main_thread() {
+        return false;
+    }
+    let in_game = super::in_game(m);
     with_ui(|ui| {
-        if let Some(m) = eu4_harmony_core_native::memory() {
-            ui.hear_clicks(&mut GameHost(m));
+        let mut native = GameHost(m);
+        ui.hear_clicks(&mut native);
+        if !in_game || ui.fatal.is_some() {
+            return false;
         }
-        std::mem::take(&mut ui.clicks)
+        ui.reconcile_frame(&mut native, |host, holder, root| match host {
+            Host::ArmyPanel => {
+                let Some(panel) = ArmyPanel::from_addr(holder) else { return false };
+                panel.is_class(m, classes::ARMY_PANEL).unwrap_or(false)
+                    && panel.window(m).ok().flatten() == Some(root)
+                    && root.is_class(m, classes::WINDOW).unwrap_or(false)
+                    && !root.dead(m).unwrap_or(true)
+            }
+        })
     })
 }
 
+pub fn take_clicks() -> Vec<Click> {
+    if let Some(m) = eu4_harmony_core_native::memory().filter(|_| eu4_harmony_core_base::is_main_thread()) {
+        poll_clicks(m);
+    }
+    with_ui(|ui| std::mem::take(&mut ui.clicks))
+}
+
 pub fn set_element(extension: usize, name: &str, value: eu4_harmony_lua::Element) -> Result<()> {
-    with_ui(|ui| ui.elements.hosted.set(extension, name, value))
+    let (res, changed) = with_ui(|ui| {
+        let before = ui.elements.hosted.revision();
+        let res = ui.elements.hosted.set(extension, name, value);
+        (res, ui.elements.hosted.revision() != before)
+    });
+    if changed {
+        eu4_harmony_core_render::drawing::wake_main_loop();
+    }
+    res
 }
 
 pub fn tooltip(extension: usize, name: &str) -> Result<eu4_harmony_lua::Text> {
@@ -607,22 +731,70 @@ pub fn tooltip(extension: usize, name: &str) -> Result<eu4_harmony_lua::Text> {
 /// Forgets what a reloaded extension set on its elements: its new code sets
 /// them again.
 pub fn forget_extension(extension: usize) {
-    with_ui(|ui| ui.elements.hosted.forget(extension));
+    let changed = with_ui(|ui| {
+        let before = ui.elements.hosted.revision();
+        ui.elements.hosted.forget(extension);
+        ui.elements.hosted.revision() != before
+    });
+    if changed {
+        eu4_harmony_core_render::drawing::wake_main_loop();
+    }
 }
 
 /// Hides everything a stopped extension added.
 pub fn hide_extension(extension: usize) {
-    with_ui(|ui| ui.elements.hosted.hide(extension));
+    let changed = with_ui(|ui| {
+        let before = ui.elements.hosted.revision();
+        ui.elements.hosted.hide(extension);
+        ui.elements.hosted.revision() != before
+    });
+    if changed {
+        eu4_harmony_core_render::drawing::wake_main_loop();
+    }
 }
 
-/// Outcome of reading the native army pointer shown in the open single-army panel.
+/// The GUI identifies the army it displays without retaining a unit pointer.
+pub fn set_selected_army_id(id: Option<u64>) {
+    let wake_sim = with_ui(|ui| ui.update_selected_army_id(id));
+    if wake_sim {
+        eu4_harmony_core_render::drawing::wake_sim_for_safe_point();
+    }
+}
+
+pub fn needs_sim_safe_point() -> bool {
+    with_ui(|ui| ui.has_army_panel_extensions() && ui.selection_seq != ui.evaluated_selection_seq)
+}
+
+pub fn begin_sim_evaluation() -> (u64, Option<u64>) {
+    with_ui(|ui| ui.begin_sim_evaluation())
+}
+
+pub fn finish_sim_evaluation(eval: (u64, Option<u64>)) {
+    let evaluated_new_selection = with_ui(|ui| ui.finish_sim_evaluation(eval));
+    if evaluated_new_selection {
+        eu4_harmony_core_render::drawing::request_gui_panel_pass();
+    }
+}
+
+pub fn army_panel_extensions_ready(target: Option<u64>, observing: bool) -> bool {
+    with_ui(|ui| ui.army_panel_extensions_ready(target, observing))
+}
+
+/// The army shown in the open single-army panel.
 pub enum SelectedArmyPanel {
     Open(usize),
+    OpenId(u64),
     NotOpen,
 }
 
-/// The native army object shown in the open single-army panel, if open.
+/// Only the native path needs to inspect the window and its controller.
 pub fn selected_army_ptr(m: &Memory) -> Result<SelectedArmyPanel> {
+    if let Some(id) = with_ui(|ui| ui.selected_army_id) {
+        return Ok(SelectedArmyPanel::OpenId(id));
+    }
+    if eu4_harmony_core_render::drawing::panels::uses_ordered_inputs() {
+        return Ok(SelectedArmyPanel::NotOpen);
+    }
     let Some((panel_addr, root)) = with_ui(|ui| ui.bindings.iter().find(|b| b.host == Host::ArmyPanel).map(|b| (b.holder, b.root))) else {
         return Ok(SelectedArmyPanel::NotOpen);
     };
@@ -876,7 +1048,7 @@ mod tests {
         assert!(ui.bindings.is_empty());
         assert_eq!(host.detached_roots, [root]);
         assert_eq!(host.unlinked, [go_obj, glow_obj, note_obj]);
-        assert_eq!(ui.retired.len(), 1);
+        assert!(native_gui::retired_callbacks().is_empty());
 
         // Next update succeeds cleanly and is idempotent on identical (holder, root).
         ui.bind(&mut host, Host::ArmyPanel, 0x500, Some(root)).unwrap();
@@ -911,7 +1083,54 @@ mod tests {
         // Failing to unlink on retire latches fatal and triggers notice fallback.
         host.fail_unlink_on = Some(go_obj);
         ui.retire(&mut host, |b| b.root == root);
+        assert_eq!(native_gui::retired_callbacks(), [(go_obj, ctx)]);
+        native_gui::button_destroyed(go_obj);
         assert!(ui.fatal.as_ref().is_some_and(|e| e.contains("unlink failed")));
         assert_eq!(host.notices.len(), 1);
+    }
+
+    #[test]
+    fn army_panel_extension_readiness_and_versioned_reconciliation() {
+        let mut ui = Ui::default();
+        // Without declared ArmyPanel extension elements, readiness never blocks.
+        assert!(!ui.update_selected_army_id(Some(42)));
+        assert!(ui.army_panel_extensions_ready(Some(42), false));
+
+        ui.elements.declare(vec![(element("go", ElementKind::Button, true), Some(0))], vec![Host::ArmyPanel]);
+        ui.selected_army_id = None;
+
+        // Selecting an army requires a matching simulation evaluation unless observing.
+        assert!(ui.update_selected_army_id(Some(42)));
+        assert!(!ui.update_selected_army_id(Some(42)), "idempotent selection does not re-trigger");
+        assert!(!ui.army_panel_extensions_ready(Some(42), false));
+        assert!(ui.army_panel_extensions_ready(Some(42), true), "observer mode never blocks single_unitpanel");
+        assert!(ui.army_panel_extensions_ready(None, false));
+
+        // Mid-evaluation switch from 42 -> 99 must not mark 99 ready when 42 finishes.
+        let eval_42 = ui.begin_sim_evaluation();
+        assert!(ui.update_selected_army_id(Some(99)));
+        assert!(ui.finish_sim_evaluation(eval_42));
+        assert!(!ui.army_panel_extensions_ready(Some(99), false));
+
+        let eval_99 = ui.begin_sim_evaluation();
+        ui.elements.hosted.set(0, "go", eu4_harmony_lua::Element::Visible(true)).unwrap();
+        assert!(ui.finish_sim_evaluation(eval_99));
+        assert!(ui.army_panel_extensions_ready(Some(99), false));
+        assert!(!ui.finish_sim_evaluation(eval_99), "duplicate evaluation does not re-wake");
+
+        // Initial bind applies revision; steady-state reconcile skips until revision advances.
+        let mut host = RecordingHost::default();
+        host.objects.insert("eu4harmony_m_go".into(), 0x2000);
+        let root = GuiWindow::from_addr(0x1000).unwrap();
+        ui.bind(&mut host, Host::ArmyPanel, 0x500, Some(root)).unwrap();
+        assert!(ui.reconcile_frame(&mut host, |_, _, _| true));
+        assert!(host.frame_open);
+        assert!(!ui.reconcile_frame(&mut host, |_, _, _| true), "steady revision must not re-apply");
+
+        // Mutating desired element state while panel stays open bumps revision and reconciles once.
+        ui.elements.hosted.set(0, "go", eu4_harmony_lua::Element::Visible(false)).unwrap();
+        assert!(ui.reconcile_frame(&mut host, |_, _, _| true));
+        assert!(!host.frame_open);
+        assert!(!ui.reconcile_frame(&mut host, |_, _, _| true));
     }
 }

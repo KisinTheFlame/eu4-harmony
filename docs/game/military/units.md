@@ -2,9 +2,70 @@
 
 Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05 with `core/examples/disasm.rs` and capstone scripts (scratchpad `work_units\`). The sections up to the last were not tried in the game; what was tried afterwards is in the last, "What the framework does, and what the game showed". What is marked _inferred_ was concluded from the shape of the code. How commands are written, read and posted is in [commands.md](../scripts/commands.md); the right click and `move_order` in [army-orders.md](army-orders.md); the route query in [routes.md](routes.md).
 
+## Selection and unit windows
+
+The idler holds the selection at `+0x1b80` and the unit view at `+0x5ba0`. Appending a selectable at `0xad0930` links it into the list at selection `+0x28` before calling its method `+0x20`. Armies and fleets reach idler method `+0x1a8` through `0xd41b60`. Clearing at `0xad0af0` calls each selectable's method `+0x28`, which reaches idler method `+0x1b0`. The bulk clear byte at selection `+0x40` drops before the last removal.
+
+After notifying the idler, `0xd41b60` looks up `army_click` for an army or `boat_click` for a fleet. It skips playback while a matching voice is active. With ordered input the GUI plays one sound when a map release adds a unit. The [map color and label builders](../interface/map-labels.md#rebuilding-a-layer) borrow the selection during capture without invoking the selectables' methods.
+
+| Native entry | Effect |
+| --- | --- |
+| `0x831330` (idler `+0x1a8`) | Unless the macrobuilder is open, creates a 0xbc0-byte card in `unitlist` (unit view `+0x30`). With selection `+0x41` clear, resets the siege target, moves `chat_list` and updates combat for a single unit. |
+| `0x8315f0` (idler `+0x1b0`) | During bulk removal goes to `0x1475830`. Otherwise `0x1475920` finds the card by its unit at `+0x58`, removes it and updates the single panel. The idler restores the chat position after the last card. |
+| `0x1475830` | Clears `unitlist` through method `+0xb8` and closes the single panel, selection bar and leader window. The map frame and country view toggle also call it. |
+| `0x1476150` | Walks the cards and hides open leader windows through each card's `+0xbb0`. |
+| `0x1453790` and `0x1453970` | Showing the single panel dereferences the unit at panel `+0x40` before checking the window at `+0x38`. Hiding an open panel calls `0x1476150` and clears `subunitlist` through method `+0xb8`. Both paths hide `attach_unit_window`. |
+
+The map frame at `0x814d81`, selection at `0x831572` and deselection at `0x83162d` call `0x8201c0`. It copies card `+0x58` values and dereferences them at `0x8202c0` to find the first battle (unit `+0xc0`) and siege (`+0xc8`). A combat view at idler `+0x11b0` takes priority. **The siege branch only replaces an existing target.** At `0x8203c8` and `0x8203d1` a zero or unchanged previous target skips to `0x8204e4`. A replacement requires a nonzero target accepted by `0x22a720`, one unit and idler `+0x368` set. Finally `0x1474510` reads card owners and controls the selection bar (view `+0x200`, gated by `+0x48`) and single panel (view `+0x18`, gated by `+0x4a`).
+
+The province constructor `0x9d5a20` installs the province vtable `0x1cd6640` and the selectable vtable `0x1cd65f8` at offsets zero and `+0x10`, then stores the province ID at `+0x20`. This distinguishes a selected province from an army or fleet, whose selectable starts at the unit address. The [selection byte](../interface/map-drawing-reads.md#province-selection-and-border-colors) belongs to the selectable in each case.
+
+With ordered input the GUI owns the selection and both lists. Simulation calls to append or clear the active map selection send identities or a clear to the GUI without linking nodes or changing selection bytes. An empty GUI selection stays empty. Combat and siege follow the displayable targets published for the selected units. Closing combat at `0x814d86` tests the view's byte at `+0xc0`, destroys it, clears the idler's pointer and calls `0x818080`, which also clears the selection.
+
+The GUI requests cards by unit identity in selection order. Its 0x60-byte `GuiListEntry` rows have no native card binding. The single panel keeps its army pointer clear and identifies the player's selected army by ID. The only native callers of `0x1450660` are `0x14563c0` and `0x14741c0`, both skipped in this mode. The GUI therefore refreshes interface fragments on the visible single panel after projecting its rows.
+
+### Reorganization
+
+`0x1480c70` calls `0x1475db0`, which takes two units in selection order and
+sets the reorganization controller's left and right pointers at +0x08 and
++0x10. `0x1458e00` sets button frames 1–3 in `army_window` and 4–7 in
+`naval_window`. Only the transfer buttons get the category click handlers.
+`0x145b160` fills both lists and the category counts. It enables
+`select_button_left` and `select_button_right` independently, each only
+when the unit on that side has at least one regiment or ship. Army totals sum
+strength (+0x28) and use `0xae8c10` with scale 1000. The selection bar's
+`0x1471ee0` calls `0x145ca20` for help. Cavalry uses country modifier 299
+including the normal value callback. Vanilla supplies 0.5 in
+`base_values` in `common/static_modifiers/00_static_modifiers.txt`.
+
+`0x1457bc0` keeps separate column and direction pairs at +0x358/+0x35c
+and +0x360/+0x364. Clicking the same column toggles the direction.
+`0x1458010` also sorts after a list rebuild. For the type column, the
+native merges at `0x146e4e0` and `0x146e3b0` compare kind and the
+untranslated type key (+0x60) in the chosen direction, then lower strength
+first. The condition merges at `0x146e730` and `0x146e610` compare
+strength in the chosen direction, then lower kind and key first.
+
+The left-click handler `0x145a8b0` and right-click handler `0x145ab90`
+both call `0x1459b40`. A button named `*_leftN` takes members from the
+left unit and sends them to the right unit. The opposite side reverses
+the roles. The function takes all matches or the first half rounded down
+from the source's vector (+0x30 to +0x38), independent of the list sort.
+For a nonempty result `0x14599f0` constructs one `transfer_subunits`
+command at `0xd61fd0`, posts it and plays `transferregimentship`. Its
+vtable `0x1d1d698` names the command through method `+0x50` at `0xd624a0`
+(token `0x2e55`). The writer `0xd624b0` and reader `0xd62550` use a list
+of ID blocks inside `sub_unit`, even for a single match.
+
+The row's `transferbutton` calls `0x1457a10`, which constructs
+`transfer_subunit` at `0xd615f0`. Its vtable `0x1d1d5f0` uses `0xd61900`
+at `+0x50` (token `0x29d1`). The writer `0xd61910` and reader `0xd61960`
+use `sub_unit={ id=… type=… }` directly. Both commands put the destination
+in `unit`.
+
 ## The unit panel's actions
 
-- **The unit toolbar is a set of action objects**, one class per button, each with a vtable of ten slots: `+0x00` destructor `0x147a560` (or `0x116c0a0`), `+0x10` **execute** (what a click does), `+0x20` visible, `+0x30` toggled on, `+0x38` **can do** `(action, std::string* reason) → al` (writes the tooltip's reason when the pointer is not null), `+0x40` name key, `+0x48` description. The object's `+0x08` is a context whose method `+0x08` answers the unit and `+0x10` the interface (`[0x233fe78]+0x1e00`); the interface's `+0x1b80` is the selection (its list at `+0x28`), `[+0x330]+0x370` the session the command is posted to.
+- **The unit toolbar is a set of action objects**, one class per button, each with a vtable of ten slots: `+0x00` destructor `0x147a560` (or `0x116c0a0`), `+0x10` **execute** (what a click does), `+0x20` visible, `+0x30` toggled on, `+0x38` **can do** `(action, std::string* reason) → al` (writes the tooltip's reason when the pointer is not null), `+0x40` name key, `+0x48` description. The object's `+0x08` is a context whose method `+0x08` answers the unit and `+0x10` the interface (`[0x233fe78]+0x1e00`); the interface's `+0x1b80` is the selection (its list at `+0x28`), `[+0x330]+0x370` the session the command is posted to. On `CUnitView` (`0x1471780`, vtable `0x1d87540`), embedded actions at `+0x60` (`REORGANIZE_UNITS`, `0x1d89010`) and `+0x70` (`MERGE_UNITS`, `0x1d88fc0`) pass `CUnitView` itself as their context (`+0x08` → `0x1475360`, which reads `+0x58` from each native card entry in `unitlist` at `+0x30`), and `0x1474b50` (called from `0x8137c0` at `0x815538`, `0x142f0b0`, and `0x142f6a0`) decays the disband timer `+0x23c`, updates `unitlist` entries, and refreshes `+0x210` (`mergebutton`) and `+0x208` (`reorganizebutton`).
 - **The base can-do `0x147d840`(action, reason)** refuses a unit whose owner (`+0xd0`, index) is not the player (the getter of [armies.md](armies.md)), with `CANNOT_PERFORM_ACTION_NOT_YOUR_UNIT`. Every action's `+0x38` calls it first.
 - The panel posts with `0x14ca2d0` (or that post inlined: the handler at the session's `+0x58`, its `+0x30`) **without calling the command's check**; the session checks it before executing.
 - The reason text is a `std::string` (MSVC: data or SSO buffer `+0x00`, size `+0x10`, capacity `+0x18`); `0x17055d0` adds a line break when it is not empty, `0x14b34a0` looks a key up. So **the can-do functions below can be called by the framework with a reason string of its own**, or with null.
@@ -13,7 +74,8 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05 with 
 |---|---|---|---|---|
 | `0x1d88f70` | `UNIT_SPLIT_HALF` | `0x147fa70` | `0x147f8c0` | no reason text; same conditions as `0xd63fc0` |
 | `0x1d88fc0` | `MERGE_UNITS` | `0x14813a0` | `0x1480d00` | inline copy of `0x342f60` |
-| `0x1d89010` | `REORGANIZE_UNITS` | `0x1480c70` | `0x1480520` | opens the reorganise panel (not followed) |
+| `0x1d89010` | `REORGANIZE_UNITS` | `0x1480c70` | `0x1480520` | opens [reorganization](#reorganization) |
+| `0x1d89100` | `SELECT_LEADER` | `0x14822e0` | `0x1481dc0` | `0x1482550` (`+0x28`) shows the glow only when selection is allowed and the unit lacks a real leader |
 | `0x1d88f20` | `DISBAND_UNIT` | `0x147fcc0` (confirm dialog) | `0x147fc50` | `0x3428c0` |
 | `0x1d88d40` | `CONSOLIDATE_BUTTON` | `0x1482620` | `0x14825a0` | unit method `+0x148` (army `0x1a5610`) |
 | `0x1d892e0` | `ENABLE/DISABLE_ARMY_DRILL` | `0x147edf0` | `0x147eda0` | `0xd40ce0` |
@@ -24,7 +86,18 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-05 with 
 | `0x1d891f0` | `UNIT_DETACH_MERC` | `0x147e350` (`detach_merc`) | `0x147e300` | `0x3454a0` |
 | `0x1d88d90`, `0x1d88e30` | detach siege, detach blockade | `detach_siege`, `detach_blockade` | | `0x345c60`, `0x346000` |
 
+`leader_button` and `no_leader_glow_button` share the same action. After
+the ownership check, `0x1481dc0` rejects an empty unit without adding a
+reason. For other units it appends reasons to the delayed tooltip after
+the leader summary (`0x865190`) or `SELECT_LEADER`.
+
 The patrol and evade buttons are not toolbar actions but handlers of the single unit panel (below). The fleet's naval missions are chosen in the `naval_missions` window and then on the map (below).
+
+## Names in the unit panel
+
+The card commit at `0x1464e70` looks up `unitname`, trims the text and compares it with the name returned by virtual method `+0x40` of the unit at holder `+0x58`. A changed, nonempty name produces command type `0x29e1` with the unit identity from `+0x20`. The card releases focus through edit box method `+0xc0` even when the name did not change.
+
+The single panel refresh at `0x14563c0` manages the regiment and ship rows. On row destruction `0x144c6f0` resolves the identity at holder `+0x60`, compares the trimmed `subunit_name` against the row object's name at `+0x68` and posts type `0x29e2` for a changed, nonempty name. Both paths need the old target until the comparison is complete.
 
 ## A. Merging, splitting, disbanding, consolidating, drilling
 
@@ -66,6 +139,31 @@ The patrol and evade buttons are not toolbar actions but handlers of the single 
 
 - **A unit's mission** is the object at `+0x1f8` (armies and fleets alike); its method `+0x50` answers the type. Naval (vtables, `+0x50`): 1 protect trade `0x1ccb838`, 2 privateer `0x1ccbdd8`, 3 pirate hunt `0x1ccbbf8`, 4 patrol `0x1ccba18`, 5 explore `0x1ccbb08`, 6 evade `0x1ccb658`, 7 hunt fleets `0x1ccb748`, 8 blockade `0x1ccb568`, 9 intercept `0x1ccbec8`, 10 repair `0x1ccbce8`, 11 `0x1ccb928` (its text is `EXPLORE_MISSION_CIRCUMNAVIGATE_TITLE`), 0 none (`0x1ccbfb8`, `0x1ccc0a8`, `0x1ccc198`). Army: 12 explore land `0x1c43fe0`, 13 hunt rebels `0x1c440c0`, 14 carpet siege `0x1c43f00`, 15 drill `0x1d1de78`. `0xd59fa0`(unit) answers "exploring" (5, 11, 12). A fleet's `+0x1f8` is read without a null test in several places (inferred: a fleet always has one, type 0 when idle); an army's may be null.
 - **A fleet on a mission of type 5, 11 or 12** may take another order only when `0x910550`(fleet, 0) says so (checked by every mission command below).
+
+### Choosing a fleet mission
+
+`0x142f110` binds the mission list, close button and `tradenodelists` subwindow.
+`0x142ec80` filters types 0, 1, 2, 3, 5, 7, 8 and 9 through `0x919e40`
+for visibility. `0x142da60` sets the icon to the type (10 for cancellation),
+`0x142df60` calls `0x919ef0` for eligibility and `0x91a240` supplies help.
+`0x142dfc0` hides the list and maps these types to menu indices 0 through 7.
+`0x142f950` posts a stop with reason 54 if `0xd6cec0` succeeds before passing
+the index to `0x1416bb0`. `0x1416df0` adds the subwindow's local
+`exploration_dialog_position` (lookup `0x155e220`) to its screen position,
+then `0x141bde0` recovers the mission type for the separate window.
+
+`0x10c10b0` builds `naval_explore_window`. Type 5 starts with circumnavigation
+(explore type 4, region 0), then takes the two vectors from `0x927c60`
+in order, coast (3) before sea (2). `0x10c0890` builds each row, with
+titles from `0x9295b0` and `0x927f00`. `0x10c18f0` reads the viewer's
+modifier 0xe3 for the status indicator. The hover formatter `0x10c1dd0`
+uses `0x3e3fb0` for circumnavigation (already completed or insufficient
+diplomatic technology) and `0xb68350` with predicate `0x10c0f10` for the
+nearest eligible land province to the first province of the first area.
+Its continent supplies the name. The exploration writer `0xd67a30` emits
+unit, exploration type, region and reason. The user action sets reason 54.
+Types 7 through 9 take `0x91db30`'s regions in order. `0x10c0430` hides
+the exploration icon and `0x10c0720` posts the selected region command.
 
 ### `naval_region_mission` (vtable `0x1d1bfa0`, token `0x33e3`): hunt, blockade, intercept
 

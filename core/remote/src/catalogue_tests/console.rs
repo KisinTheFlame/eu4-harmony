@@ -12,6 +12,8 @@ fn a_command_is_answered_at_the_next_safe_point() {
     let reply = engine.submit(Request::Console(ConsoleRequest::Run { command: "observe".into() }));
     engine.run(&mut game, &Place::Game, Duration::from_secs(10));
     assert!(answer(&reply).is_null(), "answered at the safe point it ran at");
+    engine.run(&mut game, &Place::Outside(None), Duration::from_secs(10));
+    assert!(answer(&reply).is_null(), "answered on a display turn before the next game safe point");
     engine.run(&mut game, &Place::Game, Duration::from_secs(10));
     assert!(!answer(&reply).is_null());
 }

@@ -9,6 +9,7 @@ Country identity and knowledge, rulers, government, modifiers and shared nationa
 - [Defeat: an army losing a land battle](countries/defeat.md)
 - [Empires: the Holy Roman Empire's and the Celestial Empire's reforms, decrees and incidents](countries/empires.md)
 - [Government: ideas, policies, reforms, rank, estates, parliament, decisions, missions](countries/government.md)
+- [How country mechanics choose windows and bind actions](countries/mechanic-windows.md)
 - [Modifiers: their kinds, sets of them, and a country's](countries/modifiers.md)
 - [People and their names, and battle names](countries/names.md)
 - [Monarch points and the treasury](countries/power-spending.md)

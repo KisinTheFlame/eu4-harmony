@@ -12,7 +12,7 @@
 //! presentation seam. A clicked button is heard into a bounded queue of its
 //! owner's ([`Hears`]), with the keys held down with the click, and taken up
 //! at the next frame.
-use super::native_gui::{self, Callback, Subscription};
+use super::native_gui::{self, FlagOutcome, Subscription};
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
     game_text,
@@ -134,6 +134,10 @@ extern "system" fn right_click<const Q: usize>(context: usize, button: usize) {
     heard::<Q>(context, button, true)
 }
 
+pub fn has_clicks(hears: Hears) -> bool {
+    !CLICKED[hears as usize].lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
 /// The clicks `hears` heard since they were last taken.
 pub fn take_clicks(hears: Hears) -> Vec<Clicked> {
     std::mem::take(&mut *CLICKED[hears as usize].lock().unwrap_or_else(|e| e.into_inner()))
@@ -147,7 +151,7 @@ fn listener(m: &Memory, object: usize, hears: Hears) -> Result<Subscription> {
         Hears::Panels => (left_click::<0> as *const () as usize, right_click::<0> as *const () as usize),
         Hears::Windows => (left_click::<1> as *const () as usize, right_click::<1> as *const () as usize),
     };
-    Subscription::new(m, button, left, right)
+    Subscription::new(m, button.addr(), left, right)
 }
 
 /// A game element the framework has bound.
@@ -159,32 +163,61 @@ pub struct BoundElement {
     /// What was set on it, as [`Shown`] says it; a text box's text as it
     /// shows it.
     applied: Shown,
+    deferred_country: bool,
     /// Its tooltip, game text; empty for none.
     tooltip: Vec<u8>,
+}
+
+fn purge_clicks(context: usize) {
+    for queue in &CLICKED {
+        queue.lock().unwrap_or_else(|e| e.into_inner()).retain(|click| click.context != context);
+    }
+}
+
+impl Drop for BoundElement {
+    fn drop(&mut self) {
+        if let Some(subscription) = &self.subscription {
+            purge_clicks(subscription.context());
+        }
+    }
 }
 
 impl BoundElement {
     /// The element `object`, of `look`, which nothing was set on yet.
     pub fn new(object: usize, look: Look) -> Self {
-        Self { object, look, subscription: None, applied: Shown::default(), tooltip: Vec::new() }
+        Self { object, look, subscription: None, applied: Shown::default(), deferred_country: false, tooltip: Vec::new() }
     }
 
     /// [`BoundElement::new`], hearing its clicks into the queue of `hears`
     /// once [`BoundElement::link`]ed.
     pub fn listening(m: &Memory, object: usize, look: Look, hears: Hears) -> Result<Self> {
-        Ok(Self { subscription: Some(listener(m, object, hears)?), ..Self::new(object, look) })
+        let mut element = Self::new(object, look);
+        element.subscription = Some(listener(m, object, hears)?);
+        Ok(element)
     }
 
     #[cfg(test)]
     pub fn test_listening(object: usize, look: Look) -> Self {
-        Self { subscription: Some(Subscription::for_test(object)), ..Self::new(object, look) }
+        let mut element = Self::new(object, look);
+        element.subscription = Some(Subscription::for_test(object));
+        element
     }
 
     #[cfg(test)]
     pub fn set_linked_for_test(&mut self, linked: bool) {
         if let Some(sub) = &mut self.subscription {
-            sub.set_linked_for_test(linked);
+            sub.set_linked_for_test(linked).unwrap();
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn claim_for_test(&mut self) -> Result<()> {
+        self.subscription.as_mut().expect("listening button").set_linked_for_test(true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn linked_for_test(&self) -> bool {
+        self.subscription.as_ref().is_some_and(Subscription::linked)
     }
 
     #[cfg(test)]
@@ -199,13 +232,10 @@ impl BoundElement {
 
     /// Unsubscribes its listener while the element is still alive.
     pub fn unlink(&mut self, m: &Memory) -> Result<()> {
-        self.subscription.as_mut().map_or(Ok(()), |s| s.unlink(m))
-    }
-
-    /// Its listener's callback, to keep once it is let go: the game may
-    /// still hold a pointer to it.
-    pub(super) fn retire(self) -> Option<Callback> {
-        self.subscription.map(|s| s.wrapper)
+        let Some(subscription) = &mut self.subscription else { return Ok(()) };
+        let result = subscription.unlink(m);
+        purge_clicks(subscription.context());
+        result
     }
 
     /// Whether `clicked` is a click it heard.
@@ -250,6 +280,29 @@ impl BoundElement {
         }
     }
 
+    pub fn has_deferred_country(&self) -> bool {
+        self.deferred_country
+    }
+
+    pub(super) fn apply_country(&mut self, want: &Shown, set: impl FnOnce(usize, &str) -> Result<FlagOutcome>) -> Result<()> {
+        let Some(tag) = want.country.as_ref().filter(|_| self.look == Look::Flag && self.applied.country != want.country) else {
+            self.deferred_country = false;
+            return Ok(());
+        };
+        match set(self.object, tag)? {
+            FlagOutcome::Applied => {}
+            FlagOutcome::Rejected(message) => log!("windows: flag: {message}"),
+            FlagOutcome::Deferred => {
+                self.deferred_country = true;
+                return Ok(());
+            }
+        }
+        // A rejected request is final too. Report it once until the tag changes.
+        self.deferred_country = false;
+        self.applied.country = Some(tag.clone());
+        Ok(())
+    }
+
     /// Makes it show `want`: what differs from what was set before, and
     /// whether it is shown where the game shows it otherwise.
     pub fn apply(&mut self, m: &Memory, want: &Shown) -> Result<()> {
@@ -286,13 +339,7 @@ impl BoundElement {
                 Ok(())
             }
             Look::Button | Look::Flag | Look::Icon => {
-                if let Some(tag) = want.country.as_ref().filter(|_| self.look == Look::Flag) {
-                    if self.applied.country.as_ref() != Some(tag) {
-                        let flag = GuiButton::from_addr(self.object).ok_or("null flag button")?;
-                        native_gui::set_country(m, flag, tag)?;
-                        self.applied.country = Some(tag.clone());
-                    }
-                }
+                self.apply_country(want, |object, tag| native_gui::set_country(m, object, tag))?;
                 if let Some(on) = want.enabled.filter(|_| self.look == Look::Button) {
                     if self.applied.enabled != Some(on) {
                         self.call(m, GuiElement::ENABLE, &[native_gui::SET_ENABLED.rva()], &[on as usize])?;
@@ -390,6 +437,7 @@ mod tests {
     use super::*;
     use eu4_harmony_core_native::game_string;
     use eu4_harmony_core_native::test_image::{Image, Object};
+    use eu4_harmony_core_render::drawing::panels::test_publication_lock;
     use std::cell::RefCell;
 
     thread_local! {
@@ -463,6 +511,29 @@ mod tests {
         fn bound(&self, look: Look) -> BoundElement {
             BoundElement::new(self.element.at(), look)
         }
+    }
+
+    #[test]
+    fn flags_reject_bad_tags_but_propagate_native_setter_failures() {
+        use crate::tests::{publish, FRA};
+        use eu4_harmony_core_render::drawing::panels::{world_executor, SessionId, Viewer};
+        let _guard = test_publication_lock();
+        let game = Game::new(Look::Flag);
+        let m = game.image.memory();
+        let mut flag = game.bound(Look::Flag);
+        let want = |tag: &str| Shown { country: Some(tag.into()), ..Shown::default() };
+        let viewer = Viewer::Player(FRA);
+        world_executor().install_world(true, SessionId::FIRST, viewer).unwrap();
+        flag.apply(m, &want("F!A")).unwrap();
+        assert!(!flag.has_deferred_country());
+        flag.apply(m, &want("CAS")).unwrap();
+        assert!(flag.has_deferred_country());
+        publish(1, viewer, &[FRA]);
+        flag.apply(m, &want("CAS")).unwrap();
+        assert!(!flag.has_deferred_country());
+        assert_eq!(flag.applied.country.as_deref(), Some("CAS"));
+        assert!(flag.apply(m, &want("FRA")).unwrap_err().contains("flag's method"));
+        assert_eq!(flag.applied.country.as_deref(), Some("CAS"));
     }
 
     #[test]
@@ -548,12 +619,56 @@ mod tests {
     }
 
     #[test]
+    fn world_reset_discards_queued_window_clicks() {
+        let _guard = test_publication_lock();
+        heard::<1>(usize::MAX, 42, false);
+        crate::windows::world_reset();
+        assert!(take_clicks(Hears::Windows).is_empty());
+    }
+
+    #[test]
+    fn a_rebound_button_ignores_old_clicks_even_when_the_wrapper_address_is_reused() {
+        let _guard = test_publication_lock();
+        let button = 42;
+        let mut old = BoundElement::test_listening(button, Look::Button);
+        old.set_linked_for_test(true);
+        let context = old.context_for_test().unwrap();
+        assert_ne!(context, 0);
+        heard::<1>(context, button, false);
+        // A batch already taken for delivery cannot be purged.
+        let stale = take_clicks(Hears::Windows).pop().unwrap();
+        assert!(old.heard(&stale));
+        heard::<1>(context, button, true);
+        old.set_linked_for_test(false);
+        old.unlink(Image::new().memory()).unwrap();
+        assert!(take_clicks(Hears::Windows).is_empty());
+        heard::<0>(context, button, false);
+        let mut storage = old.subscription.as_mut().unwrap().wrapper_for_test().clone();
+        drop(old);
+        assert!(take_clicks(Hears::Panels).is_empty());
+
+        // Place the new callback in the exact same allocation, independently
+        // of the allocator's free list.
+        let mut rebound = BoundElement::test_listening(button, Look::Button);
+        let wrapper = rebound.subscription.as_mut().unwrap().wrapper_for_test();
+        *std::sync::Arc::get_mut(&mut storage).unwrap() = **wrapper;
+        *wrapper = storage;
+        rebound.set_linked_for_test(true);
+        let fresh = rebound.context_for_test().unwrap();
+        assert!(fresh > context);
+        assert!(!rebound.heard(&stale));
+        assert!(rebound.heard(&Clicked { context: fresh, ..stale }));
+        rebound.set_linked_for_test(false);
+    }
+
+    #[test]
     fn a_queue_keeps_so_many_clicks_until_they_are_taken() {
+        let _guard = test_publication_lock();
         take_clicks(Hears::Windows);
         for n in 0..CLICKS + 3 {
-            heard::<1>(7, n, n % 2 == 0);
+            heard::<1>(usize::MAX, n, n % 2 == 0);
         }
-        assert!(take_clicks(Hears::Panels).iter().all(|c| c.context != 7), "the other owner's queue");
+        assert!(take_clicks(Hears::Panels).iter().all(|c| c.context != usize::MAX), "the other owner's queue");
         let clicks = take_clicks(Hears::Windows);
         assert_eq!(clicks.len(), CLICKS);
         assert_eq!((clicks[0].button, clicks[0].right, clicks[1].right), (0, true, false));

@@ -67,14 +67,10 @@ const IN_GAME_LOAD: GameFunction<1> = GameFunction::at(0x5d0580);
 /// `(map manager, save)`: the world reset of an in-game load; with `save`
 /// set it writes the ironman exit save first.
 const RESET: GameFunction<2> = GameFunction::at(0x826c20);
-/// `()`: the ironman exit save, of an ironman session only.
-const EXIT_SAVE: GameFunction<0> = GameFunction::at(0x5cc160);
+use eu4_harmony_core_native::objects::campaign::functions::{EXIT_SAVE, TOGGLE_MENU as AFTER_LOAD};
 /// `(save request) -> u32`: writes a save, 0 when it was written.
 const WRITE_SAVE: usize = 0x5cbde0;
-/// `(map manager)`: what the load question does once the load returned.
-const AFTER_LOAD: GameFunction<1> = GameFunction::at(0x824810);
-/// `()`: what the load question puts in [`LoadRequest::CONTEXT`].
-const LOAD_CONTEXT: GameFunction<0> = GameFunction::at(0x8bf160);
+use eu4_harmony_core_native::objects::campaign::functions::LOAD_CONTEXT;
 /// Where the load question looks its text up, `CONFIRMLOADSAVETEXT` with
 /// the save's name, which `rdi` points at; and what follows.
 const QUESTION_TEXT: usize = 0x11be26e;
@@ -201,7 +197,16 @@ fn file_move_after(call: &mut Call) {
     }
 }
 
+fn save_started(_: &mut Call) {
+    if let Some(h) = super::hooks() {
+        (h.begin_manual_save)();
+    }
+}
+
 fn save_written(call: &mut Call) {
+    if let Some(h) = super::hooks() {
+        (h.end_manual_save)();
+    }
     EXIT_SAVES.record_write(call.result_as::<u32>().unwrap_or(u32::MAX));
 }
 
@@ -236,8 +241,14 @@ pub(super) fn defer_load_end() {
     DEFERRED_LOAD_END.store(true, Ordering::Release);
 }
 
-fn reset_before(_call: &mut Call) {
+fn reset_before(call: &mut Call) {
     if DEFERRED_LOAD_END.swap(false, Ordering::AcqRel) {
+        let m = call.memory();
+        if let Ok(Some(app)) = Application::current(&m) {
+            if let Err(e) = eu4_harmony_core_world::commands::purge_local_session_commands(&m, app, false) {
+                log!("leave: could not drain outgoing session commands before in-game load: {e}");
+            }
+        }
         sessions::ending(crate::sessions::End::Load);
     }
 }
@@ -628,6 +639,7 @@ fn in_process_return(m: &Memory, app: Application) -> eu4_harmony_core_base::Res
     let hooks = super::hooks().ok_or("session transition hooks are not wired")?;
     (hooks.around_in_process_reset)(m, manager.addr(), &mut || {
         take_the_interface_down(m, manager)?;
+        eu4_harmony_core_world::commands::purge_local_session_commands(m, app, true)?;
         // The in-game load's world reset, here with the history, so the main
         // menu is made on a world as a new start has it, as at startup. With its
         // second argument clear it writes no ironman exit save, which was
@@ -787,11 +799,12 @@ fn setup_back(app: usize) -> bool {
         return false;
     };
     let took = Took::begin();
-    let back = RESET_GAME.call(&m, [app.addr(), 0]).and_then(|_| {
-        log!("leave: the single player setup was left; the world reset with the history, {}", took.end());
-        sessions::reset_with_history();
-        main_menu(&m, app)
-    });
+    let back =
+        eu4_harmony_core_world::commands::purge_local_session_commands(&m, app, true).and_then(|_| RESET_GAME.call(&m, [app.addr(), 0])).and_then(|_| {
+            log!("leave: the single player setup was left; the world reset with the history, {}", took.end());
+            sessions::reset_with_history();
+            main_menu(&m, app)
+        });
     match back {
         Ok(()) => true,
         Err(why) => {
@@ -877,7 +890,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x111df29usize, "48 8b 1d 20 e0 30 01", "setup back application"),
         Point::mid_hook(SETUP_BACK_RESTART, "66 c7 83 83 00 00 00 01 01", "setup back restart", &SETUP_BACK_HOOK),
         Point::keep(SETUP_BACK_RESTART_DONE, "48 8d 8b 88 00 00 00", "setup back restart argument"),
-        Point::observe(WRITE_SAVE, "48 89 5c 24 10 57 48 83 ec 20 48 8b f9", "save write", 1, None, Some(save_written)),
+        Point::observe(WRITE_SAVE, "48 89 5c 24 10 57 48 83 ec 20 48 8b f9", "save write", 1, Some(save_started), Some(save_written)),
         Point::observe(
             eu4_harmony_core_native::objects::campaign::functions::MOVE_FILE,
             eu4_harmony_core_native::objects::campaign::functions::MOVE_FILE_BYTES,

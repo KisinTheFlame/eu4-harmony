@@ -6,6 +6,7 @@
 //! single-line edit boxes and read-only text boxes (including
 //! `alwaystransparent = yes` overlays) merge their full text into the main
 //! string while keeping any native delayed text and flags intact.
+mod hover;
 use super::truncated_text::{self, ClientCursor};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -15,6 +16,8 @@ use eu4_harmony_core_native::{
     objects::{GuiElement, GuiScene, GuiTextBox, NativeString},
     points::Point,
 };
+use eu4_harmony_core_render::drawing;
+pub(crate) use hover::advance;
 use std::sync::Mutex;
 
 const PRESENT: usize = 0x1415390;
@@ -117,12 +120,22 @@ fn hit_truncated(text_box: GuiTextBox) {
 
 fn before(_: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        with_tracker(PresentationTracker::begin);
+        with_tracker(|tracker| {
+            if tracker.presenting() {
+                drawing::reject_nested_tooltip();
+            }
+            tracker.begin();
+        });
     }
 }
 
-fn after(_: &mut Call) {
+fn after(call: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        if call.faulted() {
+            drawing::reject_nested_tooltip();
+        } else {
+            drawing::finish_tooltip(&call.memory(), call.arg(0));
+        }
         with_tracker(PresentationTracker::end);
     }
 }
@@ -165,7 +178,8 @@ fn content_before(call: &mut Call) {
     let text = match content {
         Some(Content::Suppress) => Some(Vec::new()),
         Some(Content::Managed { target, truncated_text_box }) => {
-            let managed = crate::windows::managed_tooltip(target).or_else(|| crate::ui::managed_tooltip(target)).or_else(|| super::multiplayer_tooltip(target));
+            let supplied = drawing::tooltip_supplied();
+            let managed = if supplied { None } else { hover::managed(target) };
             if managed.is_none() {
                 let mut read_main =
                     || match NativeString::from_addr(aggregate).ok_or_else(|| format!("invalid game string at {aggregate:#x}")).and_then(|s| s.read(&m)) {
@@ -181,6 +195,8 @@ fn content_before(call: &mut Call) {
                     if let Err(e) = replace_main(&m, aggregate, &merged) {
                         log!("tooltip merge failed: {e}");
                     }
+                } else if !supplied && truncated_text_box.is_none() && hover::unmodified() {
+                    drawing::retain_tooltip(&m, call.arg(0), target, aggregate);
                 }
                 return;
             }

@@ -10,11 +10,28 @@
 //! itself is first asked whether it hands the cursor back to the player.
 use eu4_harmony_core_base::called_by_game;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Condvar, MutexGuard};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// The window thread may be waiting on Present, directly or through a
+/// producer waiting for device queue capacity. A driver or overlay can
+/// synchronously send a window message before Present returns. Dispatch
+/// only those messages, outside the lock, leaving posted input for the
+/// game. As with a spurious wakeup, recheck the predicate on return.
+pub(crate) fn wait_for_worker<'a, T>(wake: &Condvar, guard: MutexGuard<'a, T>, relock: impl FnOnce() -> MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+    let (guard, timeout) = wake.wait_timeout(guard, std::time::Duration::from_millis(2)).unwrap_or_else(|e| e.into_inner());
+    if !timeout.timed_out() {
+        return guard;
+    }
+    drop(guard);
+    let mut msg = std::mem::MaybeUninit::<MSG>::uninit();
+    unsafe { PeekMessageW(msg.as_mut_ptr(), std::ptr::null_mut(), 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE) };
+    relock()
+}
 
 /// What the framework UI hears from the window procedure.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -417,7 +434,6 @@ impl WindowOps for LiveWindow {
     }
 
     fn call_original(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        super::drawing::note_forwarded_input(message, wparam, lparam);
         unsafe {
             let original: WNDPROC = std::mem::transmute(ORIGINAL.load(Ordering::Acquire));
             CallWindowProcW(original, self.0, message, wparam, lparam)

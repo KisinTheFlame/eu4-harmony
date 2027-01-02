@@ -13,6 +13,14 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-11 with 
   It does not ask whether the country has embraced it already; the view does not offer it then.
 - **The command** `embrace_institution_command` (vtable `0x1c53528`; write `0x2bc160`, read `0x2bc250`, check `0x2bc450`, execute `0x2bb3a0`): `country` is the tag's index (`%d` of the tag's bits 32–47, read back through the country manager), `institutions` the institution's index, `message` a bool the view's button sets (`0x10193e1`). As the button writes it: `embrace_institution_command={ country=<index> institutions=<index> message=yes }`. The execute pays the cost as a single-time expense `embrace_institution` and sets the flag.
 
+The technology page's hover handler `0x1016390` asks `0x854740` for
+spread at the capital. For an institution without an origin it scores
+owned provinces by the fraction of origin conditions met, in thousandths.
+It starts with the capital and a score of zero. Only a strictly higher
+score changes the choice, so ties retain the first winner. It calls
+`0xb98260` on the trigger at institution `+0xc0` in that province's scope.
+Only nonempty condition text adds the province to the earliest date.
+
 ## Ages
 
 - **The ages' database**: its getter `0x8db70` makes it on first use (0x78 bytes) and keeps it at `[0x242b9e0]`; three maps by key with a vector of pointers each, the last the abilities of every age (`+0x60`, as the command's reader indexes it, `0x2bdb2c`), in order of their index; that the first two are the ages and the objectives is inferred from the constructor's layout and the reader's keys, not read.

@@ -105,10 +105,40 @@ fn text_at(string: usize, capacity: usize, pointer: impl FnOnce() -> usize) -> u
 
 /// The text of the string at `string`, read without trusting it.
 pub fn read(m: &Memory, string: usize) -> Result<Vec<u8>> {
-    let (size, capacity) = (m.u64(string + SIZE)? as usize, m.u64(string + CAPACITY)? as usize);
-    if size > MOST || capacity < size {
+    let size = checked_size(m, string)?;
+    if size > MOST {
         return Err(format!("invalid game string at {string:#x}"));
     }
+    read_bytes(m, string, size)
+}
+
+fn checked_size(m: &Memory, string: usize) -> Result<usize> {
+    let (size, capacity) = (m.u64(string + SIZE)? as usize, m.u64(string + CAPACITY)? as usize);
+    if capacity > isize::MAX as usize || capacity < size {
+        return Err(format!("invalid game string at {string:#x}"));
+    }
+    Ok(size)
+}
+
+/// Read only the display prefix, even when the full text exceeds the limit for ordinary reads.
+pub fn read_truncated(m: &Memory, string: usize, limit: usize) -> Result<Vec<u8>> {
+    let size = checked_size(m, string)?;
+    let mut bytes = read_bytes(m, string, size.min(limit))?;
+    if size > limit {
+        eu4_harmony_core_base::log_once!("Truncating game text of {size} bytes to fit {limit} bytes");
+        // Without reading past the limit a trailing 1252 byte may also be
+        // the start of an incomplete UTF-8 sequence. Omit that suffix.
+        for start in bytes.len().saturating_sub(3)..bytes.len() {
+            if std::str::from_utf8(&bytes[start..]).is_err_and(|e| e.error_len().is_none()) {
+                bytes.truncate(start);
+                break;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn read_bytes(m: &Memory, string: usize, size: usize) -> Result<Vec<u8>> {
     if size == 0 {
         return Ok(Vec::new());
     }
@@ -284,27 +314,68 @@ pub fn destroy_checked(m: &Memory, string: usize) -> Result<()> {
     DESTROY_AT.call(m, [string]).map(|_| ())
 }
 
-/// Calls `call` with the address of a `std::string` of the framework's
-/// holding `text`, and destroys it as the game destroys its own.
-pub fn with_string<T>(m: &Memory, text: &[u8], call: impl FnOnce(usize) -> Result<T>) -> Result<T> {
-    let mut string = empty();
-    let at = string.as_mut_ptr() as usize;
-    let result = append_checked(m, at, text).and_then(|()| call(at));
-    destroy_checked(m, at)?;
-    result
-}
-
 /// Has the game write text into a `std::string` of the framework's: `write`
 /// is given the address of an empty one. Answers what `write` answered and
 /// the text it left there; the string is destroyed as the game destroys its
 /// own, also when `write` failed, before the failure is passed on.
 pub fn written<T, E: From<String>>(m: &Memory, write: impl FnOnce(usize) -> std::result::Result<T, E>) -> std::result::Result<(T, Vec<u8>), E> {
+    with_output(m, |at| Ok((write(at)?, read(m, at)?)))
+}
+
+/// Supply a read-only temporary `const std::string&` view over `bytes` without
+/// touching the game heap. The callee must only read the string during
+/// `use_string` and must not move, mutate, or retain it.
+pub fn with_borrowed<T>(bytes: &[u8], use_string: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+    if bytes.len() <= INLINE {
+        let mut string = empty();
+        unsafe { set_inline(string.as_mut_ptr().cast(), bytes) };
+        return use_string(string.as_ptr() as usize);
+    }
+    let mut nul_terminated = Vec::with_capacity(bytes.len() + 1);
+    nul_terminated.extend_from_slice(bytes);
+    nul_terminated.push(0);
+    let mut string = [0usize; OBJECT / 8];
+    string[0] = nul_terminated.as_ptr() as usize;
+    string[SIZE / 8] = bytes.len();
+    string[CAPACITY / 8] = bytes.len().max(INLINE + 1);
+    let result = use_string(string.as_ptr() as usize);
+    drop(nul_terminated);
+    result
+}
+
+/// Supply an owned temporary game string. A setter may move or replace
+/// the contents. Only inline contents have no allocation to release.
+pub fn with_string<T>(m: &Memory, bytes: &[u8], use_string: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+    if bytes.len() > INLINE {
+        return with_allocated_string(m, bytes, use_string);
+    }
+    let mut string = empty();
+    unsafe { set_inline(string.as_mut_ptr().cast(), bytes) };
+    let at = string.as_mut_ptr() as usize;
+    let result = use_string(at);
+    if string[CAPACITY / 8] > INLINE {
+        destroy_checked(m, at)?;
+    }
+    result
+}
+
+/// Use the game's append and destruction path for interface-owned strings.
+pub fn with_allocated_string<T>(m: &Memory, bytes: &[u8], use_string: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+    with_output(m, |at| {
+        if !bytes.is_empty() {
+            append_checked(m, at, bytes)?;
+        }
+        use_string(at)
+    })
+}
+
+/// Destroy a temporary output string even when writing or reading its contents fails.
+pub fn with_output<T, E: From<String>>(m: &Memory, use_string: impl FnOnce(usize) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
     let mut string = empty();
     let at = string.as_mut_ptr() as usize;
-    let wrote = write(at);
-    let text = read(m, at);
+    let result = use_string(at);
     destroy_checked(m, at)?;
-    Ok((wrote?, text?))
+    result
 }
 
 /// The game's lookup itself, into the `std::string` slot `out`, which it
@@ -349,23 +420,23 @@ pub fn localized_with(m: &Memory, key: usize, values: &[(&std::ffi::CStr, &[u8])
     Ok(text?.1)
 }
 
-/// The localisation's text for `key` as its file has it, its values such as
-/// `$COST$` not given, which [`localized`] leaves out; empty for a key it
-/// does not have. The lookup finds a key by the FNV-1 hash of its bytes in
-/// the table at [`LOCALISATION`] and verifies the stored key in the arena.
-pub fn unformatted(m: &Memory, key: &str) -> Result<Vec<u8>> {
-    let hash = key.bytes().fold(0x811c_9dc5u32, |h, b| (h.wrapping_mul(0x0100_0193)) ^ (b as i8 as i32 as u32));
+fn find_unformatted_ptr(m: &Memory, hash: u64) -> Result<Option<(usize, usize)>> {
+    if m.base == 0 {
+        return Ok(None);
+    }
     let store = m.ptr(m.at(LOCALISATION))?;
+    if store == 0 {
+        return Ok(None);
+    }
     let table = m.ptr(store)?;
+    if table == 0 {
+        return Ok(None);
+    }
     let text = FIND_TEXT.call(m, [table, hash as usize])?;
-    if text == 0 {
-        return Ok(Vec::new());
-    }
-    let arena_begin = m.ptr(store + LOCALISATION_ARENA)?;
-    let arena_end = m.ptr(store + LOCALISATION_ARENA_END)?;
-    if !localisation_key_matches_checked(m, arena_begin, arena_end, text, key.as_bytes())? {
-        return Ok(Vec::new());
-    }
+    Ok((text != 0).then_some((store, text)))
+}
+
+fn read_unformatted_cstr(m: &Memory, text: usize, hash: u64) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     while out.len() < MOST {
         match m.u8(text + out.len())? {
@@ -373,7 +444,35 @@ pub fn unformatted(m: &Memory, key: &str) -> Result<Vec<u8>> {
             b => out.push(b),
         }
     }
-    Err(format!("the text for {key} runs on"))
+    Err(format!("the text for hash {hash:#x} runs on"))
+}
+
+/// The localisation's text for `key` as its file has it, its values such as
+/// `$COST$` not given, which [`localized`] leaves out; empty for a key it
+/// does not have. The lookup finds a key by the FNV-1 hash of its bytes in
+/// the table at [`LOCALISATION`] and verifies the stored key in the arena.
+pub fn unformatted(m: &Memory, key: &str) -> Result<Vec<u8>> {
+    let hash = key.bytes().fold(0x811c_9dc5u32, |h, b| (h.wrapping_mul(0x0100_0193)) ^ (b as i8 as i32 as u32)) as u64;
+    let Some((store, text)) = find_unformatted_ptr(m, hash)? else {
+        return Ok(Vec::new());
+    };
+    let arena_begin = m.ptr(store + LOCALISATION_ARENA)?;
+    let arena_end = m.ptr(store + LOCALISATION_ARENA_END)?;
+    if !localisation_key_matches_checked(m, arena_begin, arena_end, text, key.as_bytes())? {
+        return Ok(Vec::new());
+    }
+    read_unformatted_cstr(m, text, hash)
+}
+
+/// Resolve a definition hash without interpreting parameters or scope expressions.
+pub fn unformatted_hash(m: &Memory, hash: u64) -> Result<Vec<u8>> {
+    if hash == 0 {
+        return Ok(Vec::new());
+    }
+    let Some((_, text)) = find_unformatted_ptr(m, hash)? else {
+        return Ok(Vec::new());
+    };
+    read_unformatted_cstr(m, text, hash)
 }
 
 /// SEH-guarded counterpart of [`localisation_key_matches`] using [`Memory`]

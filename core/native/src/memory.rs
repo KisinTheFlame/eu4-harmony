@@ -30,6 +30,7 @@ use windows_sys::Win32::System::{
 
 extern "C" {
     fn eu4h_native_call(target: usize, args: *const usize, count: u32, result: *mut usize, fault: *mut usize) -> u32;
+    fn eu4h_native_call_ptr_f32(target: usize, first: usize, second: f32, fault: *mut usize) -> u32;
     fn eu4h_read(source: *const u8, target: *mut u8, count: usize) -> u32;
     fn eu4h_write(target: *mut u8, source: *const u8, count: usize) -> u32;
 }
@@ -91,6 +92,9 @@ impl Memory {
     }
     pub fn i32(&self, addr: usize) -> Result<i32> {
         Ok(i32::from_le_bytes(self.scalar(addr)?))
+    }
+    pub fn f32(&self, addr: usize) -> Result<f32> {
+        Ok(f32::from_le_bytes(self.scalar(addr)?))
     }
     pub fn u64(&self, addr: usize) -> Result<u64> {
         Ok(u64::from_le_bytes(self.scalar(addr)?))
@@ -191,8 +195,8 @@ impl Memory {
 
     /// Calls `target` with integer/pointer arguments inside an SEH guard.
     pub fn call(&self, target: usize, args: &[usize]) -> Result<usize> {
-        if args.len() > 12 {
-            return Err("more than 12 arguments".into());
+        if args.len() > 12 && args.len() != 47 {
+            return Err(format!("unsupported native argument count {}", args.len()));
         }
         let mut result = 0;
         let mut fault = [0usize; 3];
@@ -203,6 +207,18 @@ impl Memory {
             return Err(format!("call {target:#x} faulted: {code:#x} at {at:#x} (RVA {:#x}){access}", at.wrapping_sub(self.base)));
         }
         Ok(result)
+    }
+
+    /// Calls a `void (void*, f32)` method inside an SEH guard.
+    pub fn call_ptr_f32(&self, target: usize, first: usize, second: f32) -> Result<()> {
+        let mut fault = [0usize; 3];
+        let code = unsafe { eu4h_native_call_ptr_f32(target, first, second, fault.as_mut_ptr()) };
+        if code != 0 {
+            let [at, address, wrote] = fault;
+            let access = if code == 0xc000_0005 { format!(", {} {address:#x}", if wrote == 1 { "writing" } else { "reading" }) } else { String::new() };
+            return Err(format!("call {target:#x} faulted: {code:#x} at {at:#x} (RVA {:#x}){access}", at.wrapping_sub(self.base)));
+        }
+        Ok(())
     }
 }
 
@@ -306,11 +322,17 @@ mod tests {
         extern "C" fn add(a: usize, b: usize) -> usize {
             a + b
         }
+        extern "C" fn store_scale(dst: usize, scale: f32) {
+            unsafe { *(dst as *mut f32) = scale };
+        }
         extern "C" {
             fn eu4h_test_access_violation() -> usize;
         }
         let m = Memory { base: 0 };
         assert_eq!(m.call(add as *const () as usize, &[3, 4]).unwrap(), 7);
+        let mut scale = 0.0_f32;
+        m.call_ptr_f32(store_scale as *const () as usize, &raw mut scale as usize, 0.8).unwrap();
+        assert_eq!(m.f32(&raw const scale as usize).unwrap(), 0.8);
         let err = m.call(eu4h_test_access_violation as *const () as usize, &[]).unwrap_err();
         assert!(err.contains("c0000005"), "{err}");
     }

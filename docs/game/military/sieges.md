@@ -62,7 +62,7 @@ The serialized `phase` at `+0x40` stayed zero through successive rolls at Consta
 
 ### They are not `perform_action`
 
-`perform_action` (vtable `0x1d1c588`; keys `unit` `{ id type }`, `perform_action_status` yes/no at `+0x64`, `perform_action_province` `%d` at `+0x60`) is the army's map action: its check only finds the unit; its execute `0xd67580` calls the unit's method `+0x30` (the army's and the fleet's `0xd423a0` → `0xd429e0`(unit, province, queue = status, from interface = 1), the move or cancel of [army-orders.md](army-orders.md)). It is made at `0xd5a9d0` (in the code around `0xd5a986`, presumably the deferred action after a confirmation; _inferred_).
+`perform_action` (vtable `0x1d1c588`; keys `unit` `{ id type }`, `perform_action_status` yes/no at `+0x64`, `perform_action_province` `%d` at `+0x60`) is the army's map action: its check only finds the unit; its execute `0xd67580` calls the unit's method `+0x30` (the army's and the fleet's `0xd423a0` → `0xd429e0`(unit, province, queue = status, from interface = 1), the move or cancel of [army-orders.md](army-orders.md)). The [mission confirmation handler](army-orders.md#confirming-a-mission-cancellation-before-movement) (around `0xd5a986`) makes it at `0xd5a9d0` after posting the cancellations.
 
 ### The command: `spend_power_command`
 

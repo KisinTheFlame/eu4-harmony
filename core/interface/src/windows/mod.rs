@@ -23,30 +23,66 @@ use eu4_harmony_lua::{
     Popup, WindowChange,
 };
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-pub use live::{frame, killed, managed_tooltip, session_ended};
+pub use live::{close_extension_panels, frame, killed, managed_tooltip, session_ended};
 
 #[derive(Default)]
 struct Windows {
     /// What extensions want of their windows and pop-ups.
     wanted: eu4_harmony_lua::windows::Windows,
+    popup_origins: BTreeMap<u32, live::PopupOrigin>,
     images: BTreeMap<usize, Vec<eu4_harmony_lua::images::Image>>,
     /// The clicks on extension windows' buttons, heard at the next frame.
     clicks: Vec<Click>,
+    click_generation: u64,
     /// Bumped whenever the declared windows change, so that their
     /// definitions are written and read again.
     generation: u64,
+}
+
+// Main-thread sessions can reset without installing a world in the executor.
+static RESET_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn world_reset() {
+    invalidate_world();
+    live::world_reset();
+}
+
+fn invalidate_world() {
+    RESET_GENERATION.fetch_add(1, Ordering::AcqRel);
+    crate::bound_element::take_clicks(crate::bound_element::Hears::Windows);
+    if let Ok(mut guard) = WINDOWS.try_lock() {
+        if let Some(all) = guard.as_mut() {
+            all.discard_stale_clicks();
+        }
+    }
+}
+
+fn current_reset_generation() -> u64 {
+    RESET_GENERATION.load(Ordering::Acquire)
 }
 
 static WINDOWS: Mutex<Option<Windows>> = Mutex::new(None);
 
 fn with<T>(f: impl FnOnce(&mut Windows) -> T) -> T {
     let mut guard = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
-    f(guard.get_or_insert_with(Windows::default))
+    let all = guard.get_or_insert_with(Windows::default);
+    // A reentrant reset may have found WINDOWS busy.
+    all.discard_stale_clicks();
+    f(all)
 }
 
 impl Windows {
+    fn discard_stale_clicks(&mut self) {
+        let generation = current_reset_generation();
+        if self.click_generation != generation {
+            self.clicks.clear();
+            self.click_generation = generation;
+        }
+    }
+
     /// Opens or closes a window as the player does, heard at the next
     /// frame.
     fn show(&mut self, extension: usize, name: &str, open: bool) {
@@ -54,9 +90,16 @@ impl Windows {
         self.wanted.hear_at_frame(seen);
     }
 
+    fn popup(&mut self, extension: usize, popup: Popup, in_game: bool) -> Result<u32, String> {
+        let number = self.wanted.popup(extension, popup, in_game)?;
+        self.popup_origins.insert(number, live::PopupOrigin::capture());
+        Ok(number)
+    }
+
     /// Closes everything of `extension`'s, unheard.
     fn forget(&mut self, extension: usize) {
         self.wanted.forget(extension);
+        self.popup_origins.retain(|&number, _| self.wanted.open_popup(number).is_some());
         self.clicks.retain(|c| c.extension != extension);
     }
 
@@ -103,7 +146,8 @@ impl Windows {
                 windows.push(live::WantWindow { extension: d.extension, type_name, layout: w.clone(), words: mod_words, wanted });
             }
         }
-        let popups = self.wanted.popups().iter().map(|p| (p.number, p.popup.clone())).collect();
+        let popups =
+            self.wanted.popups().iter().map(|p| live::WantPopup { number: p.number, popup: p.popup.clone(), origin: self.popup_origins[&p.number] }).collect();
         let appearances = self.wanted.popups().iter().map(|p| (p.number, p.appearance)).collect();
         live::Wants { generation: self.generation, revision: self.wanted.revision(), windows, definitions, popups, appearances }
     }
@@ -138,7 +182,11 @@ impl Windows {
                 live::RoutedClick::Popup { number, button } => {
                     let _ = self.wanted.press(number, button);
                 }
-                live::RoutedClick::Shield { number, side } => shields.push((number, side)),
+                live::RoutedClick::Shield { number, side } => {
+                    if self.wanted.open_popup(number).is_some() {
+                        shields.push((number, side));
+                    }
+                }
                 live::RoutedClick::Entry { extension, window } => {
                     let seen = self.wanted.entry(extension, &window);
                     self.wanted.hear_at_frame(seen);
@@ -156,6 +204,7 @@ impl Windows {
         }
         for &number in &events.lost_popups {
             self.wanted.lost_popup(number);
+            self.popup_origins.remove(&number);
         }
     }
 
@@ -168,6 +217,7 @@ impl Windows {
     /// Ends the session in desired state.
     fn end_session(&mut self) {
         self.wanted.end_session();
+        self.popup_origins.clear();
         self.clicks.clear();
     }
 }
@@ -209,12 +259,17 @@ pub fn tooltip(extension: usize, window: &str, widget: &str) -> Result<eu4_harmo
 
 /// Shows a pop-up of `extension`'s, and gives its number.
 pub fn popup(extension: usize, popup: Popup, in_game: bool) -> Result<u32, String> {
-    with(|all| all.wanted.popup(extension, popup, in_game))
+    with(|all| all.popup(extension, popup, in_game))
 }
 
 /// Closes `extension`'s pop-up `number`; nothing when it is not open.
 pub fn close_popup(extension: usize, number: u32) -> Result<(), String> {
-    with(|all| all.wanted.close_popup(extension, number));
+    with(|all| {
+        all.wanted.close_popup(extension, number);
+        if all.wanted.open_popup(number).is_none() {
+            all.popup_origins.remove(&number);
+        }
+    });
     Ok(())
 }
 
@@ -251,6 +306,10 @@ pub fn press_popup(number: u32, button: u32) -> Result<(), String> {
 /// The pop-ups' buttons pressed since the last frame.
 pub fn take_popups_pressed() -> Vec<PopupPressed> {
     with(|all| all.wanted.take_pressed())
+}
+
+pub fn has_pending_frame_work() -> bool {
+    crate::bound_element::has_clicks(crate::bound_element::Hears::Windows) || with(|all| !all.clicks.is_empty() || all.wanted.has_pending_frame_work())
 }
 
 /// The extension windows opened and closed since the last frame.

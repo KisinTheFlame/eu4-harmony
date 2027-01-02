@@ -24,10 +24,7 @@ use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    gui::{classes, functions::EDIT_BOX_BLUR},
-    BitmapFont, GuiEditBox, GuiEditor, GuiElement,
-};
+use eu4_harmony_core_native::objects::{gui::classes, BitmapFont, GuiEditBox, GuiEditor, GuiElement};
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -39,7 +36,6 @@ const CARET_PIXEL_OFFSET: usize = 0x1536060;
 const SELECTION_PIXEL_OFFSET: usize = 0x1535eb0;
 const EDIT_BOX_CLICK: usize = 0x1534560;
 const EDIT_BOX_FOCUS: usize = 0x1535250;
-const EDIT_BOX_DESTROY: usize = 0x1533d90;
 
 /// Small right-edge breathing room (in GUI units) kept for the caret sprite
 /// while scrolling horizontally in a focused box.
@@ -638,6 +634,7 @@ pub fn merged_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> O
     merge_tooltip(&full, &existing)
 }
 
+pub use eu4_harmony_core_native::objects::gui::edit_box_view::{observe_blur, observe_destroy};
 pub fn points() -> Vec<Point> {
     vec![
         Point::replace(SPLIT_LINES, "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41", "editor split lines", split_lines as SplitLines, &ORIGINAL_SPLIT_LINES),
@@ -665,8 +662,8 @@ pub fn points() -> Vec<Point> {
         ),
         Point::replace(EDIT_BOX_CLICK, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "edit box click", edit_box_click as EditBoxClick, &ORIGINAL_CLICK),
         Point::observe(EDIT_BOX_FOCUS, "40 57 48 83 ec 30 80 b9 61 02 00 00 00 48 8b f9", "edit box focus", 1, None, Some(focus_after)),
-        Point::observe(EDIT_BOX_BLUR, "48 89 5c 24 10 57 48 83 ec 20 80 b9 70 02 00 00", "edit box blur", 1, None, Some(blur_after)),
-        Point::observe(EDIT_BOX_DESTROY, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "edit box destroy", 1, Some(destroy_before), None),
+        observe_blur(None, Some(blur_after)),
+        observe_destroy(destroy_before),
     ]
 }
 

@@ -4,14 +4,16 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Game-world read and command primitives for EU4 Harmony core: caller/status types, world/country context, commands, player state, conditions, content, modifiers, envoys, and power spendings"
+description = "World queries, simulation command admission and tracking, economy, scripted_gui, and on_world_reset for capabilities, render, and dev using base, native, and eu4-harmony-remote"
 
 [lib]
 name = "eu4_harmony_core_world"
 
 [dependencies]
 eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-domain = { path = "../domain" }
 eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-core-text = { path = "../text" }
 eu4-harmony-remote = { path = "../../remote" }
 
 [dev-dependencies]
@@ -19,7 +21,7 @@ eu4-harmony-core-base = { path = "../base", features = ["testing"] }
 eu4-harmony-core-native = { path = "../native", features = ["testing"] }
 
 [features]
-dev = ["eu4-harmony-core-native/dev"]
+dev = ["eu4-harmony-core-domain/dev", "eu4-harmony-core-native/dev"]
 testing = []
 
 [lints]

@@ -41,7 +41,12 @@ const NAMES: u8 = 2;
 pub trait Texture: Sized {
     /// Writes `width` × `height` pixels at (x, y), given as rows of A8R8G8B8
     /// pixels.
-    fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: &[u8]) -> eu4_harmony_core_base::Result<()>;
+    fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: Vec<u8>, caption: bool) -> eu4_harmony_core_base::Result<()>;
+    /// Retry writes that failed after the glyph's placement was committed.
+    /// True when the texture needs fresh mip levels.
+    fn retry_uploads(&mut self) -> bool {
+        false
+    }
     /// A texture of `size` (width, height) holding this one's pixels of
     /// `drawn`, its top left, where they are.
     fn grown(&self, drawn: (u32, u32), size: (u32, u32)) -> eu4_harmony_core_base::Result<Self>;
@@ -164,7 +169,7 @@ impl<T: Texture> Page<T> {
     /// for; transient upload failures return `Ok(None)` without caching so
     /// runtime lookups retry once the device recovers.
     fn glyph(&mut self, key: (u32, Tone), draw: impl FnOnce() -> Option<Drawn>) -> Result<Option<Glyph>, NoRoom> {
-        match self.glyph_strict(key, draw) {
+        match self.glyph_strict(key, false, draw) {
             Ok(glyph) => Ok(glyph),
             Err(DrawError::NoRoom) => Err(NoRoom),
             // Do not cache transient texture upload failures as missing glyphs.
@@ -175,14 +180,14 @@ impl<T: Texture> Page<T> {
     /// Like [`Self::glyph`], but surfaces [`DrawError::Upload`] so font-load
     /// prefill can abort and roll back cleanly instead of leaving stale `.fnt`
     /// glyph records pointing at a newly swapped system page.
-    fn glyph_strict(&mut self, key: (u32, Tone), draw: impl FnOnce() -> Option<Drawn>) -> Result<Option<Glyph>, DrawError> {
+    fn glyph_strict(&mut self, key: (u32, Tone), caption: bool, draw: impl FnOnce() -> Option<Drawn>) -> Result<Option<Glyph>, DrawError> {
         if let Some(found) = self.drawn.get(&key) {
             return Ok(*found);
         }
         if self.waiting.contains(&key) {
             return Err(DrawError::NoRoom);
         }
-        match costs::GLYPHS.time(|| self.draw(draw)) {
+        match costs::GLYPHS.time(|| self.draw(caption, draw)) {
             Ok(Some(glyph)) => {
                 self.drawn.insert(key, Some(glyph));
                 Ok(Some(glyph))
@@ -200,7 +205,7 @@ impl<T: Texture> Page<T> {
     }
 
     /// Draws a glyph into the page; None when `draw` has none.
-    fn draw(&mut self, draw: impl FnOnce() -> Option<Drawn>) -> Result<Option<Glyph>, DrawError> {
+    fn draw(&mut self, caption: bool, draw: impl FnOnce() -> Option<Drawn>) -> Result<Option<Glyph>, DrawError> {
         // Once a growable map page has already overflowed before the next
         // `Present` (and is not cooling down from a transient growth failure),
         // skip rasterizing and discarding further overflow glyphs until growth.
@@ -218,7 +223,7 @@ impl<T: Texture> Page<T> {
                 }
                 return Err(DrawError::NoRoom);
             };
-            if let Err(e) = self.texture.put(placed.x, placed.y, width, height, &pixels) {
+            if let Err(e) = self.texture.put(placed.x, placed.y, width, height, pixels, caption) {
                 self.atlas.undo(placed);
                 if !std::mem::replace(&mut self.upload_failed, true) {
                     log!("fill: cannot write a glyph: {e}");
@@ -403,7 +408,7 @@ impl<T: Texture, L> Pages<T, L> {
             // The shared system page is already committed (original bitmap was
             // freed by an earlier font). Keep going so stale `.fnt` UVs are
             // overwritten with whatever glyphs succeeded (or fallback/empty),
-            // `PAGE_SIZE` stays synced, and `glyphs::clear(font)` still runs.
+            // `PAGE_SIZE` stays synced, and `glyphs::clear` still runs.
             log!("fill: prefilling shared system page for font {font:#x} failed (remaining glyphs will fall back): {e}");
         }
 
@@ -442,7 +447,7 @@ impl<T: Texture, L> Pages<T, L> {
                 continue;
             }
             loop {
-                match self.glyph_in_strict(wrapper, c as u32, tone, |with, scalar, tone| host.draw(with, scalar, tone)) {
+                match self.glyph_in_strict(wrapper, c as u32, tone, false, |with, scalar, tone| host.draw(with, scalar, tone)) {
                     Ok(glyph) => {
                         prepared[byte as usize] = glyph;
                         break;
@@ -575,6 +580,16 @@ impl<T: Texture, L> Pages<T, L> {
         self.glyph_in(wrapper, scalar, tone, draw).ok().flatten()
     }
 
+    /// A missing face and a permanently full page cannot serve this request.
+    /// Allow a later attempt after growth or a transient upload failure.
+    pub fn prepare(&mut self, font: usize, scalar: u32, draw: impl FnOnce(&L, u32, Tone) -> Option<Drawn>) -> Result<Option<Glyph>, DrawError> {
+        let Some((wrapper, tone)) = self.owner(font) else { return Ok(None) };
+        match self.glyph_in_strict(wrapper, scalar, tone, true, draw) {
+            Err(DrawError::NoRoom) if !self.can_grow(wrapper) => Ok(None),
+            other => other,
+        }
+    }
+
     /// Like [`Self::glyph`], but when `font`'s page has no room (and is not in
     /// transient growth cooldown), synchronously grows that committed page
     /// before retrying. Used by button and tooltip layout (`0x1596660`), which
@@ -585,7 +600,7 @@ impl<T: Texture, L> Pages<T, L> {
         const MAX_GROW_STEPS: usize = 4;
         let (wrapper, tone) = self.owner(font)?;
         for step in 0..=MAX_GROW_STEPS {
-            match self.glyph_in_strict(wrapper, scalar, tone, &draw) {
+            match self.glyph_in_strict(wrapper, scalar, tone, false, &draw) {
                 Ok(glyph) => return glyph,
                 Err(DrawError::Upload) => return None,
                 Err(DrawError::NoRoom) => {
@@ -625,10 +640,11 @@ impl<T: Texture, L> Pages<T, L> {
         wrapper: usize,
         scalar: u32,
         tone: Tone,
+        caption: bool,
         draw: impl FnOnce(&L, u32, Tone) -> Option<Drawn>,
     ) -> Result<Option<Glyph>, DrawError> {
         let Some((page, with)) = self.pages.get_mut(&wrapper) else { return Ok(None) };
-        let glyph = page.glyph_strict((scalar, tone), || draw(with, scalar, tone));
+        let glyph = page.glyph_strict((scalar, tone), caption, || draw(with, scalar, tone));
         if page.wants_room || page.mips_stale {
             self.due |= GROW;
         }
@@ -733,6 +749,15 @@ impl<T: Texture, L> Pages<T, L> {
         }
     }
 
+    pub fn retry_uploads(&mut self) {
+        for (page, _) in self.pages.values_mut() {
+            if page.texture.retry_uploads() {
+                page.mips_stale = true;
+                self.due |= GROW;
+            }
+        }
+    }
+
     /// Every page asks for room (the test switch `grow-pages`).
     #[cfg(any(test, feature = "dev"))]
     pub fn want_room_everywhere(&mut self) {
@@ -789,7 +814,7 @@ impl<T: Texture, L> Pages<T, L> {
                 let mut iter = entry.glyphs.into_iter();
                 while let Some((byte, scalar)) = iter.next() {
                     let Some((page, with)) = self.pages.get_mut(&wrapper) else { break };
-                    match page.glyph_strict((scalar, entry.tone), || draw(with, scalar, entry.tone)) {
+                    match page.glyph_strict((scalar, entry.tone), false, || draw(with, scalar, entry.tone)) {
                         Ok(Some(glyph)) => filled.push((byte, glyph)),
                         Ok(None) => {}
                         Err(DrawError::NoRoom) => {
@@ -890,6 +915,10 @@ impl<T: Texture, L> Shared<T, L> {
 impl<T, L> Shared<T, L> {
     pub fn lock(&self) -> Guard<'_, T, L> {
         Guard { pages: self.pages.lock().unwrap_or_else(|e| e.into_inner()), due: &self.due }
+    }
+
+    pub fn try_lock(&self) -> Option<Guard<'_, T, L>> {
+        Some(Guard { pages: self.pages.try_lock().ok()?, due: &self.due })
     }
 }
 
@@ -993,11 +1022,12 @@ mod tests {
         mips: Cell<u32>,
         fail_put: bool,
         fail_grow: bool,
+        retry_once: bool,
     }
 
     impl Memory {
         fn new((width, height): (u32, u32)) -> Self {
-            Self { width, pixels: vec![0; (width * height) as usize], mips: Cell::new(0), fail_put: false, fail_grow: false }
+            Self { width, pixels: vec![0; (width * height) as usize], mips: Cell::new(0), fail_put: false, fail_grow: false, retry_once: false }
         }
 
         fn at(&self, x: u32, y: u32) -> u8 {
@@ -1006,7 +1036,7 @@ mod tests {
     }
 
     impl Texture for Memory {
-        fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: &[u8]) -> eu4_harmony_core_base::Result<()> {
+        fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: Vec<u8>, _: bool) -> eu4_harmony_core_base::Result<()> {
             if self.fail_put {
                 return Err("device lost".into());
             }
@@ -1016,6 +1046,10 @@ mod tests {
                 }
             }
             Ok(())
+        }
+
+        fn retry_uploads(&mut self) -> bool {
+            std::mem::take(&mut self.retry_once)
         }
 
         fn grown(&self, (width, height): (u32, u32), size: (u32, u32)) -> eu4_harmony_core_base::Result<Self> {
@@ -1097,6 +1131,36 @@ mod tests {
 
     fn glyph(pages: &Shared<Memory, ()>, scalar: u32, draws: &Cell<u32>) -> Option<Glyph> {
         pages.lock().glyph(FONT, scalar, square(draws))
+    }
+
+    #[test]
+    fn optional_glyphs_do_not_wait_for_a_font_load() {
+        let pages = pages((64, 64), None, false);
+        let loading = pages.lock();
+        assert!(pages.try_lock().is_none());
+        drop(loading);
+        let draws = Cell::new(0);
+        let first = pages.try_lock().unwrap().glyph(FONT, 0x4e00, square(&draws));
+        assert!(first.is_some());
+        assert_eq!(glyph(&pages, 0x4e00, &draws), first);
+        assert_eq!(draws.get(), 1);
+    }
+
+    #[test]
+    fn preparation_distinguishes_transient_upload_and_growth_from_permanent_exhaustion() {
+        let pages = pages((16, 16), Some((16, 32)), false);
+        let draws = Cell::new(0);
+        let prepare = |scalar| pages.try_lock().unwrap().prepare(FONT, scalar, square(&draws));
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = true;
+        assert_eq!(prepare(1), Err(DrawError::Upload));
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = false;
+        let first = prepare(1).unwrap().unwrap();
+        assert_eq!(prepare(1), Ok(Some(first)));
+        assert_eq!(draws.get(), 2);
+        assert_eq!(prepare(2), Err(DrawError::NoRoom));
+        present(&pages, &mut World::default());
+        assert!(prepare(2).unwrap().is_some());
+        assert_eq!(prepare(3), Ok(None));
     }
 
     #[test]
@@ -1282,6 +1346,23 @@ mod tests {
     }
 
     #[test]
+    fn a_late_upload_retry_rebuilds_mips_without_placing_the_glyph_again() {
+        let pages = pages((64, 64), None, false);
+        let mut world = World::default();
+        let draws = Cell::new(0);
+        let first = glyph(&pages, 'a' as u32, &draws);
+        present(&pages, &mut world);
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.retry_once = true;
+        for _ in 0..2 {
+            pages.lock().retry_uploads();
+            present(&pages, &mut world);
+        }
+        assert_eq!(pages.lock().texture(WRAPPER).unwrap().mips.get(), 2);
+        assert_eq!(glyph(&pages, 'a' as u32, &draws), first);
+        assert_eq!(draws.get(), 1);
+    }
+
+    #[test]
     fn a_page_grows_for_every_font_that_draws_from_it_and_goes_with_its_texture() {
         let pages = pages((32, 32), Some((64, 64)), false);
         let mut world = World::default();
@@ -1319,7 +1400,7 @@ mod tests {
             let third = FONT + 16;
             guard.draws_from(second, WRAPPER, Tone::Dark);
             guard.draws_from(third, WRAPPER, Tone::Dark);
-            assert_eq!(guard.glyph_in_strict(WRAPPER, 'e' as u32, Tone::Dark, square(&draws)), Err(DrawError::NoRoom));
+            assert_eq!(guard.glyph_in_strict(WRAPPER, 'e' as u32, Tone::Dark, false, square(&draws)), Err(DrawError::NoRoom));
             guard.defer_own_glyphs(
                 WRAPPER,
                 second,
@@ -1417,18 +1498,18 @@ mod tests {
 
         // Upload failure surfaces as DrawError::Upload in strict mode without caching None.
         p.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = true;
-        assert_eq!(p.glyph_in_strict(WRAPPER, 'a' as u32, Tone::Light, square(&draws)), Err(DrawError::Upload));
+        assert_eq!(p.glyph_in_strict(WRAPPER, 'a' as u32, Tone::Light, false, square(&draws)), Err(DrawError::Upload));
         p.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = false;
 
         // Fill all 4 16x16 slots in the 32x32 uncommitted page (no owners registered yet).
         for c in 0..4u32 {
-            assert!(p.glyph_in_strict(WRAPPER, 'a' as u32 + c, Tone::Light, square(&draws)).unwrap().is_some());
+            assert!(p.glyph_in_strict(WRAPPER, 'a' as u32 + c, Tone::Light, false, square(&draws)).unwrap().is_some());
         }
-        assert_eq!(p.glyph_in_strict(WRAPPER, 'e' as u32, Tone::Light, square(&draws)), Err(DrawError::NoRoom));
+        assert_eq!(p.glyph_in_strict(WRAPPER, 'e' as u32, Tone::Light, false, square(&draws)), Err(DrawError::NoRoom));
         assert!(p.can_grow(WRAPPER));
         p.grow_uncommitted(WRAPPER).unwrap();
         assert_eq!(p.size(WRAPPER), Some((32, 64)));
-        assert!(p.glyph_in_strict(WRAPPER, 'e' as u32, Tone::Light, square(&draws)).unwrap().is_some());
+        assert!(p.glyph_in_strict(WRAPPER, 'e' as u32, Tone::Light, false, square(&draws)).unwrap().is_some());
     }
 
     #[test]

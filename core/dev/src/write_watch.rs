@@ -105,9 +105,9 @@ const WRITE: u8 = 1;
 
 /// Who wrote, in [`drawing`]'s second part.
 const OTHER_THREAD: u8 = 0;
-const MAIN_LOCKED: u8 = 1;
-const MAIN_UNLOCKED: u8 = 2;
-const DRAWING_THREAD: u8 = 3;
+const MAIN_DOMAIN: u8 = 1;
+const SIMULATION_DOMAIN: u8 = 2;
+const GUI_DOMAIN: u8 = 3;
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
@@ -891,22 +891,13 @@ fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
     }
     let main = if who_wrote {
         match eu4_harmony_core_base::current_thread_role() {
-            eu4_harmony_core_base::ThreadRole::Simulation | eu4_harmony_core_base::ThreadRole::SimParallelWorker => {
-                if eu4_harmony_core_render::drawing::sim_holds_presentation() {
-                    MAIN_LOCKED
-                } else {
-                    MAIN_UNLOCKED
-                }
-            }
+            eu4_harmony_core_base::ThreadRole::Simulation | eu4_harmony_core_base::ThreadRole::SimParallelWorker => SIMULATION_DOMAIN,
             eu4_harmony_core_base::ThreadRole::Main | eu4_harmony_core_base::ThreadRole::MainParallelWorker => {
                 if eu4_harmony_core_base::sim_thread() != 0 {
-                    // Under the inverted two-thread model, the OS main-thread
-                    // domain is the presenting side whose reads were captured.
-                    DRAWING_THREAD
-                } else if eu4_harmony_core_render::drawing::main_holds() {
-                    MAIN_LOCKED
+                    // The OS main thread and its parallel workers prepare the GUI.
+                    GUI_DOMAIN
                 } else {
-                    MAIN_UNLOCKED
+                    MAIN_DOMAIN
                 }
             }
             eu4_harmony_core_base::ThreadRole::Background => OTHER_THREAD,
@@ -1176,11 +1167,11 @@ pub(super) fn report(rva: usize, call: usize, reads: bool) {
     let Some(a) = ARENA.get() else { return };
     let mut groups: Vec<&Group> = (0..GROUPS).map(|i| unsafe { &*a.groups.add(i) }).filter(|g| g.key.load(Ordering::Acquire) != 0).collect();
     let who_wrote = ACTIVE_WATCH.who_wrote.load(Ordering::Relaxed);
-    // Who wrote, the main thread without the lock first.
+    // List simulation writes first, followed by other potential concurrent writes.
     let order = |g: &Group| match (who_wrote, g.main) {
-        (true, MAIN_UNLOCKED) => 0,
+        (true, SIMULATION_DOMAIN) => 0,
         (true, OTHER_THREAD) => 1,
-        (true, MAIN_LOCKED) => 2,
+        (true, MAIN_DOMAIN) => 2,
         (true, _) => 3,
         _ => 0,
     };
@@ -1232,10 +1223,10 @@ pub(super) fn report(rva: usize, call: usize, reads: bool) {
     // others.
     if who_wrote {
         for (code, who) in [
-            (MAIN_UNLOCKED, "the simulation thread without the lock"),
+            (SIMULATION_DOMAIN, "the simulation thread and its parallel workers"),
             (OTHER_THREAD, "other threads"),
-            (MAIN_LOCKED, "the simulation thread with the lock"),
-            (DRAWING_THREAD, "the presenting thread"),
+            (MAIN_DOMAIN, "the main thread and its parallel workers without concurrent simulation"),
+            (GUI_DOMAIN, "the GUI thread and its parallel workers"),
         ] {
             let of: Vec<&&Group> = groups.iter().filter(|g| g.main == code).collect();
             let writes: u64 = of.iter().map(|g| g.count.load(Ordering::Relaxed)).sum();
@@ -1243,16 +1234,16 @@ pub(super) fn report(rva: usize, call: usize, reads: bool) {
         }
     }
     let listed = if who_wrote {
-        groups.iter().filter(|g| g.main == MAIN_UNLOCKED || g.main == OTHER_THREAD).count() + LISTED
+        groups.iter().filter(|g| g.main == SIMULATION_DOMAIN || g.main == OTHER_THREAD).count() + LISTED
     } else {
         groups.iter().filter(|g| g.seen == 1).count() + if reads || marking { LISTED } else { groups.len() }
     };
     for g in groups.into_iter().take(listed) {
         let class = ["static", "block", "new"][g.class as usize];
         let thread = match (who_wrote, g.main) {
-            (true, MAIN_UNLOCKED) => "sim-unlocked",
-            (true, MAIN_LOCKED) => "sim-locked",
-            (true, DRAWING_THREAD) => "presenting",
+            (true, SIMULATION_DOMAIN) => "simulation",
+            (true, MAIN_DOMAIN) => "main",
+            (true, GUI_DOMAIN) => "gui",
             (true, _) => "other",
             (false, 1) => "watched",
             (false, _) => "other",

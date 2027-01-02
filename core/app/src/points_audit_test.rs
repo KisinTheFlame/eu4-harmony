@@ -225,6 +225,76 @@ fn every_game_address_is_named_in_one_file() {
     assert!(twice.is_empty(), "{twice:#?}");
 }
 
+/// Every non-dev `GameFunction`, `CheckedCall` site and target, and local
+/// `.at(CONST)` lookup in core production source is covered by a declared
+/// dependency point so `Memory::at` cannot fail at runtime.
+#[test]
+fn every_runtime_game_address_is_checked_by_a_point() {
+    let checked = Checked::of(&crate::this_build::declared());
+    let hex_val = |token: &str| token.trim().trim_end_matches("usize").strip_prefix("0x").and_then(|d| usize::from_str_radix(&d.replace('_', ""), 16).ok());
+    let mut unchecked = Vec::new();
+    for src in all_core_sources() {
+        if src.prefix == "dev" {
+            continue;
+        }
+        let name = src.rel_display();
+        if name.ends_with("tests.rs") || name.ends_with("_test.rs") {
+            continue;
+        }
+        let code = strip_comments_and_cfg_test(&std::fs::read_to_string(&src.path).unwrap());
+        let mut consts = std::collections::HashMap::new();
+        for line in code.lines().map(str::trim) {
+            for (at, _) in line.match_indices("GameFunction::at(") {
+                if let Some(rva) = line[at + "GameFunction::at(".len()..].split(')').next().and_then(hex_val) {
+                    if !checked.contains(rva) {
+                        unchecked.push(format!("{name}: GameFunction {rva:#x}"));
+                    }
+                }
+            }
+            if let Some((ident, val)) = line.split_once("const ").and_then(|(_, rest)| rest.split_once(": usize = ")) {
+                if let Some(rva) = hex_val(val.trim_end_matches(';')) {
+                    if rva >= IMAGE {
+                        consts.insert(ident.trim().to_string(), rva);
+                    }
+                }
+            }
+        }
+        for (at, _) in code.match_indices(".at(") {
+            if code[..at].ends_with("GameFunction::") {
+                continue;
+            }
+            let arg = code[at + 4..].split(')').next().unwrap_or("").trim();
+            if let Some(rva) = hex_val(arg).or_else(|| consts.get(arg).copied()) {
+                if !checked.contains(rva) {
+                    unchecked.push(format!("{name}: .at({arg}) -> {rva:#x}"));
+                }
+            }
+        }
+        for (at, _) in code.match_indices("CheckedCall::") {
+            let Some(open) = code[at..].find('(') else { continue };
+            let inside = code[at + open + 1..].trim_start();
+            let mut parts = inside.splitn(3, ',');
+            let site_arg = parts.next().unwrap_or("").trim();
+            let bytes_arg = parts.next().unwrap_or("").trim().trim_matches('"');
+            let site = site_arg.strip_prefix("Rva(").and_then(|s| s.strip_suffix(')')).and_then(hex_val).or_else(|| hex_val(site_arg));
+            if let Some(site) = site {
+                if !checked.contains(site) {
+                    unchecked.push(format!("{name}: CheckedCall site {site:#x}"));
+                }
+                if let Ok(bytes) = hex(bytes_arg) {
+                    if let [0xe8, a, b, c, d] = bytes[..] {
+                        let target = (site + 5).wrapping_add_signed(i32::from_le_bytes([a, b, c, d]) as isize);
+                        if !checked.contains(target) {
+                            unchecked.push(format!("{name}: CheckedCall target {target:#x} from {site:#x}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(unchecked.is_empty(), "unchecked runtime game addresses:\n{unchecked:#?}");
+}
+
 /// Every `Place::Rva` `Action::Keep` dependency point across the build is
 /// declared at most once (ADR framework-succeeds-or-fails-as-a-whole):
 /// shared RVAs belong in `native::objects::points()`, not re-declared by
@@ -403,6 +473,74 @@ fn every_point_matches_the_installed_game() {
         let points = crate::this_build::declared();
         let addresses = check(m, &points, lookup).unwrap();
         assert_eq!(addresses.len(), points.len());
+    });
+}
+
+/// Use the game's actual unwind codes on a private image. No game code runs.
+#[test]
+#[ignore = "needs the game, EU4_GAME_DIR"]
+fn return_hooks_preserve_windows_unwind() {
+    use eu4_harmony_core_base::stack::Context;
+    use eu4_harmony_core_native::points::with_test_hooks;
+    use windows_sys::Win32::System::{
+        Diagnostics::Debug::{RtlVirtualUnwind, IMAGE_RUNTIME_FUNCTION_ENTRY, UNW_FLAG_UHANDLER},
+        Memory::{VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE},
+    };
+
+    #[derive(Debug, PartialEq)]
+    struct Unwind {
+        caller: u64,
+        stack: u64,
+        frame: u64,
+        handler: Option<usize>,
+        data: usize,
+    }
+
+    with_game(|game, _| {
+        assert_eq!(eu4_harmony_core_native::baseline::recognize(&game).unwrap(), "1.37.5");
+        let image = unsafe { eu4_harmony_analysis::loaded(game.base) };
+        let table = eu4_harmony_analysis::ExceptionTable::from_mapped(image).unwrap();
+        let copy = unsafe { VirtualAlloc(std::ptr::null(), image.len(), MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE) };
+        assert!(!copy.is_null());
+        let m = Memory { base: copy as usize };
+        m.write(m.base, image).unwrap();
+        let stack: [u64; 512] = std::array::from_fn(|n| n as u64);
+        let unwind = |rva: usize| {
+            let entry = table.entry(rva as u32).unwrap();
+            let mut function = IMAGE_RUNTIME_FUNCTION_ENTRY { BeginAddress: entry.begin, EndAddress: entry.end, ..Default::default() };
+            function.Anonymous.UnwindInfoAddress = entry.unwind;
+            let mut c = Context::zeroed();
+            c.0.Rip = (m.base + rva) as u64;
+            c.0.Rsp = stack.as_ptr() as u64;
+            c.0.Rbp = c.0.Rsp + 0x100;
+            let mut data = std::ptr::null_mut();
+            let mut frame = 0;
+            let handler =
+                unsafe { RtlVirtualUnwind(UNW_FLAG_UHANDLER, m.base as u64, c.0.Rip, &function, &mut c.0, &mut data, &mut frame, std::ptr::null_mut()) };
+            Unwind { caller: c.0.Rip, stack: c.0.Rsp - stack.as_ptr() as u64, frame, handler: handler.map(|h| h as usize), data: data as usize }
+        };
+        let hooks: Vec<_> = crate::this_build::declared().into_iter().filter(|p| matches!(p.action, Action::Jump { after_call: true, .. })).collect();
+        assert!(!hooks.is_empty());
+        let original: Vec<_> = hooks
+            .iter()
+            .map(|p| {
+                let Place::Rva(rva) = p.place else { unreachable!() };
+                (rva, unwind(rva))
+            })
+            .collect();
+        with_test_hooks(m, &hooks, || {
+            for (point, (rva, before)) in hooks.iter().zip(&original) {
+                let Action::Jump { site: Some(site), .. } = point.action else { unreachable!() };
+                assert_eq!(site.load(std::sync::atomic::Ordering::Acquire), m.base + rva);
+                assert!(before.stack > 8);
+                assert_eq!(unwind(*rva), *before, "{}", describe(point));
+            }
+        });
+        let restored = unsafe { eu4_harmony_analysis::loaded(m.base) } == image;
+        assert_ne!(unsafe { VirtualFree(copy, 0, MEM_RELEASE) }, 0);
+        assert!(restored, "removing the return hooks changed the image");
+        let handlers = original.iter().filter(|(_, u)| u.handler.is_some()).count();
+        eprintln!("Verified {} return hooks including {handlers} termination handlers", hooks.len());
     });
 }
 

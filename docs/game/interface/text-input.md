@@ -57,7 +57,7 @@ The outer edit box: `+0x1d0` keyboard listener interface, `+0x1e8` text drawing 
 | Method | RVA |
 |---|---|
 | Edit box destructor | 0x1533d90 |
-| Edit box per-frame update `vt[0x40]` | 0x1534ad0 |
+| Edit box per-frame update `vt[0x40]` | `0x1534ad0` |
 | Edit box click `(edit_box, i32[2]* pos)` | 0x1534560 |
 | Edit box update displayed text | 0x1534bb0 |
 | Edit box focus `vt[0xb8]` / blur `vt[0xc0]` | 0x1535250 / 0x15353f0 |
@@ -78,7 +78,11 @@ The outer edit box: `+0x1d0` keyboard listener interface, `+0x1e8` text drawing 
 | Multi-line wrapping: how many bytes fit on a line | 0x1537210 |
 | Multi-line wrapping: split the text into lines | 0x1537480 |
 | Find the last space in the part that fits | 0x1539820 |
-| Caret position update (UpdateCaret) | 0x1534250 |
+| Caret position update (UpdateCaret) | `0x1534250` |
+
+**Caret blink**. The visible, focused edit box runs `0x1534b10` before positioning the caret and selection. Its timer at `+0x278` (table `0x1d9de50`) reads elapsed seconds through `0x15e4f00`. The caret shows for the first half second and hides for the next half. At one second the timer stops (`0x15e4ed0`) and starts again (`0x15e4ea0`). Only a change to the flag at `+0x270` calls show (`0x15bd460`) or hide (`0x15bd500`) on the sprite at `+0x1f0`.
+
+The [local interface pass](window-input-refresh.md#interaction-during-a-day) can advance this same timer without measuring or editing text. The [focus check](../../../core/interface/src/window_ordering/interaction/caret.rs) requires the manager's focus at `+0x140`, the keyboard listener at `+0x210` and the text node's owner to agree on a live, visible, enabled edit box. A keyboard listener alone can survive a loss of focus. The ordinary input pass still handles focus changes, character delivery, selection and IME positioning.
 
 **All of these worked in bytes; the framework makes them work in characters**:
 

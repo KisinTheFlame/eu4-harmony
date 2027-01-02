@@ -80,6 +80,8 @@ See [Threads](../day/threads.md).
 
 ## The game state
 
+See [World objects and their lifetimes](world-storage.md) for the allocations behind these fields, which pointers reach the same objects and what a load replaces.
+
 **The world.**
 
 - `[0x233fe78]` is `CGameState` (`gamestate.cpp`), 0x7518 bytes, made by `0x74c080` (vtable `0x1cb00c8`, base constructor `0x74c8b0`).

@@ -210,6 +210,25 @@ fn outside_a_game_requests_that_need_one_wait_or_are_answered() {
 }
 
 #[test]
+fn extension_reload_waits_for_a_known_place() {
+    use eu4_harmony_remote::extensions::ExtensionRequest;
+    let outside = Error::new(Code::NotInGame, "no player");
+    for place in [Place::Outside(Some(outside.clone())), Place::Game, Place::Unplayable(outside)] {
+        let engine = Engine::new(fake::quiet);
+        let mut game = Scripted::default();
+        let reply = engine.submit(Request::Extension(ExtensionRequest::Reload { id: "example".into() }));
+        assert!(engine.needs_game_safe_point());
+        engine.run(&mut game, &Place::Outside(None), PLENTY);
+        assert!(game.ran.is_empty() && answer(&reply).is_null());
+        assert!(engine.needs_game_safe_point());
+        engine.run(&mut game, &place, PLENTY);
+        assert_eq!(game.ran, ["extension.reload"]);
+        assert!(!answer(&reply).is_null());
+        assert!(!engine.needs_game_safe_point());
+    }
+}
+
+#[test]
 fn waiting_requests_keep_their_order_and_run_at_the_game_frame() {
     let engine = Engine::new(remember);
     let mut game = Scripted::default();
@@ -507,6 +526,92 @@ fn what_happens_inside_a_request_is_kept_as_signals() {
     let (run, read) = got.recv_timeout(Duration::from_secs(10)).expect("the engine held itself up keeping a signal from inside a request");
     assert_eq!(run, ok(json!("Gold changed by 100")));
     assert_eq!(read["result"]["signals"], json!([{"number": 1, "signal": "session_ended", "reason": "load"}]), "{read}");
+}
+
+#[test]
+fn staged_requests_and_waits_stay_on_their_owners_in_queue_order() {
+    use eu4_harmony_remote::{menu::MenuRequest, performance::PerformanceRequest};
+    let engine = Engine::new(remember);
+    engine.enter(1);
+    let mut game = Scripted::default();
+    let display = engine.submit(Request::Menu(MenuRequest::State {}));
+    let wait = engine.submit(Request::Signals(SignalsRequest::Read { since: Some(0), wait_ms: Some(10000), process: None, kinds: None, countries: None }));
+    let transition = engine.submit(Request::Menu(MenuRequest::Return {}));
+    let performance = engine.submit(Request::Performance(PerformanceRequest::End {}));
+    assert!(!engine.needs(Domain::Simulation));
+    engine.staged(Domain::Simulation, &mut game, &Place::Game);
+    assert_eq!(engine.queued(), 4);
+    engine.staged(Domain::Display, &mut game, &Place::Game);
+    assert!(engine.needs(Domain::Simulation));
+    assert!(!answer(&display).is_null());
+    engine.staged(Domain::Simulation, &mut game, &Place::Game);
+    assert!(engine.needs(Domain::Transition));
+    assert!(engine.needs(Domain::Simulation));
+    engine.record([Signal::ArmyOrdered { army: army(ARMY) }]);
+    engine.staged(Domain::Transition, &mut game, &Place::Game);
+    engine.staged(Domain::Display, &mut game, &Place::Game);
+    assert!(!answer(&transition).is_null());
+    assert!(answer(&wait).is_null() && answer(&performance).is_null());
+    engine.staged(Domain::Simulation, &mut game, &Place::Game);
+    assert_eq!(answer(&wait)["result"]["last"], 1);
+    assert!(!answer(&performance).is_null());
+    assert!(!engine.needs(Domain::Simulation));
+}
+
+#[test]
+fn a_stale_frame_keeps_the_entire_suffix_until_the_next_session() {
+    use eu4_harmony_remote::{menu::MenuRequest, performance::PerformanceRequest};
+    let engine = Engine::new(remember);
+    let mut game = Scripted::default();
+    engine.enter(1);
+    let read = engine.submit(Request::Session(SessionRequest::Get {}));
+    let _performance = engine.submit(Request::Performance(PerformanceRequest::End {}));
+    let _menu = engine.submit(Request::Menu(MenuRequest::State {}));
+    engine.leave();
+    engine.staged(Domain::Simulation, &mut game, &Place::Outside(None));
+    engine.staged(Domain::Display, &mut game, &Place::Game);
+    assert_eq!(engine.queued(), 3);
+    engine.enter(2);
+    engine.staged(Domain::Simulation, &mut game, &Place::Game);
+    assert!(error("session_changed")(&answer(&read)));
+    assert_eq!(engine.queued(), 1);
+}
+
+#[test]
+fn a_load_inside_a_batch_keeps_later_requests_for_the_next_session() {
+    let engine = Arc::new(Engine::new(remember));
+    engine.enter(1);
+    let other = engine.clone();
+    let mut game = Scripted { does: Some(Box::new(move || other.leave())), ..Default::default() };
+    let _first = engine.submit(Request::Session(SessionRequest::Get {}));
+    let after = engine.submit(Request::Session(SessionRequest::Get {}));
+    engine.staged(Domain::Simulation, &mut game, &Place::Game);
+    assert_eq!(engine.queued(), 1);
+    engine.enter(2);
+    engine.staged(Domain::Simulation, &mut game, &Place::Game);
+    assert!(error("session_changed")(&answer(&after)));
+}
+
+#[test]
+fn display_handles_input_and_screenshots_until_a_game_read_can_run() {
+    use eu4_harmony_core_render::screenshot::Shot;
+    use eu4_harmony_remote::{request_from_json, screenshot::ScreenshotRequest, time::TimeRequest};
+    let engine = Engine::new(remember);
+    let shot = Shot::new(100);
+    let mut game = fake::Fake { shot: Some(shot.clone()), ..Default::default() };
+    let _screenshot = engine.submit(Request::Screenshot(ScreenshotRequest::Take { scale: None }));
+    let click = engine.submit(request_from_json(r#"{"capability":"input.click","x":1,"y":2}"#).unwrap());
+    assert!(!engine.needs_game_safe_point());
+    engine.run(&mut game, &Place::Outside(None), PLENTY);
+    assert_eq!(answer(&click), ok(Value::Null));
+    let time = engine.submit(Request::Time(TimeRequest::Get {}));
+    assert!(!engine.needs_game_safe_point());
+    game.inputs_handled = 1;
+    engine.run(&mut game, &Place::Outside(None), PLENTY);
+    assert!(engine.needs_game_safe_point());
+    engine.run(&mut game, &Place::Game, PLENTY);
+    assert_eq!(answer(&time)["ok"], true);
+    assert!(!engine.needs_game_safe_point());
 }
 
 #[test]

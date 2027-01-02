@@ -28,6 +28,7 @@ pub trait Layer {
     fn load(&mut self, save: &str) -> GResult<ExpectedProbe>;
     /// Asks for a new game as the country, or in observe mode for none.
     fn start(&mut self, country: Option<CountryTag>) -> GResult<()>;
+    fn bookmark(&mut self, country: CountryTag, date: Date) -> GResult<()>;
     /// What came of the load or start just asked for so far, asked again at
     /// each safe point until the game's first frame.
     fn launch(&mut self) -> Box<dyn FnMut() -> Launch + Send>;
@@ -56,6 +57,10 @@ impl Layer for Live {
 
     fn start(&mut self, country: Option<CountryTag>) -> GResult<()> {
         game::menu::start(self.0, country.map(|c| c.0))
+    }
+
+    fn bookmark(&mut self, country: CountryTag, date: Date) -> GResult<()> {
+        game::menu::bookmark(self.0, country.0, date)
     }
 
     fn launch(&mut self) -> Box<dyn FnMut() -> Launch + Send> {
@@ -98,11 +103,33 @@ pub fn run(request: MenuRequest, game: &mut (impl Layer + ?Sized)) -> Outcome {
         MenuRequest::State {} => done(game.place().map_err(Error::from).map(|place| MenuAnswer::State(Menu { process: process(), place: place_of(place) }))),
         MenuRequest::Saves {} => done(game.saves().map_err(Error::from).map(|saves| MenuAnswer::Saves(saves.into_iter().map(save).collect()))),
         MenuRequest::Load { save } => match game.load(&save) {
-            Ok(expected) => Outcome::Later(Box::new(Starting { probe: game.launch(), answer: MenuAnswer::Load, expected: Some(expected), observing: false })),
+            Ok(expected) => Outcome::Later(Box::new(Starting {
+                bookmark: false,
+                probe: game.launch(),
+                answer: MenuAnswer::Load,
+                expected: Some(expected),
+                observing: false,
+            })),
             Err(fail) => done(Err(fail.into())),
         },
         MenuRequest::Start { country } => match game.start(country) {
-            Ok(()) => Outcome::Later(Box::new(Starting { probe: game.launch(), answer: MenuAnswer::Start, expected: None, observing: country.is_none() })),
+            Ok(()) => Outcome::Later(Box::new(Starting {
+                bookmark: false,
+                probe: game.launch(),
+                answer: MenuAnswer::Start,
+                expected: None,
+                observing: country.is_none(),
+            })),
+            Err(fail) => done(Err(fail.into())),
+        },
+        MenuRequest::Bookmark { country, date } => match game.bookmark(country, date) {
+            Ok(()) => Outcome::Later(Box::new(Starting {
+                bookmark: true,
+                probe: game.launch(),
+                answer: MenuAnswer::Bookmark,
+                expected: Some(Box::new(move || Ok(Expected { player: country.0, date: Some(date.0) }))),
+                observing: false,
+            })),
             Err(fail) => done(Err(fail.into())),
         },
         MenuRequest::Return {} => match game.return_to_main_menu() {
@@ -150,6 +177,7 @@ fn save(s: game::menu::Save) -> Save {
 
 /// A load or start waiting for the game's first frame.
 struct Starting {
+    bookmark: bool,
     probe: Box<dyn FnMut() -> Launch + Send>,
     answer: fn(Session) -> MenuAnswer,
     /// For a load, the game its save's header says will come.
@@ -183,7 +211,7 @@ impl Wait for Starting {
         match session {
             Ok(s) => Some(match self.expected.as_mut().map(|probe| probe()).transpose() {
                 Err(fail) => Err(fail.into()),
-                Ok(expected) => match expected.and_then(|e| other_game(&e, &s)) {
+                Ok(expected) => match expected.and_then(|e| other_game(&e, &s, self.bookmark)) {
                     Some(why) => Err(Error::new(Code::Rejected, why)),
                     None => Ok(Answer::Menu((self.answer)(s.convert()))),
                 },
@@ -197,10 +225,19 @@ impl Wait for Starting {
 /// Why the game that came after a load is not the save's, if it is not: the
 /// game began another (a new game at the start date, say, when it could not
 /// read the save).
-fn other_game(expected: &Expected, s: &game::session::Session) -> Option<String> {
+fn other_game(expected: &Expected, s: &game::session::Session, bookmark: bool) -> Option<String> {
     let player = s.player.own().letters();
     let other_date = expected.date.is_some_and(|date| date != s.date);
     (player != expected.player || other_date).then(|| {
+        if bookmark {
+            return format!(
+                "requested bookmark {:?} as {}, started {} as {}",
+                expected.date.map(Date),
+                CountryTag(expected.player),
+                Date(s.date),
+                CountryTag(player)
+            );
+        }
         let save = match expected.date {
             Some(date) => format!("of {} as {}", Date(date), CountryTag(expected.player)),
             None => format!("played as {}", CountryTag(expected.player)),

@@ -139,6 +139,11 @@ impl menu::Layer for Fake {
         Ok(())
     }
 
+    fn bookmark(&mut self, country: CountryTag, date: eu4_harmony_remote::Date) -> GResult<()> {
+        self.call(format!("bookmark {date} {country}"));
+        Ok(())
+    }
+
     fn launch(&mut self) -> Box<dyn FnMut() -> Launch + Send> {
         let launch = self.launch.clone();
         Box::new(move || launch.lock().unwrap().clone())

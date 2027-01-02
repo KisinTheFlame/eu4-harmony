@@ -17,7 +17,10 @@ pub fn run_and_answer_next(request: ConsoleRequest, game: &mut dyn Game) -> Outc
 struct Ran(Option<Response>);
 
 impl Wait for Ran {
-    fn poll(&mut self, _: &mut Poll<'_>) -> Option<Response> {
+    fn poll(&mut self, at: &mut Poll<'_>) -> Option<Response> {
+        if matches!(at.place, super::Place::Outside(None)) {
+            return None;
+        }
         self.0.take()
     }
 }

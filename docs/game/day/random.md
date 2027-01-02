@@ -16,6 +16,8 @@
 
 **New-game seed pick** `0xad0880()` (called from main-menu page show `0x10daf60`, single-player setup start `0x1120280`, `0x111fe10`, `0x11281c0`, and `0x1410e20`) resets `[0x23494b0] = 0` and writes the new seed to `[0x23494b4]` (from `[0x23581c4]` when `[0x23581c0]` is set, otherwise from the clock `[0x23494a8]`). The seed command handler `0x847960` copies `seed`/`count` into `[0x23494b4]`/`[0x23494b0]` and initializes `&0x2325220` via `0x14c6f50(&0x2325220, seed)`.
 
+**AI event options.** When [an event fires](../diplomacy/questions-and-offers.md), `0x6f0180` can choose an option with a generator on its own stack. At `0x6f035e` it passes that generator and a seed to `0x14c6f50`. With `-seed`, the seed is the configured value plus the country index and province ID, wrapping at 32 bits. Otherwise the game adds that offset to the timer, or uses `_time64` when the offset is zero. This draw is independent of both the global generator and the one the world constructor (`0x74c8b0`) seeds at `0x74d64f` for `world+0xb90`.
+
 ## How the game's own parallel stages draw
 
 `0x14c74c0`(location, line, table) fills a table of 1000 numbers from the global generator and adds 1000 to the count; three phases call it on the main thread before their stages: the day's body (`0x75bbe0`), the provinces' passes (`0x75b2d0`) and the monthly update (`0x75d690`).

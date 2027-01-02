@@ -61,9 +61,6 @@ const DIPLO_OPINIONS_SIZE: usize = 0x18;
 const DIPLO_OPINIONS_COUNT: usize = 0x14;
 
 /// `CRelation` field offsets (`0x48` bytes per slot).
-const REL_DECAY_TIMER: usize = 0x18;
-const REL_TRUCE_BONUS: usize = 0x24;
-const REL_TRUCE_DATE: usize = 0x34;
 const REL_TRUCE_REASON: usize = 0x44;
 const REL_FLAGS_45: usize = 0x45;
 const REL_FLAGS_46: usize = 0x46;
@@ -220,13 +217,13 @@ unsafe fn scan_relations_from(c: Country, start_i: i32) -> i64 {
         // or `reason44 == 2 && calc_truce_expiry(truce_date, truce_bonus) <= cur_date`,
         // `0xa675b0` leaves the entire 0x48-byte relation slot unchanged.
         let flags45 = unsafe { *((rel + REL_FLAGS_45) as *const u8) };
-        let truce_date = unsafe { *((rel + REL_TRUCE_DATE) as *const i32) };
+        let truce_date = unsafe { *((rel + CountryRelation::TRUCE_DATE) as *const i32) };
         let truce_needs_call = truce_needs_update(
             flags45,
             TruceDateWindow { world_valid: world.is_some(), truce_date, prev_date, cur_date, start_date },
             || unsafe { *((rel + REL_TRUCE_REASON) as *const u8) },
             || {
-                let bonus = unsafe { *((rel + REL_TRUCE_BONUS) as *const i8) };
+                let bonus = unsafe { *((rel + CountryRelation::TRUCE_BONUS) as *const i8) };
                 match cached_expiry {
                     Some((d, b, e)) if d == truce_date && b == bonus => e,
                     _ => {
@@ -254,13 +251,13 @@ unsafe fn scan_relations_from(c: Country, start_i: i32) -> i64 {
 
         // 2. Relation decay timer (`0xa67550`).
         let flags46 = unsafe { *((rel + REL_FLAGS_46) as *const u8) };
-        let timer = unsafe { *((rel + REL_DECAY_TIMER) as *const i16) };
+        let timer = unsafe { *((rel + CountryRelation::NETWORK) as *const i16) };
         if (flags46 & 8) == 0 && timer > 0 {
             unsafe { decay_timer(rel) };
         } else if checked {
             let before = timer;
             unsafe { decay_timer(rel) };
-            let after = unsafe { *((rel + REL_DECAY_TIMER) as *const i16) };
+            let after = unsafe { *((rel + CountryRelation::NETWORK) as *const i16) };
             speed::compared(&SPEED_UP, before == after, || format!("relation-monthly-fast (0xa67550 skip): rel={rel:#x} timer {before}->{after}"));
         }
 
@@ -357,13 +354,13 @@ fn points() -> Vec<Point> {
             "8b 46 34 48 8b 1d 5d 88 8d 01 8b bb d0 1d 00 00 3b c7 0f 8f 2b 0f 00 00 3b 3d 95 9d 56 01 0f 84 1f 0f 00 00 3b 83 d4 1d 00 00",
             "relation truce date, world date, start date, and previous date",
         )
-        .uses(&[REL_TRUCE_DATE, WORLD, World::DATE, START_DATE, WORLD_PREV_DATE]),
+        .uses(&[CountryRelation::TRUCE_DATE, WORLD, World::DATE, START_DATE, WORLD_PREV_DATE]),
         Point::keep(
             0xa6763d,
             "44 0f be 46 24 48 8d 56 34 48 8d 8d a0 00 00 00 e8 fe 86 00 00 44 0f b6 46 45 39 bd a0 00 00 00 7e 0d 41 80 c8 01 48 8b 1d 0e 88 8d 01 eb 15 c6 46 44 02 41 80 e0 fe",
             "relation truce bonus, expiry call, and expired reason/flag update",
         )
-        .uses(&[REL_TRUCE_BONUS, REL_TRUCE_DATE, REL_TRUCE_REASON, REL_FLAGS_45]),
+        .uses(&[CountryRelation::TRUCE_BONUS, CountryRelation::TRUCE_DATE, REL_TRUCE_REASON, REL_FLAGS_45]),
         Point::keep(
             CALC_TRUCE_EXPIRY_FN,
             "40 53 48 83 ec 20 8b 02 48 8b d9 89 01 44 0f af 05 43 df 8c 01",
@@ -371,7 +368,7 @@ fn points() -> Vec<Point> {
         )
         .recorded(&CALC_TRUCE_EXPIRY_AT),
         Point::keep(DECAY_TIMER_FN, "f6 41 46 08 4c 8b c1 75 47 44 0f b7 49 18 66 45 85 c9 7e 3c", "relation monthly decay timer")
-            .uses(&[REL_FLAGS_46, REL_DECAY_TIMER])
+            .uses(&[REL_FLAGS_46, CountryRelation::NETWORK])
             .recorded(&DECAY_TIMER_AT),
         Point::keep(
             OPINION_LIST_FN,

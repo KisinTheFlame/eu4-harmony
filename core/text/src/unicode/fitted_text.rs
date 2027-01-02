@@ -23,9 +23,9 @@
 //! broken there skips nothing (0x159fba1).
 use super::glyphs::Glyph;
 use super::{breaks, text_loops};
-use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::objects::BitmapFont;
 use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::{game_string, game_text};
 use std::cell::Cell;
 
 const FIT_GLYPH: usize = 0x159ef51;
@@ -55,8 +55,12 @@ struct LookedUp {
 
 impl LookedUp {
     /// The bytes a step at `index` of `text` skips besides its own.
-    fn rest_at(self, text: usize, index: usize) -> usize {
-        if self.text == text && self.index == index {
+    fn rest_at(self, text: &[u8], index: usize) -> usize {
+        // A cut can return without taking the step. A new label in the
+        // same buffer may start with a format code and bypass the lookup.
+        // In particular, the last letter of @ENG cannot inherit a skip
+        // from a previous multibyte character at byte three.
+        if self.rest != 0 && self.text == text.as_ptr() as usize && self.index == index && game_text::len_at(text, index) == self.rest + 1 {
             self.rest
         } else {
             0
@@ -86,7 +90,7 @@ fn glyph(table: usize, text: *const u8, index: usize, growing: bool) -> *const G
 /// How many bytes the step at `index` of `string` (a `std::string*`) skips
 /// besides its own.
 fn rest(string: *const u8, index: u32) -> u32 {
-    let text = unsafe { game_string::text(string) }.as_ptr() as usize;
+    let text = unsafe { game_string::text(string) };
     LOOKED_UP.replace(LookedUp::default()).rest_at(text, index as usize) as u32
 }
 
@@ -196,11 +200,29 @@ mod tests {
 
     #[test]
     fn a_step_skips_only_what_was_looked_up_there() {
-        let seen = LookedUp { text: 0x1000, index: 4, rest: 2 };
-        assert_eq!(seen.rest_at(0x1000, 4), 2);
+        let text = "Pick中".as_bytes();
+        let seen = LookedUp { text: text.as_ptr() as usize, index: 4, rest: 2 };
+        assert_eq!(seen.rest_at(text, 4), 2);
         // A formatting code the loop read itself, or another text.
-        assert_eq!(seen.rest_at(0x1000, 5), 0);
-        assert_eq!(seen.rest_at(0x2000, 4), 0);
-        assert_eq!(LookedUp::default().rest_at(0, 0), 0);
+        assert_eq!(seen.rest_at(text, 5), 0);
+        assert_eq!(seen.rest_at("Play中".as_bytes(), 4), 0);
+        assert_eq!(LookedUp::default().rest_at(&[], 0), 0);
+    }
+
+    #[test]
+    fn a_cut_in_a_reused_buffer_cannot_skip_the_next_inline_flag() {
+        let mut text = *b"abc\xe4\xb8\xad  ";
+        let cut = LookedUp { text: text.as_ptr() as usize, index: 3, rest: 2 };
+        assert_eq!(cut.rest_at(&text, 3), 2);
+        for end in 3..6 {
+            assert_eq!(cut.rest_at(&text[..end], 3), 0);
+        }
+        text[5] = b'@';
+        assert_eq!(cut.rest_at(&text, 3), 0);
+        text.copy_from_slice(b"@ENG@FRA");
+        assert_eq!(cut.rest_at(&text, 3), 0);
+        assert_eq!(cut.rest_at(&text[..4], 3), 0);
+        text.copy_from_slice(b"@ENG\xe4\xb8\xad.");
+        assert_eq!(cut.rest_at(&text, 3), 0);
     }
 }

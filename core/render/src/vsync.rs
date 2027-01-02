@@ -35,7 +35,7 @@ const GRAPHICS_INIT: usize = 0x14d9a20;
 /// `CSystemSettings::Save(settings)` (`0x155a590`), which writes
 /// `pdx_settings.txt` (`0x15740d0` -> `0x1572f50`), `settings.txt`
 /// (`0x1567130`), and custom message settings.
-const SAVE_SETTINGS: GameFunction<1> = GameFunction::at(0x155a590);
+pub(crate) use eu4_harmony_core_panels::layout::SAVE_SETTINGS;
 /// `CPdxSettings::EnsureGraphicsEntry(&entries, _, key, value)` (`0x1574960`),
 /// called by `0x15740d0` for display mode/resolution and called here for
 /// `"vsync"` so `pdx_settings.txt` carries `"Graphics" -> "vsync"` even when
@@ -43,7 +43,7 @@ const SAVE_SETTINGS: GameFunction<1> = GameFunction::at(0x155a590);
 const ENSURE_PDX_GRAPHICS_SETTING: GameFunction<4> = GameFunction::at(0x1574960);
 
 /// `CGraphics::renderer` (`renderer*` stored at `0x14da36b`).
-const GRAPHICS_RENDERER: usize = 0x88;
+pub(super) const GRAPHICS_RENDERER: usize = 0x88;
 /// `CGraphics::graphics_settings` (`CGraphicsSettings*` read at `0x14d9b25`).
 const GRAPHICS_SETTINGS_PTR: usize = 0x508;
 /// Embedded `CPdxSettings` offset inside `CSystemSettings` (`0x155a5a0`).

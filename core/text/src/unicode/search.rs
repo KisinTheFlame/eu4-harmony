@@ -1,15 +1,16 @@
-//! Simplified Chinese pinyin search for the game's four single-player search
-//! boxes (docs/game/interface/search.md):
+//! Search and filter matching for the game's four single-player search boxes
+//! (docs/game/interface/search.md):
 //!
 //! - **Find / Goto box** (`0x1141e00`, shared by in-game, lobby and nudge):
-//!   six-tier ranking (literal exact, literal substring, pinyin exact, pinyin
-//!   prefix, pinyin substring, vanilla Levenshtein fallback). In exact-match
-//!   mode (`exact != 0`), drops misses and sorts the remaining hits.
+//!   deterministic literal ranking (case-sensitive exact, accent-folded exact,
+//!   accent-folded substring, and byte Levenshtein fallback), plus three
+//!   Simplified Chinese pinyin tiers (exact, prefix, substring). In exact-match
+//!   mode (`exact != 0`), drops misses and deterministically sorts remaining
+//!   hits instead of sorting vanilla's uninitialized stack `GotoEntry.score`.
 //! - **Diplomacy country list** (`0xefc38f`), **Ledger country filter**
 //!   (`0x11989ba`) and **Message settings search** (`0x825aa2`): fall back to
-//!   pinyin matching when the game's byte substring search (`0x17061a0`) misses.
-//!
-//! Active only when the player language is Simplified Chinese.
+//!   pinyin matching when the game's byte substring search (`0x17061a0`) misses
+//!   and the player language is Simplified Chinese.
 use super::{
     pinyin::{self, MatchKind},
     strings,
@@ -76,6 +77,47 @@ fn normalize_query(raw: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The searchable form of a country name. Building it needs only the raw
+/// name. The edit box has already folded the query when the list refreshes.
+pub struct CountrySearchKey(Vec<u8>);
+
+impl CountrySearchKey {
+    pub fn new(name: &[u8]) -> Self {
+        Self(normalize_query(name))
+    }
+
+    pub fn matches(&self, folded_query: &[u8]) -> bool {
+        find_in_bytes(&self.0, 0, folded_query, lang::player() == Language::SimpChinese, true) >= 0
+    }
+}
+
+/// The ledger lowercases both C strings without folding accents. Keep
+/// pinyin scratch for this edit across all names in one enumeration.
+pub struct LedgerSearch {
+    query: Vec<u8>,
+    pinyin: Option<pinyin::Query>,
+}
+
+impl LedgerSearch {
+    pub fn new(mut query: Vec<u8>, simplified_chinese: bool) -> Option<Self> {
+        if let Some(end) = query.iter().position(|&b| b == 0) {
+            query.truncate(end);
+        }
+        if query.is_empty() {
+            return None;
+        }
+        query.make_ascii_lowercase();
+        let pinyin = simplified_chinese.then(|| pinyin::Query::new(&query, true));
+        Some(Self { query, pinyin })
+    }
+
+    /// The caller has already checked the name for embedded NULs.
+    pub fn matches(&mut self, mut name: Vec<u8>) -> bool {
+        name.make_ascii_lowercase();
+        byte_find(&name, 0, &self.query).is_some() || self.pinyin.as_mut().is_some_and(|query| query.match_target(&name).is_some())
+    }
+}
+
 fn byte_find(haystack: &[u8], pos: usize, needle: &[u8]) -> Option<usize> {
     if needle.len() > haystack.len() || pos > haystack.len() - needle.len() {
         return None;
@@ -94,7 +136,7 @@ fn score_goto_entry(
     dynamic: &[u8],
     raw_query: &[u8],
     norm_query: &[u8],
-    pinyin_query: &mut pinyin::Query,
+    pinyin_query: Option<&mut pinyin::Query>,
     exact: bool,
 ) -> (Option<i32>, bool) {
     if display == raw_query {
@@ -106,13 +148,15 @@ fn score_goto_entry(
     if (exact || norm_query.len() > 2) && byte_find(normalized, 0, norm_query).is_some() {
         return (Some(-4), false);
     }
-    if let Some(kind) = pinyin_query.match_target(normalized) {
-        let score = match kind {
-            MatchKind::Exact => -3,
-            MatchKind::Prefix => -2,
-            MatchKind::Substring => -1,
-        };
-        return (Some(score), false);
+    if let Some(pq) = pinyin_query {
+        if let Some(kind) = pq.match_target(normalized) {
+            let score = match kind {
+                MatchKind::Exact => -3,
+                MatchKind::Prefix => -2,
+                MatchKind::Substring => -1,
+            };
+            return (Some(score), false);
+        }
     }
     if exact {
         return (None, false);
@@ -124,16 +168,47 @@ fn score_goto_entry(
     (Some(dist), false)
 }
 
+/// Reusable matcher for the in-game Find / Goto box (`0x1141e00`), combining
+/// accent-folded literal matching, Simplified Chinese pinyin tiers, and byte
+/// Levenshtein distance with dynamic province-name fallback.
+pub struct GotoMatcher {
+    raw_query: Vec<u8>,
+    norm_query: Vec<u8>,
+    pinyin: Option<pinyin::Query>,
+    exact: bool,
+}
+
+impl GotoMatcher {
+    pub fn new(raw_query: &[u8], simplified_chinese: bool, exact: bool) -> Option<Self> {
+        if raw_query.is_empty() {
+            return None;
+        }
+        let norm_query = normalize_query(raw_query);
+        let pinyin = simplified_chinese.then(|| pinyin::Query::new(&norm_query, true));
+        Some(Self { raw_query: raw_query.to_vec(), norm_query, pinyin, exact })
+    }
+
+    pub fn for_player(raw_query: &[u8], exact: bool) -> Option<Self> {
+        Self::new(raw_query, lang::player() == Language::SimpChinese, exact)
+    }
+
+    pub fn score(&mut self, display: &[u8], dynamic_raw: &[u8]) -> (Option<i32>, bool) {
+        let normalized = normalize_query(display);
+        let dynamic = if dynamic_raw.is_empty() { Vec::new() } else { normalize_query(dynamic_raw) };
+        score_goto_entry(display, &normalized, &dynamic, &self.raw_query, &self.norm_query, self.pinyin.as_mut(), self.exact)
+    }
+}
+
 #[called_by_game]
 unsafe extern "C" fn goto_search(list: *mut GotoSearchList, raw_query_str: *const u8, exact: u8) {
     let raw_query = game_string::text(raw_query_str);
-    if lang::player() != Language::SimpChinese || raw_query.is_empty() {
+    if raw_query.is_empty() {
         ORIGINAL_GOTO_SEARCH.get()(list, raw_query_str, exact);
         return;
     }
 
     let norm_query = normalize_query(raw_query);
-    let mut pinyin_query = pinyin::Query::new(&norm_query, true);
+    let mut pinyin_query = (lang::player() == Language::SimpChinese).then(|| pinyin::Query::new(&norm_query, true));
     (*list).has_exact_match = 0;
 
     let begin = (*list).begin;
@@ -152,7 +227,7 @@ unsafe extern "C" fn goto_search(list: *mut GotoSearchList, raw_query_str: *cons
             game_string::text((*entry).normalized_dynamic_name.as_ptr()),
             raw_query,
             &norm_query,
-            &mut pinyin_query,
+            pinyin_query.as_mut(),
             exact_mode,
         );
         if let Some(score) = score {
@@ -250,10 +325,34 @@ mod tests {
         game_text::from_str(s)
     }
 
+    #[test]
+    fn ledger_preserves_accents_and_reuses_pinyin_only_for_simplified_chinese() {
+        assert!(LedgerSearch::new(b"\0end".to_vec(), true).is_none());
+        let mut query = LedgerSearch::new(b"AN\0end".to_vec(), false).unwrap();
+        assert!(query.matches(gt("France")));
+        assert!(!query.matches(gt("Fránce")));
+        let bytes = gt("FA g");
+        assert!(!LedgerSearch::new(bytes.clone(), false).unwrap().matches(gt("法国")));
+        let mut query = LedgerSearch::new(bytes, true).unwrap();
+        for name in ["法国", "英格兰", "法国"] {
+            assert_eq!(query.matches(gt(name)), name == "法国");
+        }
+    }
+
     fn score_one(display: &[u8], normalized: &[u8], dynamic: &[u8], query: &[u8], exact: bool) -> (Option<i32>, bool) {
         let nq = normalize_query(query);
         let mut pq = pinyin::Query::new(&nq, true);
-        score_goto_entry(display, normalized, dynamic, query, &nq, &mut pq, exact)
+        score_goto_entry(display, normalized, dynamic, query, &nq, Some(&mut pq), exact)
+    }
+
+    #[test]
+    fn goto_matcher_disables_pinyin_outside_simplified_chinese_and_folds_accents() {
+        let mut zh = GotoMatcher::new(b"bj", true, true).unwrap();
+        assert_eq!(zh.score(&gt("北京"), b""), (Some(-3), false));
+        let mut en = GotoMatcher::new(b"bj", false, true).unwrap();
+        assert_eq!(en.score(&gt("北京"), b""), (None, false));
+        let mut accented = GotoMatcher::new(b"gron", false, false).unwrap();
+        assert_eq!(accented.score("Grönhörn".as_bytes(), b""), (Some(-4), false));
     }
 
     #[test]
@@ -273,7 +372,7 @@ mod tests {
         let scores: Vec<i32> = cases
             .iter()
             .map(|(d, n, expect_exact)| {
-                let (s, ex) = score_goto_entry(d, n, b"", &q, &nq, &mut pq, false);
+                let (s, ex) = score_goto_entry(d, n, b"", &q, &nq, Some(&mut pq), false);
                 assert_eq!(ex, *expect_exact);
                 s.unwrap()
             })

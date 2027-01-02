@@ -4,11 +4,13 @@ Baseline 1.37.5. All addresses are RVAs. What was checked in the running game is
 
 ## The frame the player sees
 
-- **Every frame the main thread draws** ends in the Present wrapper `0x16d4db0`, which calls `IDirect3DDevice9::Present(NULL, NULL, NULL, NULL)` (vtable offset `0x88`) on the renderer's device (the dependency points "frame present" and "renderer device", `render::present`). So the back buffer 0 of swap chain 0, as it is just before that call, is what the player sees, and the framework UI is drawn into it just before. The screenshot reads it there, after the framework UI. No new place in the game is relied on, so the screenshot adds no dependency point. Tested: a screenshot in the main menu had the framework's corner button pixel for pixel as a capture of the screen had it.
+- **The native Present wrapper** `0x16d4db0` calls `IDirect3DDevice9::Present(NULL, NULL, NULL, NULL)` (vtable offset `0x88`) on the renderer's device. The framework takes the picture from back buffer 0 of swap chain 0 after the framework UI and late tooltips, before the device presents it. A screenshot in the main menu had the framework's corner button pixel for pixel as a capture of the screen had it (tested).
 - **The back buffer** is 3840x2160, `D3DFMT_A8R8G8B8` (21), multisampled with `D3DMULTISAMPLE_8_SAMPLES` (8), as `settings.txt` asks. Tested, in the main menu and in a game. A multisampled surface cannot be read back as it is; `StretchRect` into a render target without multisampling resolves it. The alpha byte is not shown, so a screenshot drops it.
-- **While a save loads** another thread draws and presents the loading screen ([safe-points.md](../day/safe-points.md)), so the screenshot, which only the main thread's presents take, waits for the first frame after the load. Not tested.
+- **While a save loads** another thread produces the loading screen ([safe-points.md](../day/safe-points.md)). Its submissions leave the main thread's screenshot requests pending.
 
-## What reading it back costs the main thread
+The [main thread](../../../core/render/src/screenshot.rs) takes requests from the inbox when it records the screenshot step. With [queued drawing](rendering-architecture.md#device-commands-in-harmony) the drawing thread starts the copy and advances the transfer over later submissions. A request arriving after a frame was queued cannot select that frame. If a previous readback still holds the surface, new requests wait for the next available frame. The producer can check for outstanding requests without taking the lock used for GPU readback.
+
+## What reading it back cost on the main thread
 
 The device is created multithreaded ([`render::present`](../../../core/render/src/present.rs)); every call below was made on the main thread, in the present hook. Tested, each with several screenshots of the 3840x2160 frame:
 

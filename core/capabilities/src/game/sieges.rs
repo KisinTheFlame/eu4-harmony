@@ -5,6 +5,7 @@
 use super::units::checks;
 use super::{power, Ctx, GResult, Session, View};
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::sieges::args;
@@ -14,8 +15,7 @@ use eu4_harmony_remote::{
     sieges::SiegeAction,
 };
 
-/// A province's siege, null when there is none.
-const SIEGE: usize = 0x388;
+
 /// `(country, siege, text or null)`: whether the country may order each,
 /// appending the tooltip's reasons, or its explanation when it may.
 const MAY_BOMBARD: GameFunction<3> = GameFunction::at(0x4032f0);
@@ -27,7 +27,7 @@ const POWER: PowerKind = PowerKind::Mil;
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(0x5db7ecusize, "4c 8b 82 88 03 00 00", "province siege").uses(&[SIEGE]),
+        Point::keep(0x5db7ecusize, "4c 8b 82 88 03 00 00", "province siege").uses(&[Province::ACTIVE_SIEGE]),
         Point::keep(MAY_BOMBARD, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57", "may order an artillery barrage"),
         Point::keep(MAY_NAVAL_BOMBARD, "48 89 5c 24 08 4c 89 44 24 18 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41 57", "may order a naval barrage"),
         Point::keep(MAY_ASSAULT, "48 89 5c 24 08 55 56 57 41 56 41 57 48 8d 6c 24 80 48 81 ec 80 01 00 00", "may order an assault"),
@@ -55,7 +55,7 @@ fn siege(session: Session, id: u32, check_visibility: bool) -> GResult<(usize, u
     if session.province_hidden(address)? {
         return Err(checks::no_siege(id));
     }
-    match session.m.ptr(address + SIEGE)? {
+    match session.m.ptr(address + Province::ACTIVE_SIEGE)? {
         0 => Err(checks::no_siege(id)),
         siege => Ok((address, siege)),
     }
@@ -140,7 +140,6 @@ mod tests {
         power::{COST, NO_ID},
         Caller, Fail, Session, Status, Tag,
     };
-    use eu4_harmony_core_native::objects::Province;
 
     /// The game's cost of a spending: 50 points.
     extern "C" fn fifty() -> usize {
@@ -172,7 +171,7 @@ mod tests {
         image.function(COST.rva(), fifty as *const ()).function(game_string::DESTROY_AT.rva(), no as *const ()).u64(NO_ID, 0);
         let provinces = Provinces::new(&image, 4);
         let (sieges, fra) = (Object::new(8), Tag(u64::from_le_bytes(*b"FRA\0\0\0\0\0")));
-        provinces.u64(2, SIEGE, sieges.at() as u64).u64(3, SIEGE, sieges.at() as u64);
+        provinces.u64(2, Province::ACTIVE_SIEGE, sieges.at() as u64).u64(3, Province::ACTIVE_SIEGE, sieges.at() as u64);
         provinces.u8(3, Province::FOGGED, Province::FOGGED_BIT).u8(3, Province::HIDDEN, Province::HIDDEN_BIT);
         let france = Object::country(fra, 0);
         let countries = Object::countries(&[&france]);

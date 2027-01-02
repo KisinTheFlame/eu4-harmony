@@ -19,7 +19,13 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{GuiWindow, InGameIdler},
+    objects::{
+        gui::{
+            classes::{DOMESTIC_VIEW, GOVERNMENT_VIEW, REFORM_SELECT},
+            functions::CLOSE_PAPACY,
+        },
+        GuiWindow, InGameIdler,
+    },
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -267,16 +273,13 @@ fn save_menu_going(call: &mut Call) {
 /// `(view, flags)`: the domestic military view's deleting destructor, which
 /// kills its own window and not the two choosers it makes apart.
 const DOMESTIC_VIEW_DELETE: usize = 0xfaeca0;
-const DOMESTIC_VIEW: usize = 0x1d47778;
 const DOMESTIC_UNIT_SELECT: usize = 0x660;
 const DOMESTIC_DOCTRINE_SELECT: usize = 0x668;
 /// `(view, flags)`: the government view's deleting destructor, which leaves
 /// its reform chooser, a 0x500-byte object with its window at
 /// [`REFORM_SELECT_WINDOW`] and its deleting destructor in its second slot.
 const GOVERNMENT_VIEW_DELETE: usize = 0xf33470;
-const GOVERNMENT_VIEW: usize = 0x1d41a48;
 const GOVERNMENT_REFORM_SELECT: usize = 0x500;
-const REFORM_SELECT: usize = 0x1d52598;
 const REFORM_SELECT_DELETE: GameFunction<2> = GameFunction::at(0x1056d90);
 const REFORM_SELECT_DELETE_SLOT: usize = 8;
 const REFORM_SELECT_WINDOW: usize = 0x10;
@@ -437,7 +440,6 @@ fn summary_going(call: &mut Call) {
 const COUNTRY_HISTORY: usize = 0x12b8;
 const CLOSE_COUNTRY_HISTORY: GameFunction<1> = GameFunction::at(0x1045640);
 const PAPACY: usize = 0x1298;
-const CLOSE_PAPACY: GameFunction<1> = GameFunction::at(0x12d0a80);
 const RIGHT_CLICK_MENU: usize = 0x1448;
 /// The diplomatic message icons' window, among the map manager's windows.
 const MESSAGE_ICONS_WINDOW: usize = 0x1410;
@@ -719,7 +721,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x81d297usize, "b9 70 05 00 00 e8 33 60 21 01 48 89 85 88 05 00 00 48 8b c8 e8 40 c3 aa 00 90 49 89 86 98 12 00 00", "papacy made")
             .uses(&[PAPACY]),
         Point::keep(0x12c9d84usize, "41 ff d0 48 89 06 48 8b 54 24 38 48 83 fa 10 72", "papacy's window"),
-        Point::keep(CLOSE_PAPACY, "40 53 48 83 ec 20 48 8b 05 eb f3 06 01 48 8b d9 48 89 5c 24 30", "close the papacy"),
         // The GUI reload closes the papacy, then kills its window.
         Point::keep(0x82c968usize, "48 8b 0b 48 85 c9 74 0c 48 8b 01 ff 90 30 01 00 00 4c 89 2b", "papacy's window killed"),
         Point::keep(0x81d03dusize, "48 8b cf ff d3 49 89 86 10 14 00 00", "diplomatic message icons' window").uses(&[MESSAGE_ICONS_WINDOW]),

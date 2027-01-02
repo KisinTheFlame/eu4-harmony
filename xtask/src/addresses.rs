@@ -145,7 +145,16 @@ pub fn write(index: &Index) -> String {
     out
 }
 
-#[cfg(test)]
+/// Verify both directions of the links between game pages and addresses.
+pub fn check(repo: &Path) -> Result<()> {
+    let problems = differences(&load(repo)?, &named(repo)?);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("run cargo xtask addresses, then name what is new:\n{}", problems.join("\n")))
+    }
+}
+
 /// What is wrong between the index and the notes: an address a note names
 /// that the index does not list with that note, or a note the index lists
 /// that does not name it.
@@ -531,10 +540,7 @@ mod tests {
     /// names it, and the index lists no note that does not.
     #[test]
     fn the_index_lists_every_address_the_notes_name() {
-        let repo = crate::repo();
-        let index = read(&std::fs::read_to_string(repo.join(INDEX)).unwrap()).unwrap();
-        let problems = differences(&index, &named(&repo).unwrap());
-        assert!(problems.is_empty(), "run cargo xtask addresses, then name what is new:\n{}", problems.join("\n"));
+        check(&crate::repo()).unwrap();
     }
 
     #[test]

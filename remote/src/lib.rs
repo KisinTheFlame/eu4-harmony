@@ -637,7 +637,7 @@ impl Request {
     /// what needs a game, and what does one thing in the main menu and
     /// another in a game.
     pub fn needs_place(&self) -> bool {
-        self.in_game() || matches!(self, Self::Menu(r) if r.needs_place())
+        self.in_game() || matches!(self, Self::Menu(r) if r.needs_place()) || matches!(self, Self::Extension(extensions::ExtensionRequest::Reload { .. }))
     }
 }
 

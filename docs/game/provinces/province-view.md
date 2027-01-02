@@ -53,9 +53,81 @@ Each is a function of the game's that answers whether the player may, and append
   - **Generic manufactory resolution**: `0x1eda10`(database, trade_good_ptr) walks the database's manufactory vector (`+0x28..+0x30`) and returns the first building whose `+0x750` trade-good list contains `trade_good_ptr` (`province + 0x458`) with `+0x77b == 0`, or the index-0 placeholder (`0x1e52c0`).
   - **Macrobuilder province list and benefit**: `0x1201380`(out, country, ..., sort_mode, asc, include_subjects) collects the country's provinces (and subjects' from `country + 0x1a18..+0x1a20` when `include_subjects` is set) and computes expected benefit via `0x1ea740`(building, province, out_current, out_benefit, out_decimals, out_unit_or_null, out_is_percent_or_null) (`case 3`: absolute benefit; `case 5`: benefit divided by price). `building.candidates` calls `0x1ea740` for structurally buildable provinces and ranks by `benefit * 1_000_000 / cost` descending, then total development descending, then province ID ascending.
 
+### Province shields and native building order
+
+The shield box builder at `0x136f3c0` copies the province cores, then skips
+claims whose country index already occurs among them. It tests each core
+against the territorial tag vector at `+0x4a8`. For claims it calls
+`0x9fa090` on the history at `+0x30`. Only an existing entry dated at or
+before the never date is permanent. The test at `0x136f7b9` is signed.
+
+The building controller binds the three heading buttons in `0x138dc80`.
+Its native list builder (`0x1390520`) takes every native definition
+(`+0x68`) in database order. The name comparators (`0x1396800` and
+`0x13968e0`) ignore case. Cost comparisons (`0x13969c0` and `0x1396a90`)
+use the base price at `+0x740`, descending first. Both cost comparisons are
+strict, so equal prices take the right half of the merge first and appear
+in reverse database order in either direction. Modes above three skip
+sorting, so the two time modes keep the newly built list in database order.
+
+### Macrobuilder buildings
+
+The buildings tool (`0x11ff360`) alternates between a picker and a province list in the smooth list `content_list`. Selection (`0x1201130`) sets the active building. Closing the province list (`0x12009c0`) clears it. The installed `macrobuildinterface_override.gui` calls the heading `macro_title`. The list heading (`0x1200c50`) uses the builder's religion for the name, except for the generic manufactory, which uses `MACRO_BUILD_MANUFACTORY_TITLE`.
+
+- `0x124ffb0` excludes index zero and compares the native building flag (`+0x68`) with the government check (`0x40a720`, calling `0x7acc80` with the DLC check enabled). `0x124d960` applies the building triggers (`0x1ec5d0`) before setting visibility and the price at a null province. In the grid, a manufactory (`+0x6b`) without a separate slot (`+0x77b` clear) contributes to `build_manufactory`. The other buildings keep their keys.
+- The menu update (`0x11ffda0`) calls `0x124fc80`, which obtains a country through the idler. Its per-province check (`0x124d6a0`) skips existing buildings and unfinished colonies, checks construction eligibility, identifies a researched upgrade via the country's technology flags and tracks the minimum price. The grid presenter (`0x124e510`) treats states 1 through 4 as clickable. The aggregate slot tracks whether any ordinary available manufactory is affordable. The artwork search (`0x12504c0`) probes the GUI scene for religion, religion group, graphical culture, base key and default sprites in that order.
+- The tooltip provider (`0x124ecd0`) looks up `wharf` through `0x1e5e30` for the generic description (`0x1e9d60`). Ordinary descriptions (`0x1e9b10`) include the cost and time and, for one-per-country buildings (`+0x69`), the unique-building explanation. The built and pending branches use `0x1e8540` and a separate status line.
+- The generic province list resolves the actual building by trade good, rejects gold and calls `0x32acb0` with its fifth argument set. Separate slots use the fixed-building list (`0x1201c40`). Row update (`0xe1cb20`) checks eligibility again with the flag clear and compares price with treasury. It joins the two strings written by `0x1eae60` for the improvement. These are static observations. No runtime comparison of the overlays or modified layouts was made.
+
 ## A building finished
 
 The building construction (vtable `0x1c4b498`, made by `0x253340`) is finished by its `+0x48`, `0x253810`(construction): it reads the province (`+0x38`) and the building (`+0x80`), takes out what the building replaces (the chain at the building's `+0x20`), puts the building in its slot and tells the owner. The framework observes it and, when someone listens to `building_finished`, keeps the province's ID, the building's index and the province's owner, and names the building by its key at the next safe frame.
+
+## Locked building plots
+
+`0x138ae80` returns early if `0xa034f0` finds any free plots. Otherwise it
+asks `0xa035a0` for buildings possible for the acting country. The first
+building with at least 1,000 thousandths of modifier `0xcb` qualifies.
+The treasury affects purchasing the building, independently of this test.
+
+## Regiment and ship recruitment
+
+`0xe222a0` and `0xe1d5d0` attach the four permanent unit windows to each
+panel. The navy panel also gets a flagship window with Golden Century.
+`0xe22810` and `0xe1e460` walk the lists from `0xa1f4e0` and `0xa1fc70`
+respectively. Each node holds a unit type at its start and the next link
+at +0x10. The caller frees all the 32-byte nodes. The unit types belong
+to the game. `0xe238b0` and `0xe1fab0` pass the province as the fifth
+argument of `0x349a90` for the detailed tooltip.
+
+Both panels count construction kinds 2 and 3 together. `QUEUE_SIZE`
+uses `SIZE`. The index passed to `0xe217b0` counts only those two kinds,
+starting at zero. `0xe22030` copies that index to +0x64 of the cancellation
+command after checking the builder. See [Recruiting](../military/recruiting.md)
+for starting construction.
+
+## Client states
+
+`0x1381480` takes the neighbors from `0x13812c0` first, then appends
+subjects whose client state overlord matches the owner and whose primary
+culture matches the province. Country indices identify duplicates. The
+creation shield comes last when `0x3ddc70` permits it. The province tooltip
+dispatches to `0x1365890`, which uses `CS_ADD_TO_STATE_TIP` with `NAME` for
+an existing country and `CS_NEW_TITLE` for creation.
+
+`0x1363ae0` assigns provinces to the selected client state. Its command
+writer and reader use a repeated province number and a quoted country tag.
+`0x1363d40` gets a default name from `0x1f6740` with the province as ROOT
+and the owner as FROM, falling back to the province name after expansion.
+`0x1364ad0` enables dynasty choices only under monarchy. `0x1364fc0` checks
+the name again before passing a one-province vector to `0x2b37b0`, which
+copies the province number, both names, the government and the dynasty choice.
+
+## Province and capital edits
+
+The header refresh at `0x13470c0` looks up `capitalname` at `0x134766a`. It uses the string at province `+0x390` when its length at `+0x3a0` is nonzero. Otherwise it uses the same geographic name at `[province + 0x28] + 0x10` as `provincename`. A nonempty custom name consisting of spaces still wins this check.
+
+When switching to a different non-null province, `0x1347a96` calls `0x134a930` while the old selection is still installed. It reads the capital and province editors at view offsets `+0x26b0` and `+0x26a8`, trims each input through `0x17043c0` and posts only changed, nonempty names. The capital comparison repeats the header's fallback.
 
 ## State tab and `top_section_window` header text
 

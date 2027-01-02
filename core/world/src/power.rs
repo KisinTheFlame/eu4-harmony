@@ -11,7 +11,7 @@ use super::{action, commands::Commands, conditions, GResult, Tag};
 use eu4_harmony_core_native::{
     game_string, game_text,
     memory::Memory,
-    objects::Country,
+    objects::{campaign::functions, Country},
     points::{GameFunction, Point},
 };
 use eu4_harmony_remote::choices::PowerKind;
@@ -72,7 +72,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CHECK, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8b ec 48 81 ec 80 00 00 00", "power spending check"),
         // It sets the mark, the class, and the province's ID.
         Point::keep(ABOUT_PROVINCE, "c7 41 08 65 01 00 00 48 8d 05 f2 65 30 01 48 89", "power spending about a province").uses(&[SPENDING_CLASS]),
-        Point::keep(0x955a0usize, "c2 00 00", "power spending destructor"),
+        Point::method(SPENDING_CLASS, 0x28, functions::NO_OP, "power spending destructor"),
         // The cost switches on the spending's kind.
         Point::keep(0x952711usize, "48 63 49 10 83 f9 29", "power spending cost's kinds").uses(&[KIND]),
         // The check of the spend_power command compares the cost with the
@@ -113,6 +113,11 @@ pub fn points() -> Vec<Point> {
 /// memory: the game reads only its fields.
 #[repr(C, align(16))]
 pub struct Spending([u8; ROOM]);
+
+pub(crate) struct SpendingCost {
+    pub points: i32,
+    pub modifiers: Vec<u8>,
+}
 
 impl Spending {
     /// A spending of `kind` in `skill` points, `data` its first value, as
@@ -160,6 +165,20 @@ impl Spending {
     /// What it costs `player` now, in whole points, as the panel shows it.
     pub fn cost(&mut self, m: &Memory, player: Tag) -> GResult<i32> {
         Ok(COST.call(m, [self.at(), player.0 as usize, 0, 0])? as i32)
+    }
+
+    /// Ask for the same modifier lines that accompany this cost in the interface.
+    pub(crate) fn cost_breakdown(&mut self, m: &Memory, player: Tag) -> GResult<SpendingCost> {
+        let (points, modifiers) = game_string::written(m, |out| COST.call(m, [self.at(), player.0 as usize, out, 0]))?;
+        Ok(SpendingCost { points: points as i32, modifiers })
+    }
+
+    /// Coring displays the additional modifiers separately from the base calculation.
+    pub(crate) fn core_cost(&mut self, m: &Memory, player: Tag, further: &mut Vec<u8>) -> GResult<SpendingCost> {
+        let ((points, modifiers), extra) =
+            game_string::written(m, |extra| game_string::written(m, |out| COST.call(m, [self.at(), player.0 as usize, out, extra])))?;
+        *further = extra;
+        Ok(SpendingCost { points: points as i32, modifiers })
     }
 
     /// Whether the spend_power command's check lets `player` spend it now.

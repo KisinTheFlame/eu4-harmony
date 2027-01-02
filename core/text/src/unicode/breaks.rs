@@ -7,10 +7,10 @@
 //! kept between questions. They are looked up anew whenever the text is not
 //! the one they were found for: another address or length, or other bytes
 //! around where the loop now is (the game reuses buffers). Comparing the
-//! whole text at every character would make a pass quadratic in its length;
-//! a break depends on the characters next to it, and the rules that reach
-//! further do so across spaces, so [`AROUND`] bytes on each side are
-//! compared, and a loop meets any change on its way through the text.
+//! whole text at every character would make a pass quadratic in its length.
+//! Comparing [`AROUND`] bytes on either side can miss a change in a long
+//! ASCII prefix, where no breaks are asked about. When the framework reuses
+//! a buffer it marks the boundary between texts with [`with_reused_text`].
 //!
 //! A frame lays out its texts one after another, and the next frame the same
 //! texts again, so the breaks of every text met are kept too, by its whole
@@ -124,6 +124,35 @@ thread_local! {
     /// ICU's line break iterator, opened at this thread's first text that is
     /// not kept; None when it cannot be.
     static BREAKER: RefCell<Option<LineBreaker>> = RefCell::new(icu::load().and_then(|icu| icu.line_breaker()).map_err(told).ok());
+}
+
+/// Draw one text from a buffer reused for other draws. The address may
+/// already be known on entry and may be reused again after the draw.
+/// Forget only that address, leaving the full-text lookup intact.
+pub fn with_reused_text(text: &[u8], draw: impl FnOnce()) {
+    if text.len() <= AROUND {
+        return draw();
+    }
+
+    fn forget(address: usize) {
+        KNOWN.with_borrow_mut(|known| {
+            if known.text == address {
+                known.text = 0;
+            }
+        });
+    }
+
+    struct ForgetOnExit(usize);
+    impl Drop for ForgetOnExit {
+        fn drop(&mut self) {
+            forget(self.0);
+        }
+    }
+
+    let address = text.as_ptr() as usize;
+    forget(address);
+    let _on_exit = ForgetOnExit(address);
+    draw();
 }
 
 /// Logs, once, that ICU cannot find breaks: text then wraps only at spaces.
@@ -248,6 +277,52 @@ mod tests {
         assert!(after(&buffer, 3));
         buffer[3..9].copy_from_slice("，文".as_bytes());
         assert!(!after(&buffer, 3));
+    }
+
+    #[test]
+    fn a_reused_buffer_gets_fresh_breaks_on_entry_and_exit() {
+        // The first non-ASCII character is the comma. Whether it ends a
+        // number can depend on a digit outside the bytes checked nearby.
+        let mut text = game_text::from_str("a.................，％");
+        let end = text.len() - "％".len();
+        let original = after(&text, end);
+        let kept = KNOWN.with_borrow(|k| k.breaks.clone());
+
+        text[0] = b'0';
+        with_reused_text(&text, || {
+            assert_eq!(after(&text, end), opportunities(&text).contains(&end));
+            KNOWN.with_borrow(|k| assert_eq!(k.bytes, text));
+        });
+
+        text[0] = b'a';
+        assert_eq!(after(&text, end), original);
+        KNOWN.with_borrow(|k| assert!(Rc::ptr_eq(&k.breaks, &kept)));
+    }
+
+    #[test]
+    fn a_short_buffer_is_already_compared_in_full() {
+        let text = "中文".as_bytes();
+        assert!(after(text, 3));
+        let asked = KEPT.with_borrow(|k| k.asked);
+        with_reused_text(text, || assert!(after(text, 3)));
+        assert!(after(text, 3));
+        KEPT.with_borrow(|k| assert_eq!(k.asked, asked));
+    }
+
+    #[test]
+    fn nested_draws_only_forget_their_own_buffer() {
+        let outer = "中文中文中文".as_bytes();
+        let inner = "测试测试测试".as_bytes();
+        with_reused_text(outer, || {
+            assert!(after(outer, 3));
+            with_reused_text(inner, || {
+                KNOWN.with_borrow(|k| assert_eq!(k.text, outer.as_ptr() as usize));
+                assert!(after(inner, 3));
+            });
+            KNOWN.with_borrow(|k| assert_ne!(k.text, inner.as_ptr() as usize));
+            assert!(after(outer, 3));
+        });
+        KNOWN.with_borrow(|k| assert_ne!(k.text, outer.as_ptr() as usize));
     }
 
     #[test]

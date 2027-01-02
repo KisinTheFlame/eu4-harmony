@@ -13,21 +13,35 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-/// Monotonic sequence bumped whenever game state observable by UI may have
-/// changed (executed commands, game console runs, discrete input, or direct
-/// script mutations).
+// Enqueuing a click invalidates alerts and a retained hover immediately.
+// It cannot mutate the world until a command or script actually runs.
 static WORLD_STATE_SEQ: AtomicU64 = AtomicU64::new(1);
+static INPUT_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Records that world or UI-observable state may have changed.
+/// Executed commands, day completion, console or script effects, and
+/// player changes invalidate both world and interface readers.
 #[inline]
 pub fn note_world_state_changed() {
     WORLD_STATE_SEQ.fetch_add(1, Ordering::Release);
 }
 
-/// Returns the current world-state change sequence.
+#[inline]
+pub fn note_discrete_input() {
+    INPUT_SEQ.fetch_add(1, Ordering::Release);
+}
+
+/// World mutations only. A shared snapshot still needs its lifetime and
+/// native resources checked separately.
 #[inline]
 pub fn world_state_seq() -> u64 {
     WORLD_STATE_SEQ.load(Ordering::Acquire)
+}
+
+/// Advance for either input or world changes without a second write on
+/// the command path. Both counters only ever advance.
+#[inline]
+pub fn ui_state_seq() -> u64 {
+    world_state_seq().wrapping_add(INPUT_SEQ.load(Ordering::Acquire))
 }
 
 /// One speed-up.

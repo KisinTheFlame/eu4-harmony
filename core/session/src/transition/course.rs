@@ -47,6 +47,7 @@ pub(super) enum Action {
     /// The save's PhysFS path, and its player's country.
     Load(String, Tag),
     Start([u8; 3]),
+    Bookmark([u8; 3], eu4_harmony_remote::Date),
     /// From a session: the save's name, without `.eu4`.
     LoadInGame(String),
 }
@@ -55,6 +56,7 @@ impl Action {
     fn describe(&self) -> String {
         match self {
             Action::Load(path, _) => format!("loading {path}"),
+            Action::Bookmark(letters, date) => format!("a new game on {date} as {}", String::from_utf8_lossy(letters)),
             Action::Start(letters) => format!("a new game as {}", String::from_utf8_lossy(letters)),
             Action::LoadInGame(name) => format!("loading {name} in the session's place"),
         }
@@ -213,6 +215,10 @@ pub(super) trait Game {
     /// Carries a load or start out in the main menu, as the game's own clicks
     /// do, or says why it did not go through.
     fn carry_out(&mut self, action: &Action) -> Result<(), String>;
+    /// Wait for the setup commands to apply history before selecting a country.
+    fn start_bookmark(&mut self, _letters: [u8; 3], _date: eu4_harmony_remote::Date) -> Result<bool, String> {
+        Err("history date selection unavailable".into())
+    }
     /// The main menu as the player could use it, after a load or start that
     /// did not go through.
     fn back_to_first_page(&mut self);
@@ -490,6 +496,26 @@ impl Course {
         self.with(|s| s.asked(|a| matches!(a, Action::LoadInGame(_))))
     }
 
+    pub fn has_pending_in_game_transition(&self) -> bool {
+        let in_game = crate::sessions::going_on();
+        self.with(|s| {
+            s.return_held || s.return_asked.is_some() || s.asked(|a| matches!(a, Action::LoadInGame(_)) || (in_game && matches!(a, Action::Start(_))))
+        })
+    }
+
+    pub fn sim_game_frame(&self, game: &mut impl Game) {
+        let still = game.still();
+        self.with(|s| {
+            let day_ran = std::mem::take(&mut s.day_ran);
+            s.still = if still && !day_ran { s.still.saturating_add(1) } else { 0 };
+            if let Some(Attempt { stage, .. }) = &mut s.launch {
+                if let Stage::Taken { loads, .. } = *stage {
+                    *stage = Stage::InGame { loads };
+                }
+            }
+        });
+    }
+
     /// Whether a game is being started from the main menu: remote control
     /// asked for one that has not run yet, a save is being read, or the
     /// game's own state says so (see [`Steps`]), whoever started it. A main
@@ -731,6 +757,18 @@ fn run(game: &mut impl Game, action: &Action) -> Stage {
 /// frame: the main menu still shows, so the game has not switched to the
 /// game yet.
 fn follow(game: &mut impl Game, action: &Action, seen: Steps, since: Instant, loads: usize) -> Stage {
+    if let Action::Bookmark(letters, date) = action {
+        if !seen.starting() {
+            match game.start_bookmark(*letters, *date) {
+                Ok(false) if game.now().saturating_duration_since(since) < QUIET => return Stage::Taken { seen, since, loads },
+                Ok(true) => {}
+                result => {
+                    game.back_to_first_page();
+                    return Stage::Failed(result.err().unwrap_or_else(|| format!("history did not reach {date}")));
+                }
+            }
+        }
+    }
     let why = match game.steps() {
         // Not the main menu the framework knows: nothing is touched.
         Err(why) => why,
@@ -985,6 +1023,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_bookmark_waits_for_history_before_starting_and_times_out_on_a_different_date() {
+        let course = Course::new();
+        let action = Action::Bookmark(*b"FRA", eu4_harmony_remote::Date::from_ymd(1789, 7, 14).unwrap());
+        let mut game = Recorded::new(&course);
+        let setup = Steps { started: false, ..STARTED };
+        game.after = setup;
+        let since = game.now();
+        assert!(matches!(run(&mut game,&action),Stage::Taken{seen,..} if !seen.starting()));
+        assert!(matches!(follow(&mut game,&action,setup,since,0),Stage::Taken{seen,..} if !seen.starting()));
+        game.after = STARTED;
+        assert!(matches!(follow(&mut game,&action,setup,since,0),Stage::Taken{seen,..} if seen.starting()));
+        game.after = setup;
+        game.clock = QUIET;
+        assert!(matches!(follow(&mut game, &action, setup, since, 0), Stage::Failed(_)));
+        assert_eq!(game.did.last(), Some(&Did::BackToFirstPage));
+    }
+
     impl Game for Recorded<'_> {
         fn steps(&mut self) -> Result<Steps, String> {
             self.steps.ok_or_else(|| "unexpected main menu object".into())
@@ -1005,6 +1061,10 @@ mod tests {
                     Ok(())
                 }
             }
+        }
+        fn start_bookmark(&mut self, _letters: [u8; 3], _date: eu4_harmony_remote::Date) -> Result<bool, String> {
+            self.steps = Some(self.after);
+            Ok(self.after.started)
         }
         fn back_to_first_page(&mut self) {
             self.did.push(Did::BackToFirstPage);
@@ -1128,6 +1188,23 @@ mod tests {
             game.reads = Reads { loads: 3, reading: false, last_read: false };
             let unread = if matches!(action, Action::Load(..)) { Launch::Failed(UNREAD.into()) } else { Launch::Waiting };
             assert_eq!(course.outcome(number, game.reads), unread);
+        }
+    }
+
+    #[test]
+    fn the_first_simulation_frame_takes_over_a_main_menu_launch() {
+        for action in [Action::Start(*b"FRA"), load()] {
+            let course = Course::new();
+            let mut game = Recorded::new(&course);
+            course.ask(action);
+            course.main_menu_frame(&mut game);
+            assert!(!course.has_pending_in_game_transition());
+            let mut playing = Recorded::in_game(&course);
+            course.sim_game_frame(&mut playing);
+            assert!(course.with(|s| matches!(s.launch.as_ref().map(|a| &a.stage), Some(Stage::InGame { .. }))));
+            assert!(playing.did.is_empty());
+            course.ask(Action::LoadInGame("Aragon".into()));
+            assert!(course.has_pending_in_game_transition());
         }
     }
 
@@ -1636,7 +1713,7 @@ mod tests {
         let course = Course::new();
         let mut joint =
             Joint { course: &course, lifecycle: Lifecycle::new(), happenings: Vec::new(), in_process_ok: true, load_succeeds: true, now: Instant::now() };
-        let (seen, h) = joint.lifecycle.frame_read((0x100, 1));
+        let (seen, h) = joint.lifecycle.frame_read(crate::sessions::SessionIdentity { world: 0x100, player_tag: 1 });
         assert!(seen.new_session);
         joint.happenings.extend(h);
         assert!(joint.lifecycle.is_going_on());
@@ -1650,7 +1727,7 @@ mod tests {
         assert!(joint.happenings.contains(&Happening::CampaignChanges));
 
         // New session begins on the next safe frame.
-        let (seen2, _) = joint.lifecycle.frame_read((0x100, 2));
+        let (seen2, _) = joint.lifecycle.frame_read(crate::sessions::SessionIdentity { world: 0x100, player_tag: 2 });
         assert!(seen2.new_session);
         assert!(joint.lifecycle.is_going_on());
 

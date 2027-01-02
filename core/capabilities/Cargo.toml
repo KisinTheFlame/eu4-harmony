@@ -36,7 +36,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [features]
-dev = []
+dev = ["eu4-harmony-core-render/dev"]
 testing = [
     "eu4-harmony-core-native/testing",
     "eu4-harmony-core-world/testing",

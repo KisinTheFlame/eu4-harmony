@@ -30,7 +30,7 @@
    - The manager's token handler is `vtbl[+0x20] = 0x14ea9f0`. On token `0x7e` (`guitypes`) it calls `0x14ece90(lexer, mgr+0xC8, mgr+0x10)`.
    - The token numbers come from the static keyword table: `guitypes`=0x7e, `guiButtonType`=0x7f, `windowType`=0x9b, `positionType`=0xb2.
    - For each element, `0x14ece90`:
-     - calls the factory `(mgr+0x10)->vtbl[+0x10] = 0x14eac80(factory, lexer, tokenId)` to create a **prototype object**; for example, `guiButtonType` allocates 0x3f0 bytes and constructs with `0x15b17e0`, and `windowType` allocates 0x508 bytes and constructs with `0x155b8e0`;
+     - calls the factory `(mgr+0x10)->vtbl[+0x10]` to create a **prototype object**. EU4 installs table `0x1d580f0` here. Its `0x10b3fe0` handles `guiButtonType` (0x3f0 bytes, constructor `0x15b17e0`, then vtable `0x1d589b0`), `iconType` and `eu3dialogtype`. It delegates other tokens to `0x14eac80`, including `windowType` (0x508 bytes, constructor `0x155b8e0`).
      - the prototype reads itself in with `vtbl[+0x18]`, and its name comes from `vtbl[+0x40]`;
      - on a duplicate name: if the override flag `mgr+0x228` is 0, it reports `Already Defined. Key: …` and discards the new one, so the one loaded first wins; otherwise it deletes the old prototype.
      - finally, the prototypes are inserted into the type library in a batch, and `+0x20` is called to tidy it.
@@ -48,6 +48,171 @@
    - The console command `reload <file>`: `0x14e16e0` → `0x14e1140` → `0x14eb7d0(*0x23494f0, path)`, which builds a new CLexer and calls the manager's `vtbl[+0x18]` to read it in.
    - The panel constructor `0x144def0` calls `0x14e1f60(panel+0x10, proto+0x30)` → `0x14e0d90`, which registers the panel in the global table `*0x242bf58`. Inferred: this table is keyed by the prototype's source file and is used to tell panels to rebuild after a reload (matching the known `0x1450580`).
 
+
+## Which names create windows
+
+Reading a new top-level `windowType` makes its name available for lookup.
+The `guitypes` reader above stops at registration of the definitions.
+The caller of the [window factory](window-construction.md) determines when
+to create an instance and what it does. In 1.37.5 [hints](#hints),
+[tutorial pages](#tutorial-pages-and-extra-windows) and the [DLC browser](#dlc-browser)
+can supply that caller with a root name from data. Each has its own
+rules for opening it.
+
+An ordinary nested `windowType` already has a caller. The enclosing
+window's constructor looks up the child definition, calls `0x155c260`
+at `0x1545ffd`, registers the child's GUI part at `0x1546025` and stores
+the name and pointer in the enclosing window's subwindow table. The
+child participates in [recursive show and hide](window-visibility.md).
+Game code can then change individual children by name.
+
+For example, `interface/ages_view.gui` defines one child per age under
+`ages_view`. After showing the root, `0xdeb070` walks the pointer vector
+at `+0x10..+0x18` of the [ages database](../provinces/institutions-ages-monuments.md)
+returned by `0x8db70`. At `0xdeb776` it passes each age's key at `+0x10`
+to root slot `+0x180` with warnings enabled. It immediately uses the
+result, so each key needs a matching child. It compares the age pointer
+with `world+0x2420`, shows the matching child and hides the rest. Only
+then does it bind [scripted buttons](../scripts/scripted-gui.md). Refresh
+repeats the setup at `0xdeba04` when the current age differs from the
+pointer saved at panel `+0x48`.
+
+### Button actions
+
+The ordinary `guiButtonType` reader `0x15b0930` stores `shortcut` and
+`extra_shortcut` at definition `+0x220` and `+0x240`. Construction
+(`0x15ac670`) parses them into key records at button `+0x104` and
+`+0x114`. A match uses the [button's click listeners](window-activation.md).
+The button and ordinary window readers delegate unknown keys to
+`0x15a4310`. Neither these readers nor that fallback accepts an inline
+`action`, `trigger`, `effect` or `open_window`. Unhandled keys reach
+`0x1709dd0` (Unexpected token). The separate `scripted` flag leads to
+[host-specific binding](../scripts/scripted-gui.md).
+
+Some engine keywords survive in the parser. `luaClick` stores a string
+at definition `+0x200`. `callback_type` and `callback_argument` fill
+`+0x260` and `+0x280`. `web_link`, used in `interface/ingame_accountbadge.gui`,
+sets the type to `web_link` and stores the argument. The base button
+factory `0x15af5f0` has a callback variant whose method `0x15af2a0`
+passes those two strings to a non-null function at `[0x2349670]`.
+The ordinary EU4 button uses [a different factory](message-button-drawing.md)
+(`0x10b59c0`) and its corresponding slot `+0x330` is `0x15ae6c0`.
+No direct writer of that function pointer or execution of the
+`luaClick` string was found on the examined paths. Parsing these
+fields alone does not establish a callable script interface.
+
+### DLC browser
+
+In `dlc_metadata/dlc_info/00_dlc_info.txt` the expansion category uses
+`gui = expansion_landing_page`, while content packs, unit packs and music
+use `minor_landing_page`. Both are defined in `interface/dlc_browser.gui`.
+`0x5b9d70` reads the item's `category` at `+0xd0` and `0x5b9ca0` reads
+the category's `gui` at `+0x50`. The browser `0x10864d0` resolves the
+category through `0x5baa60` and passes that name to slot `+0x48` of
+the object at browser `+0x50`. The page constructor `0x1084fd0` binds
+`back_button`, `view_in_store_button` and `close_button`. The browser
+replaces its one page at `+0x58` and retires the previous window.
+
+### Hints
+
+The hint manager can open a data-selected root during ordinary play.
+For example, `hint_personalunion` in `hints/hints.txt` gives a trigger,
+a window name (`hints_test`) and links to three other hints. All 164
+uncommented `window` assignments in the shipped file use that template.
+The manager builds separate instances even when names repeat.
+
+- **Read.** `0x208620` opens `hints/hints.txt` and calls `0x1155f90` at
+  `0x20f598` on the [hint manager](window-visibility.md) at `[0x2340088]`.
+  For each key the reader constructs an entry with `0x1153ca0`.
+  Its `0x1154250` reads `window` into entry `+0x18` and accepts `title`,
+  `text`, `button`, `trigger` and `anchor`. It reads `close_on` into a
+  temporary string and discards it. The commented `effect` examples
+  have no case in this reader. A read error or empty
+  window name breaks the loop. The manager keeps entries in a vector
+  at `+0x30`, indexes them by hint key at `+0x48` and adds those with
+  triggers to a list starting at `+0x88`.
+- **Build.** During interface construction `0x81d7ed` calls manager slot
+  `+0x10` (`0x1156500`). It builds the shared `hints_minimized` and
+  calls `0x1157760`. For each entry `0x1154790` retires any previous
+  window and passes the entry's `window` string to GUI manager slot
+  `+0x48` at `0x11547f4`. It stores the root at entry `+0x10` and uses
+  its GUI part immediately. A valid definition is required. The
+  builder looks up `Title`, `Text_0` and following text boxes,
+  `button_0` and following buttons, and controls such as `button_close`,
+  `hint_minimise`, `disable_hints`, `disable_this` and `hint_questionmark`.
+  A rebuild asks `0x1154500` to show a replacement whose predecessor was open.
+- **Automatic display.** The map manager calls `0x1155620` at `0x814b45`.
+  It needs a valid country tag and suppresses hints in tutorial mode.
+  When no hint was open it scans the trigger list. It tests each
+  entry's conditions (array `+0x370`, count `+0x37c`, call at
+  `0x11559fb`) with the player's country, or the country in view in
+  observe mode when one is set. The first entry passing all conditions
+  with `+0x81` clear reaches the selection path. Display requires manager
+  `+0x29` clear (hints enabled), `world+0x7484` set and a matching entry.
+  It calls `0x1154500` at `0x1155ced` and hides other hints. The path
+  at `0x1155d63` removes or marks the candidate even when the display
+  gates failed. A true condition alone therefore does not guarantee
+  display or repeated activation.
+- **Navigation.** A `button` value names another hint. `0x1155370`
+  maps the clicked button to that key and `0x1155410` resolves it to
+  an entry for `0x1155480`. A GUI element can also specify `hint_tag`,
+  as `trade_efficiency_icon` does for `hint_tradeeff` in
+  `interface/countrytradeview.gui`. In hint selection mode `0x1157490`
+  installs the manager's receiver at `+0xe8` of eligible elements
+  collected by `0x1157760`. The receiver `0x1157070` reads the definition's
+  tag at `+0x80`, prefers a nonempty instance string at `+0x68`, looks
+  up the hint and calls `0x1155480` on a match. Both routes select a
+  prepared entry without the automatic trigger loop. They retain the
+  settings and world checks. `0x1154500` requires a live root, hints
+  enabled and tutorial mode off.
+
+### Tutorial pages and extra windows
+
+The main menu's tutorial selector (`0x1410110`) constructs a tutorial
+manager with `0x140c0b0` and an initial chapter index of `-1`. It prepares
+the windows before the player starts a tutorial. The play button sets
+`world+0x7483` and the chapter at `+0x7478` in `0x1410e20`. In the map
+manager frame the direct call at `0x813f63` requires that flag and an
+empty `idler+0x1440`. It calls `0x82adc0` to construct the in-game
+manager and select a chapter through `0x140d000`.
+
+1. `0x140c2a0` enumerates `tutorial/*.txt`. The chapter reader
+   `0x140afc0` accepts a default `window` at chapter `+0x70`. The page
+   reader `0x1409750` delegates `window` to `0x14067d0`, which stores the
+   name at page `+0x18`. An `extra_window` has the same base reader and
+   its own name. For example, `tutorial/chapter9.txt` uses `hints_window`
+   by default and `dummy-ul` with an arrow sprite for an extra window.
+   Both are top-level definitions.
+2. `0x140ada0` fills missing names from the chapter default. It builds
+   each extra window and page only if it has content (`sprite`, `object`
+   or `text` at `+0x78`) or an `option` at `+0x90`. A name and title
+   alone do not suffice. `0x1407220` calls GUI manager slot `+0x48` with
+   the name at `0x1407251`, stores the root at `+0x10`, populates it,
+   sizes it and hides it at `0x1407412`. This path assumes creation
+   succeeded. `0x1407dd0` reads an option and `0x14078c0` either finds
+   its existing button by `name` or uses its `button` template to create
+   `button_<index>`. The recognized `action` values bind native
+   listeners for `close`, `continue`, `skip` and `minimize`.
+3. `0x140bdf0` selects a page by index, hides the previous page, runs
+   the entry effect through `0x140a7c0` and calls page slot `+0x40`
+   (`0x1408420`). It shows the prepared page root and dispatches show
+   to extra windows (`0x1406e90`). The map manager updates the selected
+   tutorial through `0x140cdc0` at `0x8156b1`.
+
+The tutorial page clauses `open_window` and `close_window` have a different
+argument. The page's effect reader `0x1403af0` and trigger reader
+`0x1405380` pass both through `0x1401ad0`, which compares 20 fixed names
+such as `courtview` and `macrobuild_units`, plus `all`. It logs an invalid
+argument and returns zero on a miss. Only integer IDs survive. The
+effect `0x1404310` requests a close or open through `0x80e690`. The
+trigger `0x14058c0` tests state through `0x80f640`.
+
+In the [ordinary script readers](../scripts/runtime.md) both token IDs
+fall through the [built-in effect dispatch](../scripts/content-windows.md#ordinary-effects-and-window-names)
+(`0x5dec50`) and return no built-in trigger from `0xb8ba90`. Neither appears among the 339
+[command type tokens](../scripts/commands.md). A mod can still define
+a scripted name. These checks found no general command or effect
+that creates a window by an arbitrary definition name.
 
 ## Mechanism 2: merging definitions after parsing — feasible but fragile
 

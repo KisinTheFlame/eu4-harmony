@@ -62,6 +62,14 @@ Node text setter `0x1550d10` forwards text, the font name, retained dimensions a
 
 A nonzero texture pointer is evidence that a texture is retained, not that its pixels contain the intended background and label. Inside `0x1596660`, after acquiring or reusing the `D3DUSAGE_RENDERTARGET` texture (`0x1fd1370` -> `0x16d82b0` -> `0x16d8120`) and setting it as the render target (`0x1fd1360` -> `0x16d8ca0`), the function calls `BeginScene` (`0x1fd1290` -> `0x16d4e00`) [V]. When `BeginScene` returns false (for example, `D3DERR_INVALIDCALL` from a nested scene), `0x1596660` skips `Clear` (`0x1fd1368`), skips drawing the background sprite and text glyphs, restores the previous render target, and still returns the nonzero texture pointer. Caller `0x1550e90` then stores that pointer at `+0x278`, leaving unrendered or recycled video memory permanently cached on the node. The normal missing-texture fallback does not inspect the content of an already nonzero texture.
 
+### Device listeners and retained labels
+
+At `0x1550725` the text node embeds a device listener at `node+0x1a8`, with vtable `0x1d93688` installed at `0x1550736`. Graphics `+0x518` and `+0x520` delimit a vector of listener pointers. Construction can grow this vector. The destructor at `0x1551d80` unregisters the listener through `0x14df4f0`, which compacts the vector. Both a listener address and a vector position can therefore expire.
+
+The loss callback `0x1551f20` releases graphics resources. The restore callback `0x1551fa0` recovers the enclosing node and checks `listener+0x132` (`node+0x2da`). When set, it clears the byte and calls node slot `+0x1b0` with the saved graphics owner, text, font, background, width, height, insets, format and wrapping byte. The mesh can also be rebuilt independently. Local activation at `node+0x120` does not establish visibility through all ancestors. An active but hidden node can retain a texture until it becomes visible again.
+
+For [inline flags](gui-drawing.md#inline-country-flags), the bytes copied at `0x1596729` are only one input to the composed pixels. The success test at `0x15979a4` leads to the clear path at `0x15979ac` or directly to target restoration at `0x15987f0`. A successful pass can call the flag font method and return at `0x1598082`. An unchanged text string and a retained texture do not imply unchanged country colors.
+
 ## From a ready node to a mesh submission
 
 The text texture node's draw method is slot `+0x58`, `0x1550950` [V].

@@ -44,7 +44,7 @@ The node constructor is `0x1561fd0`. The window container's vtable is `0x1d60238
 | `+0xd0` | `0x1562480` | Detach, then prepend to a supplied parent's children |
 | `+0xd8` | `0x15624e0` | Insert after a supplied sibling; unlike the two methods above, it does not first detach itself |
 
-Appending to the same parent moves a node and its attached subtree after its siblings. These methods change the tree, not the already-prepared flat draw list. Their existence does not establish when a framework call may safely mutate that tree beside the drawing thread.
+Appending to the same parent moves a node and its attached subtree after its siblings. These methods change the tree, not the already-prepared flat draw list. Their existence does not establish when a framework call may safely mutate that tree during native traversal.
 
 A window's GUI interface is `root+0x30` (vtable `0x1d929d0`). Its parent setter, slot `+0xe8`, is `0x154a440`: it takes the container at `gui+0xa00`, detaches it and appends it to the supplied node. Root method `0x154a480` returns the container's parent.
 

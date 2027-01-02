@@ -1,0 +1,24 @@
+namespace = qa_custom_gui
+
+country_event = {
+	id = qa_custom_gui.1
+	title = "qa_custom_gui.1.t"
+	desc = "qa_custom_gui.1.d"
+	picture = ADVISOR_eventPicture
+	hidden = yes
+	is_triggered_only = yes
+
+	immediate = {
+		save_global_event_target_as = qa_pub_shield_target
+		set_global_flag = qa_pub_shield_ready
+		set_variable = { which = qa_pub_icon_frame value = 2 }
+		if = {
+			limit = { tag = FRA }
+			enable_branching_mission_review_without_ai = { key = FRA_HRE }
+		}
+	}
+
+	option = {
+		name = "qa_custom_gui.1.a"
+	}
+}

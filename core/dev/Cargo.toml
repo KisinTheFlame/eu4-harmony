@@ -30,6 +30,7 @@ windows-sys = { workspace = true, optional = true, features = [
 [dev-dependencies]
 eu4-harmony-core-base = { path = "../base", features = ["testing"] }
 eu4-harmony-core-native = { path = "../native", features = ["testing"] }
+eu4-harmony-remote = { path = "../../remote" }
 serde = { workspace = true }
 toml = { workspace = true }
 

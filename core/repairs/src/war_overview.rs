@@ -18,7 +18,7 @@
 //!
 //! 2. **Misspelled enemy war-exhaustion header button** (`CWarOverview::OnClick`, `0x1492790`):
 //!    `interface/waroverview.gui`, `CWarOverview`'s constructor (`0x148eb00`), and
-//!    its tooltip handler (`0x14934f0`) all use `"sort_them_war_exhaustion"`
+//!    its tooltip handler (`WAR_HOVER`) all use `"sort_them_war_exhaustion"`
 //!    (`0x1d89580`), but the click handler at `0x149299f` compares against
 //!    `"sort_them_war_exhaThemtion"` (`0x1d897a0`), so clicking the enemy
 //!    war-exhaustion sort button does nothing. Repointing the `lea rdx, [rip+...]`
@@ -40,8 +40,11 @@ use eu4_harmony_core_native::{
     game_string,
     layout::NativeObject,
     memory::Memory,
-    objects::{campaign::Tag, GuiWindow, Province, ProvinceGeometry},
-    points::{Function, GameFunction, Point},
+    objects::{
+        campaign::{functions::COUNTRY_NAME, Tag},
+        GuiListBox, GuiWindow, Province, ProvinceGeometry,
+    },
+    points::{Function, Point},
 };
 use std::cmp::Ordering;
 
@@ -49,8 +52,6 @@ use std::cmp::Ordering;
 const SORT_PARTICIPANTS: usize = 0x1492f90;
 /// `CWarOverview::SortBattles(overview)`.
 const SORT_BATTLES: usize = 0x1493220;
-/// `CCountryManager::GetCountryName(&tag, 0, 0, 0) -> std::string*`.
-const COUNTRY_NAME: GameFunction<4> = GameFunction::at(0x2892a0);
 
 /// Click-handler `lea rdx, [rip+...]` that loads `"sort_them_war_exhaThemtion"`
 /// instead of `"sort_them_war_exhaustion"` (`0x1d89580`).
@@ -68,11 +69,8 @@ const BATTLE_SORT_COLUMN: usize = 0x3b0;
 const BATTLE_SORT_REVERSE: usize = 0x3b4;
 
 /// `listBoxType` (`0x1d90ea0`) display-list and layout offsets.
-const LIST_BOX_CLASS: usize = 0x1d90ea0;
 const LIST_BOX_HEAD: usize = 0xe0;
 const LIST_BOX_TAIL: usize = 0xe8;
-const LIST_BOX_LAYOUT: usize = 0xd8;
-const LIST_BOX_LAYOUT_FN: usize = 0x1531850;
 
 /// Doubly-linked node offsets in `[listbox + LIST_BOX_HEAD]`.
 const NODE_ITEM: usize = 0x00;
@@ -310,7 +308,7 @@ fn find_listbox(m: &Memory, parent_window: GuiWindow, name: &[u8]) -> eu4_harmon
 }
 
 fn layout_listbox(m: &Memory, listbox: usize) -> eu4_harmony_core_base::Result<()> {
-    let layout = m.vslot(listbox, LIST_BOX_LAYOUT)?;
+    let layout = m.vslot(listbox, GuiListBox::LAYOUT)?;
     m.call(layout, &[listbox])?;
     Ok(())
 }
@@ -504,13 +502,7 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 03 48 85 c0 74 26 48 8b 48 10 48 85 c9 75 05 48 8b c8 eb 10 48 89 41 08 48 8b 50 10 e8 1a 71 f9 fe 48 8b 0b 48 89 43 08 4c 89 71 08 48 8b 06 48 8b ce ff 90 d8 00 00 00",
             "war overview participant list relink and layout",
         )
-        .uses(&[NODE_PREV, NODE_NEXT, LIST_BOX_TAIL - LIST_BOX_HEAD, LIST_BOX_LAYOUT]),
-        Point::method(LIST_BOX_CLASS, LIST_BOX_LAYOUT, LIST_BOX_LAYOUT_FN, "list box layout method"),
-        Point::keep(
-            COUNTRY_NAME,
-            "40 55 53 56 57 41 56 48 8b ec 48 83 ec 40 4c 8b 1d 1b 46 0b 02",
-            "country name lookup by tag",
-        ),
+        .uses(&[NODE_PREV, NODE_NEXT, LIST_BOX_TAIL - LIST_BOX_HEAD, GuiListBox::LAYOUT]),
         Point::keep(0x14981b2usize, "48 8d 81 58 02 00 00", "war participant item war-leader flag").uses(&[ITEM_IS_WAR_LEADER]),
         Point::keep(0x14981ceusize, "48 8d 41 30", "war participant item tag").uses(&[ITEM_TAG]),
         Point::keep(0x14982dfusize, "48 8d 8a 18 01 00 00", "war participant item war enthusiasm").uses(&[ITEM_WAR_ENTHUSIASM]),

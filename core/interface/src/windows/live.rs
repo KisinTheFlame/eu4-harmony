@@ -28,21 +28,23 @@ mod lifecycle;
 use super::{gui, with};
 use crate::{
     bound_element::{self, BoundElement, ElementOps, Hears, Look},
-    native_gui::{self, Callback},
+    native_gui,
 };
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::objects::campaign::functions::{CLOSE_PANELS, CLOSE_VIEWS, OPEN_VIEW};
 use eu4_harmony_core_native::{
     game_text,
     hooks::Call,
     layout::NativeObject,
     memory::Memory,
     objects::{
-        campaign,
+        campaign::{self, Tag},
         gui::{classes, functions},
         GuiElement, GuiListBox, GuiManager, GuiTextBox, GuiWindow, InGameIdler, World,
     },
     points::{GameFunction, Point},
 };
+use eu4_harmony_core_render::drawing::panels::{self, world_executor, WorldIncarnation};
 use eu4_harmony_lua::windows::Wanted;
 use eu4_harmony_lua::{
     layout::{Kind, Window},
@@ -60,20 +62,12 @@ pub(super) use lifecycle::Events as ReconcileEvents;
 pub const WINDOWS_FILE: &str = "interface/eu4harmony_windows.gui";
 pub const POPUPS_FILE: &str = "interface/eu4harmony_popups.gui";
 
-/// The idler's: close the views over the map, and every big panel.
-const CLOSE_VIEWS: GameFunction<1> = GameFunction::at(0x818080);
-const CLOSE_PANELS: GameFunction<1> = GameFunction::at(0x80c6e0);
-/// The idler's opening of one of its views by number `(idler, view)`, which
-/// closes the others in a loop of its own, not through [`CLOSE_PANELS`]: the
-/// diplomacy view from a country's shield or the map
-/// (docs/game/interface/message-pop-up-actions.md §3).
-const OPEN_VIEW: usize = 0x820990;
 /// The idler's opening of the diplomacy view on a country `(idler, tag)`,
 /// as a click on one of the game's shields does
 /// (docs/game/interface/message-pop-up-actions.md §3).
 const OPEN_DIPLOMACY: GameFunction<2> = GameFunction::at(0x821420);
 /// The idler's laying out of the panel button strip `(idler)`.
-const STRIP_LAYOUT: usize = 0x80c9f0;
+use eu4_harmony_core_native::objects::campaign::functions::STRIP_LAYOUT;
 /// Independent instant-text methods (research/panel-entry-text.md).
 const TEXT_PLACE: GameFunction<2> = GameFunction::at(0x152af90);
 const TEXT_SHOW: GameFunction<1> = GameFunction::at(0x152ac90);
@@ -89,8 +83,10 @@ const CASCADE: i32 = 24;
 /// Set while the framework itself closes the game's big panels, to open a
 /// window that is one: what the observer of that closing then ignores.
 static OPENING: AtomicBool = AtomicBool::new(false);
-/// Set when `strip_after` could not take [`LIVE`] immediately, so the next
-/// safe frame reconciles the panel button strip.
+/// The desired state can change on the simulation thread between GUI passes.
+static PENDING_LIVE_WORLD_RESET: AtomicBool = AtomicBool::new(false);
+static PENDING_LIVE_SESSION_END: AtomicBool = AtomicBool::new(false);
+/// Reconcile the strip when `strip_after` could not take `LIVE` immediately.
 static STRIP_DIRTY: AtomicBool = AtomicBool::new(false);
 
 /// What the framework built.
@@ -111,6 +107,57 @@ struct Bound {
     row: Option<(String, u32)>,
 }
 
+/// Captured when the extension requests the pop-up, before the game builds
+/// its window. A replacement window inherits the same origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PopupOrigin {
+    reset_generation: u64,
+    executor: ExecutorOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecutorOrigin {
+    Installed(WorldIncarnation),
+    AwaitingInstall(WorldIncarnation),
+}
+
+impl PopupOrigin {
+    pub(super) fn capture() -> Self {
+        let reset_generation = super::current_reset_generation();
+        let bus = world_executor();
+        let executor = match bus.active_context() {
+            Some(ctx) => ExecutorOrigin::Installed(ctx.incarnation),
+            None => ExecutorOrigin::AwaitingInstall(bus.world_incarnation()),
+        };
+        Self { reset_generation, executor }
+    }
+
+    fn is_current(self) -> bool {
+        if self.reset_generation != super::current_reset_generation() {
+            return false;
+        }
+        let bus = world_executor();
+        let active = bus.active_context();
+        // The first install advances once. A reset followed by installation
+        // advances twice, even when the session number stays the same.
+        let expected = match self.executor {
+            ExecutorOrigin::Installed(inc) => inc,
+            ExecutorOrigin::AwaitingInstall(pre) if active.is_none() => return bus.world_incarnation() == pre,
+            ExecutorOrigin::AwaitingInstall(pre) => pre.next(),
+        };
+        active.is_some_and(|ctx| ctx.incarnation == expected) && bus.world_incarnation() == expected
+    }
+}
+
+/// A pop-up keeps the country it shows across changes of the country in view.
+/// Neither a pending request nor a displayed country survives a world reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shield {
+    Empty,
+    Pending,
+    Displayed(Tag),
+}
+
 struct Built {
     key: Key,
     root: GuiWindow,
@@ -118,8 +165,16 @@ struct Built {
     placed: (i32, i32),
     moveable: bool,
     elements: Vec<Bound>,
+    popup_origin: Option<PopupOrigin>,
+    shields: [Shield; gui::SHIELDS.len()],
     /// The rows applied to each list.
     rows: BTreeMap<String, Vec<Vec<(String, Property)>>>,
+}
+
+impl Built {
+    fn has_pending_shields(&self) -> bool {
+        self.shields.contains(&Shield::Pending)
+    }
 }
 
 /// An entry button on the panel button strip.
@@ -142,6 +197,8 @@ pub(super) struct Applied {
 
 #[derive(Default)]
 struct Live {
+    /// Native flag and shield buttons retain indices into this world's country table.
+    world_origin: Option<PopupOrigin>,
     built: Vec<Built>,
     /// Roots whose cleanup has not entered native Kill; kept until it can
     /// be called or the game reports their destruction. An attempted Kill
@@ -155,16 +212,16 @@ struct Live {
     applied: Option<Applied>,
     /// The pop-ups whose definitions the game has read.
     popups_read: HashSet<u32>,
+    /// A native window can be rebuilt while its pop-up stays open.
+    popup_shields: BTreeMap<u32, [Shield; gui::SHIELDS.len()]>,
     entries: Vec<Entry>,
-    /// The callbacks of subscriptions let go; the game may still hold
-    /// pointers to them.
-    retired: Vec<Callback>,
     /// The window definitions the game would not build, by name.
     failed: HashSet<String>,
     reported: HashSet<String>,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+const MAX_REPORTED: usize = 256;
 
 fn with_live<T>(f: impl FnOnce(&mut Live) -> T) -> T {
     let mut guard = LIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -173,18 +230,30 @@ fn with_live<T>(f: impl FnOnce(&mut Live) -> T) -> T {
 
 impl Live {
     fn is_steady(&self, current: Applied) -> bool {
-        self.applied == Some(current) && self.read == Some(current.generation) && self.closing.is_empty()
+        self.applied == Some(current)
+            && self.read == Some(current.generation)
+            && self.closing.is_empty()
+            && self.world_origin.is_some_and(PopupOrigin::is_current)
     }
 
     fn report(&mut self, message: String) {
-        if self.reported.insert(message.clone()) {
+        if self.reported.len() < MAX_REPORTED && self.reported.insert(message.clone()) {
             log!("windows: {message}");
         }
+    }
+
+    fn displayed_shield(&self, number: u32, side: usize) -> Option<Tag> {
+        let popup = self.built.iter().find(|b| b.key == Key::Popup(number))?;
+        let Shield::Displayed(tag) = popup.shields[side] else { return None };
+        popup.popup_origin?.is_current().then_some(tag)
     }
 
     /// Classifies raw clicks against the currently bound extension windows,
     /// pop-ups and entry buttons without touching [`super::WINDOWS`].
     fn classify_clicks(&self, clicked: Vec<bound_element::Clicked>) -> Vec<RoutedClick> {
+        if self.world_origin.is_some_and(|origin| !origin.is_current()) {
+            return Vec::new();
+        }
         clicked
             .into_iter()
             .filter_map(|clicked| {
@@ -239,8 +308,9 @@ fn unpack(place: u64) -> (i32, i32) {
 }
 
 fn idler(m: &Memory) -> Result<InGameIdler> {
-    let world = World::current(m)?.ok_or("no world")?;
-    let idler = world.map_manager(m)?.ok_or("no map manager")?;
+    let idler =
+        if panels::uses_ordered_inputs() { InGameIdler::from_addr(panels::gui_idler_addr()) } else { World::current(m)?.ok_or("no world")?.map_manager(m)? }
+            .ok_or("no map manager")?;
     if !idler.is_class(m, campaign::classes::MAP_MANAGER)? {
         return Err("no map manager".into());
     }
@@ -337,6 +407,12 @@ pub(super) struct WantWindow {
     pub wanted: Wanted,
 }
 
+pub(super) struct WantPopup {
+    pub number: u32,
+    pub popup: Popup,
+    pub origin: PopupOrigin,
+}
+
 /// What a frame needs of what extensions want, taken out of
 /// [`super::WINDOWS`] so that the game is called without it.
 pub(super) struct Wants {
@@ -344,7 +420,7 @@ pub(super) struct Wants {
     pub revision: u64,
     pub windows: Vec<WantWindow>,
     pub definitions: Vec<String>,
-    pub popups: Vec<(u32, Popup)>,
+    pub popups: Vec<WantPopup>,
     /// Real pop-up appearance order, shared with Wanted::appearance.
     pub appearances: BTreeMap<u32, u64>,
 }
@@ -390,8 +466,14 @@ fn sync_pending_entries(m: &Memory, live: &mut Live, pending_entries: &[entries:
 /// made to show what extensions want.
 pub fn frame() {
     let Some(m) = eu4_harmony_core_native::memory() else { return };
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
+    if !eu4_harmony_core_base::is_main_thread() {
         return;
+    }
+    if PENDING_LIVE_WORLD_RESET.swap(false, Ordering::AcqRel) {
+        reset_live();
+    }
+    if PENDING_LIVE_SESSION_END.swap(false, Ordering::AcqRel) {
+        end_live();
     }
     clicks(m);
     let strip_dirty = STRIP_DIRTY.swap(false, Ordering::AcqRel);
@@ -413,6 +495,8 @@ pub fn frame() {
     }) {
         Ok(events) => events,
         Err(last_read) => {
+            eu4_harmony_core_render::drawing::invalidate_extension_windows();
+            let pending_entries = if strip_dirty { pending_entries } else { with(|all| all.entry_specs(&eu4_harmony_core_base::loc::mod_text)) };
             let wants = wants(last_read);
             with_live(|live| {
                 let (events, result) = lifecycle::frame(m, live, &wants);
@@ -445,18 +529,15 @@ fn clicks(m: &Memory) {
     }
 }
 
-/// The letters of the player's country, none in observe mode with no
-/// country in view.
-fn player_letters(m: &Memory) -> Option<String> {
-    super::super::player_letters(m)
-}
-
 /// Opens the diplomacy view on the country of a pop-up's shield, on the
 /// `side` of [`gui::SHIELDS`], as a click on the game's own shields does.
 fn open_diplomacy(m: &Memory, number: u32, side: usize) -> Result<()> {
-    let named = with(|all| all.wanted.open_popup(number).map(|p| p.popup.shields[side].clone())).flatten();
-    let Some(tag) = super::super::resolve_shield_country(m, named.as_deref())? else { return Ok(()) };
-    OPEN_DIPLOMACY.call(m, [idler(m)?.addr(), tag as usize])?;
+    let Some(tag) = with_live(|live| live.displayed_shield(number, side)) else { return Ok(()) };
+    let idler = idler(m)?.addr();
+    if panels::uses_ordered_inputs() {
+        return panels::open_diplomacy(m, idler, tag);
+    }
+    OPEN_DIPLOMACY.call(m, [idler, tag.0 as usize])?;
     Ok(())
 }
 
@@ -475,21 +556,61 @@ pub fn killed(m: &Memory, root: GuiWindow) {
     }
 }
 
+pub(super) fn world_reset() {
+    STRIP_DIRTY.store(false, Ordering::Release);
+    if eu4_harmony_core_base::is_main_thread() {
+        PENDING_LIVE_WORLD_RESET.store(false, Ordering::Release);
+        reset_live();
+    } else {
+        PENDING_LIVE_WORLD_RESET.store(true, Ordering::Release);
+    }
+}
+fn reset_live() {
+    crate::window_ordering::clear();
+    let Some(m) = eu4_harmony_core_native::memory() else { return };
+    // The game updates native buttons before our next frame. A reentrant
+    // reset leaves cleanup to reconciliation instead of waiting on LIVE.
+    let Ok(mut guard) = LIVE.try_lock() else {
+        PENDING_LIVE_WORLD_RESET.store(true, Ordering::Release);
+        return;
+    };
+    let Some(live) = guard.as_mut() else { return };
+    if let Err(e) = entries::retire(m, live, |_| true) {
+        live.report(format!("retiring entries at world reset: {e}"));
+    }
+    if let Err(e) = lifecycle::world_reset(m, live) {
+        live.report(format!("a window at world reset: {e}"));
+    }
+}
+
 /// The session ended: every window and pop-up is killed, and the state
 /// forgets them.
 pub fn session_ended() {
+    end_session();
+}
+
+fn end_session() {
+    super::invalidate_world();
     STRIP_DIRTY.store(false, Ordering::Release);
+    with(|all| all.end_session());
+    if eu4_harmony_core_base::is_main_thread() {
+        PENDING_LIVE_SESSION_END.store(false, Ordering::Release);
+        end_live();
+    } else {
+        PENDING_LIVE_SESSION_END.store(true, Ordering::Release);
+    }
+}
+fn end_live() {
     if let Some(m) = eu4_harmony_core_native::memory() {
         with_live(|live| {
             if let Err(e) = entries::retire(m, live, |_| true) {
                 live.report(format!("entry buttons at the session's end: {e}"));
             }
             if let Err(e) = lifecycle::session_ended(m, live) {
-                live.report(format!("a window at the session's end: {e}"));
+                log!("windows: a window at the session's end: {e}");
             }
         });
     }
-    with(|all| all.end_session());
     crate::window_ordering::clear();
 }
 
@@ -498,7 +619,14 @@ pub fn session_ended() {
 /// The game closes its big panels, or opens one of its views: the extension
 /// windows that are big panels close too, but when the framework itself
 /// closes them to open one.
-fn panels_closing(_: &mut Call) {
+fn panels_closing(call: &mut Call) {
+    // A command can open a page directly. Take presentation ownership
+    // before the extension windows mutex, even during a nested open.
+    eu4_harmony_core_render::drawing::notify_panel_change(call);
+    close_extension_panels();
+}
+
+pub fn close_extension_panels() {
     if !OPENING.load(Ordering::Relaxed) {
         with(|all| all.close_panels());
     }
@@ -588,7 +716,6 @@ pub fn points() -> Vec<Point> {
         Point::method(classes::TEXT_BOX, TEXT_PLACE_SLOT, TEXT_PLACE.rva(), "entry number position method"),
         Point::method(classes::TEXT_BOX, GuiElement::SHOW, TEXT_SHOW.rva(), "entry number show method"),
         Point::method(classes::TEXT_BOX, GuiElement::HIDE, TEXT_HIDE.rva(), "entry number hide method"),
-        Point::keep(CLOSE_VIEWS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 80 1b 00 00 48 8b f9", "closing the views over the map"),
         Point::keep(OPEN_DIPLOMACY, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 81 10 11", "opening the diplomacy view on a country"),
         Point::observe(CLOSE_PANELS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 b8 10 00 00 48 8b f9", "closing the big panels", 1, Some(panels_closing), None),
         Point::observe(
@@ -614,6 +741,7 @@ pub fn points() -> Vec<Point> {
 mod tests {
     use super::*;
     use crate::bound_element::{Clicked, Shown};
+    use eu4_harmony_core_render::drawing::panels::test_publication_lock;
     use eu4_harmony_lua::{layout, WindowChange};
     use serde_json::json;
 
@@ -679,8 +807,14 @@ mod tests {
         assert_eq!(reloaded.windows.len(), 1);
     }
 
-    #[test]
-    fn clicks_classify_and_route_widgets_rows_close_popups_shields_and_entries() {
+    struct ClickBatch {
+        state: super::super::Windows,
+        live: Live,
+        raw: Vec<Clicked>,
+        popup_id: u32,
+    }
+
+    fn queued_clicks() -> ClickBatch {
         let mut state = super::super::Windows::default();
         let layouts = sample_windows();
         state.wanted.declare(1, "alpha", &layouts);
@@ -696,7 +830,7 @@ mod tests {
         let popup =
             Popup { header: None, title: "Title".into(), text: "Body".into(), buttons: vec!["Yes".into(), "No".into()], shields: [Some("FRA".into()), None] };
         let popup_button_2 = gui::shown(&popup)[1].0.clone();
-        let popup_id = state.wanted.popup(1, popup, true).unwrap();
+        let popup_id = state.popup(1, popup, true).unwrap();
 
         let btn = bound_button("press", 101, None, b"Press");
         let row_btn = bound_button("row_press", 102, Some(("results", 1)), b"Row");
@@ -716,21 +850,26 @@ mod tests {
         ];
 
         let live = Live {
+            world_origin: Some(PopupOrigin::capture()),
             built: vec![
                 Built {
                     key: Key::Window(1, "tools".into()),
+                    popup_origin: None,
                     root: GuiWindow::from_addr(10).unwrap(),
                     placed: (0, 0),
                     moveable: false,
                     elements: vec![btn, row_btn, close_btn],
+                    shields: [Shield::Empty; 2],
                     rows: BTreeMap::new(),
                 },
                 Built {
                     key: Key::Popup(popup_id),
+                    popup_origin: Some(state.popup_origins[&popup_id]),
                     root: GuiWindow::from_addr(20).unwrap(),
                     placed: (0, 0),
                     moveable: true,
                     elements: vec![popup_btn, shield_btn],
+                    shields: [Shield::Empty; 2],
                     rows: BTreeMap::new(),
                 },
             ],
@@ -746,6 +885,33 @@ mod tests {
             ..Live::default()
         };
 
+        ClickBatch { state, live, raw, popup_id }
+    }
+
+    #[test]
+    fn world_reset_discards_clicks_before_the_next_reconciliation() {
+        let _guard = test_publication_lock();
+        let ClickBatch { mut state, live, raw, .. } = queued_clicks();
+        let routed = live.classify_clicks(raw.clone());
+        assert_eq!(routed.len(), 6);
+        state.apply_clicks(routed);
+        assert_eq!(state.clicks.len(), 2);
+        world_executor().reset_world(true);
+        assert!(live.classify_clicks(raw).is_empty());
+        with(|all| all.clicks.push(state.clicks.pop().unwrap()));
+        super::super::world_reset();
+        assert!(super::super::take_clicks().is_empty());
+        with(|all| {
+            all.clicks = state.clicks;
+            super::super::world_reset();
+        });
+        assert!(super::super::take_clicks().is_empty());
+    }
+
+    #[test]
+    fn clicks_classify_and_route_widgets_rows_close_popups_shields_and_entries() {
+        let _guard = test_publication_lock();
+        let ClickBatch { mut state, live, raw, popup_id } = queued_clicks();
         let routed = live.classify_clicks(raw);
         assert_eq!(
             routed,
@@ -789,10 +955,12 @@ mod tests {
         let mut live = Live {
             built: vec![Built {
                 key: Key::Window(1, "tools".into()),
+                popup_origin: None,
                 root: GuiWindow::from_addr(10).unwrap(),
                 placed: (0, 0),
                 moveable: false,
                 elements: vec![Bound { name: "results".into(), element: list_el, tooltip_object: 500 + GuiListBox::ELEMENT, row: None }, row_btn],
+                shields: [Shield::Empty; 2],
                 rows: BTreeMap::new(),
             }],
             entries: vec![Entry {
@@ -823,15 +991,14 @@ mod tests {
         let mut state = super::super::Windows::default();
         let layouts = sample_windows();
         state.wanted.declare(2, "alpha", &layouts);
-        let popup_id = state
-            .wanted
-            .popup(2, Popup { header: None, title: "T".into(), text: "B".into(), buttons: vec!["OK".into()], shields: [None, None] }, true)
-            .unwrap();
+        let popup_id =
+            state.popup(2, Popup { header: None, title: "T".into(), text: "B".into(), buttons: vec!["OK".into()], shields: [None, None] }, true).unwrap();
 
         let events = ReconcileEvents { dragged: vec![(2, "tools".into(), (42, 84))], lost_popups: vec![popup_id] };
         state.apply_reconciled(&events);
 
         assert_eq!(state.wanted.wanted(2, "tools").unwrap().dragged, Some((42, 84)));
         assert!(state.wanted.popups().is_empty());
+        assert!(state.popup_origins.is_empty());
     }
 }

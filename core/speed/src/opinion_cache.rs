@@ -36,7 +36,6 @@ const FILL_OPINION_CACHE: usize = 0x424380;
 const GET_OPINION: usize = 0x3839b0;
 
 const COUNTRY_TAG_KIND: usize = Country::TAG + 6;
-const COUNTRY_OPINION_CACHE: usize = 0x2380;
 const REBEL_KIND: u8 = 7;
 
 type FillOpinionCacheFn = unsafe extern "C" fn(usize, usize);
@@ -64,7 +63,7 @@ fn points() -> Vec<Point> {
             COUNTRY_TAG_KIND,
             Country::TAG,
         ]),
-        Point::keep(0x432eaf, "48 8b 91 80 23 00 00 66 89 04 7a", "opinion cache store offset").uses(&[COUNTRY_OPINION_CACHE]),
+        Point::keep(0x432eaf, "48 8b 91 80 23 00 00 66 89 04 7a", "opinion cache store offset").uses(&[Country::OPINION_CACHE]),
     ]
 }
 
@@ -155,7 +154,7 @@ unsafe extern "C" fn fill_opinion_cache(countries_vec: usize, country_ptr_ptr: u
         let Some(country_a) = Country::from_addr(unsafe { *(country_ptr_ptr as *const usize) }) else {
             return;
         };
-        let out_ptr = unsafe { *((country_a.addr() + COUNTRY_OPINION_CACHE) as *const *mut i16) };
+        let out_ptr = unsafe { *((country_a.addr() + Country::OPINION_CACHE) as *const *mut i16) };
         if out_ptr.is_null() {
             return;
         }

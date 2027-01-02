@@ -22,7 +22,7 @@ country_event = {
 }
 
 # Repeating mid-day pulse that alternates rare map/visual state mutations from
-# 0 -> 1 -> 0 -> 1 so concurrent L1 drawing and `[crossings]` observe them:
+# 0 -> 1 -> 0 -> 1 so concurrent GUI drawing and `[crossings]` observe them:
 # - canal creation/removal (`add_canal` / `remove_canal` on Kiel, 1775)
 # - great project tier changes (`versailles` in Paris, 183)
 # - building models & center-of-trade level (`fort_15th`, `marketplace`, 183)
@@ -100,7 +100,7 @@ country_event = {
 
 # Visible country event fired during daily updates to exercise event-window
 # (`0x828c00`) and button texture drawing (`0x8c1430` / `0x1596660`) alongside
-# concurrent L1 drawing and simulated Present overlays.
+# concurrent GUI drawing and simulated Present overlays.
 country_event = {
 	id = qa_drawing_crossings.2
 	title = "qa_drawing_crossings.2.t"

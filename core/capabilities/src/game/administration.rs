@@ -215,7 +215,7 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[Province::CONSTRUCTIONS, Construction::KIND, list::NEXT]),
         // The command types: their written forms are made here.
-        Point::method(0x1c554c0, 0x40, 0x2a76d0, "spend power check"),
+        Point::method(eu4_harmony_core_native::objects::commands_rva::SPEND_POWER, 0x40, 0x2a76d0, "spend power check"),
         Point::method(0x1c38810, 0x40, 0xc6250, "exploit check"),
         Point::method(0x1cdfea8, 0x40, 0xaaa190, "raise autonomy command check"),
         Point::method(0x1cdfe00, 0x40, 0xaaa560, "lower autonomy command check"),

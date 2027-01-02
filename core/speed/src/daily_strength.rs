@@ -60,8 +60,6 @@ const TECH_FIRE_SHOCK_BEGIN: usize = 0x38;
 const TECH_TACTICS: usize = 0x58;
 const TECH_WORDS: usize = (TECH_TACTICS + 4 - TECH_FIRE_SHOCK_BEGIN) / 4;
 
-const UNIT_MERC_COMPANY: usize = 0x48;
-const UNIT_REBEL_FACTION: usize = 0x188;
 const UNIT_MERC_TAG: usize = 0x220;
 const UNIT_VTABLE_IS_ARMY: usize = 0x80;
 const UNIT_VTABLE_IS_MERC: usize = 0x90;
@@ -216,9 +214,9 @@ unsafe fn fingerprint_country(country: Country, army_vtable: usize) -> Option<u6
                 h = unsafe { ModifierSetView::from_native(lmods).fingerprint_into(h, mix) };
             }
         }
-        h = mix(h, unsafe { *((u + UNIT_MERC_COMPANY) as *const usize) } as u64);
+        h = mix(h, unsafe { unit.company_raw() } as u64);
         h = mix(h, unsafe { unit.location_raw() }.map_or(0, Province::addr) as u64);
-        let rebel = unsafe { *((u + UNIT_REBEL_FACTION) as *const usize) };
+        let rebel = unsafe { *((u + Unit::REBEL_FACTION) as *const usize) };
         h = mix(h, rebel as u64);
 
         let is_merc_fn: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((vtable + UNIT_VTABLE_IS_MERC) as *const usize)) };
@@ -445,7 +443,7 @@ fn points() -> Vec<Point> {
         Point::keep(0xae106e, "48 63 4f 30", "regiment strength reads drill").uses(&[REGIMENT_DRILL]),
         Point::keep(0xae1148, "48 63 47 64", "regiment strength reads special unit category").uses(&[REGIMENT_SPECIAL_CAT]),
         Point::keep(0x3c74c5, "48 8b 81 40 24 00 00 44 8b 40 58", "military tactics reads country technology").uses(&[Country::TECHNOLOGY, TECH_TACTICS]),
-        Point::keep(0xd46852, "48 8b 91 88 01 00 00", "army strength reads rebel faction").uses(&[UNIT_REBEL_FACTION]),
+        Point::keep(0xd46852, "48 8b 91 88 01 00 00", "army strength reads rebel faction").uses(&[Unit::REBEL_FACTION]),
         Point::keep(0xd46bf1, "49 8b 8f d8 00 00 00", "army strength reads unit leader").uses(&[Unit::LEADER]),
     ]
 }

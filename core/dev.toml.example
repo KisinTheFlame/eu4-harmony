@@ -117,6 +117,29 @@ grow-pages-on-menu = false
 # (`0xad0880`), without setting `-seed` (`[0x23581c0]`), keeping multi-threaded
 # AI active. Omit or leave commented out for normal clock-based seeds.
 # fixed-rng-seed = 1444
+# Isolated test games only. With concurrent simulation and the drawing-thread
+# speed-up, create queue-hold/hold_inputs in the user folder to keep ordered
+# inputs queued, or queue-hold/hold_events to keep the interface from reading
+# results. Remove either file to resume consumption of that queue.
+queue-hold = false
+# Isolated test games only. After creating camera-tour/start in the synthetic
+# user folder, hold the first command batch with a published frame for at
+# most 30 seconds. The first stop checks the existing view. Later stops use
+# native camera movement. Images and frame measurements go to camera-tour/.
+# camera-tour = [{ x = 2842, y = 1494, height = 120 }, { x = 2870, y = 1500, height = 120, glide = true }]
+# For the standard test-game layout, start at { x = 2842, y = 1494, height = 220 }
+# and append up to nine consecutive { x = 0, y = 0, height = 0, input = true }
+# stops to drive minimap jumps, middle drag and wheel events through the window.
+# Alternatively, create gui-tour/start to drive screen inputs during the same
+# kind of hold. Each stop writes a PNG and a row in gui-tour/frames.tsv.
+# Omit input for a baseline. Both waits start after the last input frame.
+# gui-tour = [
+#   { frames = 2 },
+#   { input = { click = { x = 51, y = 53 } }, frames = 3 },
+#   { input = { move = { x = 151, y = 265 } }, ms = 750 },
+#   { input = { scroll = { x = 151, y = 265, direction = "down", amount = 2 } } },
+#   { input = { key = "escape" } },
+# ]
 
 # Logs what a game function writes to memory that was there before it was
 # called: the heap's blocks and eu4.exe's data, by the instruction and the
@@ -144,17 +167,24 @@ drawing = false
 drawing-frames = 1
 drawing-days = 3
 
+# In unified single-player frames, watch the world and country pointers
+# and the province list on the OS main thread. Report command posts and
+# native frames there, and scene, camera and window calls during simulation.
+# Requires drawing-thread. Incompatible with [crossings] enabled = true
+# and any active [write-watch]. Uses all four hardware data breakpoints.
+[thread-boundary]
+enabled = false
+
 # Counts where the day goes into the interface's or the graphics' code, by
 # call stack (docs/game/interface/frame-lifecycle.md).
 [crossings]
 enabled = false
 # How many game days pass between two reports in the framework log.
 report-every = 30
-# Logs deduplicated call stacks whenever the concurrent simulation thread hits
-# a low-level renderer fallback (RENDERER_TABLE / BeginScene) without already
-# holding the presentation lock. Cannot run alongside enabled = true.
+# Logs deduplicated call stacks when a renderer scene starts off the main
+# thread. Cannot run alongside enabled = true.
 log-renderer-fallbacks = false
 # Simulates a third-party Present overlay (BeginScene..EndScene) on prepared
-# frames and asserts the presentation lock remains held through Present.
+# frames and checks that the drawing or main thread calls Present.
 # Cannot run alongside enabled = true.
 simulate-present-overlay = false

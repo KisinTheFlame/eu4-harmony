@@ -1,7 +1,7 @@
 //! Offers (GLOSSARY): what other countries proposed to the player that waits
-//! for an answer, read from the diplomacy dialogs the game holds for the
-//! player, and answered as the player does, with the dialog's accept or
-//! decline button. The evidence is in docs/game/diplomacy/questions-and-offers.md.
+//! for an answer. Staged sessions read and answer by identity on the simulation
+//! thread; direct sessions keep the game's own dialog checks and buttons.
+//! The evidence is in docs/game/diplomacy/questions-and-offers.md.
 use super::{map_manager, Ctx, GResult, Session, Status};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
@@ -11,6 +11,10 @@ use eu4_harmony_core_native::objects::{
     gui::{classes as gui_classes, functions as gui_functions},
     DiplomacyDialog, DiplomaticAction, GuiDialog, GuiElement, GuiTextBox, GuiWindow, InGameIdler, MessageIcon,
 };
+use eu4_harmony_core_world::{
+    self as world,
+    domain::dialogs::offers::{self, StagedOfferAnswer, StagedShownOffer},
+};
 use eu4_harmony_remote::{
     offers::{args, Offer},
     CountryTag, Date,
@@ -18,7 +22,34 @@ use eu4_harmony_remote::{
 
 /// The offers waiting for the player's answer, those shown as icons first.
 pub fn offers(Session { m, ctx, .. }: Session) -> GResult<Vec<Offer>> {
+    if let Some(h) = crate::hooks().filter(|h| (h.in_staged_game_session)()) {
+        return Ok(staged_list(staged_held(m, &ctx, h)?, ctx.date));
+    }
     listed(m, &ctx)?.iter().map(|h| read(m, h)).collect()
+}
+
+fn staged_list(shown: Vec<StagedShownOffer>, date: i32) -> Vec<Offer> {
+    shown
+        .into_iter()
+        .filter(|o| in_time(o.key.made, date))
+        .map(|o| Offer {
+            id: o.key.check.id(),
+            from: CountryTag(o.key.from.letters()),
+            date: Date(o.key.made),
+            title: o.title,
+            description: o.description,
+        })
+        .collect()
+}
+
+fn staged_held(m: &Memory, ctx: &Ctx, h: &crate::CapabilityHooks) -> GResult<Vec<StagedShownOffer>> {
+    let mut live = std::collections::BTreeSet::new();
+    for a in offers::incoming(m, ctx.country)? {
+        if a.to(m)?.index() == ctx.player.index() && a.state(m)? == DiplomaticAction::UNANSWERED {
+            live.insert(a.id(m)?);
+        }
+    }
+    Ok((h.staged_offers)().into_iter().filter(|o| o.key.to.index() == ctx.player.index() && live.remove(&o.key.check.id())).collect())
 }
 
 /// Accepts an offer, as its dialog's accept button does ([`answer`]).
@@ -45,6 +76,23 @@ pub fn decline(session: Session, args::Decline { offer }: args::Decline) -> GRes
 /// see an offer the game would decline at once; such an offer is not listed
 /// ([`in_time`]).
 pub fn answer(Session { m, ctx, .. }: Session, id: u32, accept: bool) -> GResult<()> {
+    if let Some(h) = crate::hooks().filter(|h| (h.in_staged_game_session)()) {
+        if !super::commands::before_untracked_post(m) {
+            return super::fail(Status::Rejected, "earlier ordered inputs are still pending");
+        }
+        let Some(shown) = staged_held(m, &ctx, h)?.into_iter().find(|o| o.key.check.id() == id) else {
+            return Err(checks::not_found(id));
+        };
+        let context = world::world_context_any(m)?;
+        let session = world::command_session(m, &context)?;
+        let result = offers::answer_staged_capability(m, &context, session, shown.key, accept)?;
+        (h.retire_staged_offer)(shown.key);
+        return match result {
+            StagedOfferAnswer::Answered => Ok(()),
+            StagedOfferAnswer::NotFound => Err(checks::not_found(id)),
+            StagedOfferAnswer::LetGo => super::fail(Status::Rejected, format!("the game no longer takes an answer to offer {id}, and has let it go")),
+        };
+    }
     let Some(w) = held(m, &ctx)?.into_iter().find(|w| w.id == id) else {
         return Err(checks::not_found(id));
     };
@@ -52,12 +100,10 @@ pub fn answer(Session { m, ctx, .. }: Session, id: u32, accept: bool) -> GResult
     if open {
         w.dialog.answer(m, accept)?;
     } else {
-        // The check let the offer go: the dialog must not be asked again, as
-        // the game asks one not done every frame.
+        // The game rechecks unfinished windows every frame.
         w.dialog.set_done(m, true)?;
     }
-    // An icon whose dialog was answered would stay, and its dialog could be
-    // answered again: it goes as when it times out.
+    // Retire the icon on answer so it cannot reopen the window.
     if let Some(icon) = w.icon {
         icon.set_done(m, true)?;
     }
@@ -209,6 +255,20 @@ mod tests {
     /// A date as the game keeps it, at midnight.
     fn date(year: i32, month: u32, day: u32) -> i32 {
         Date::from_ymd(year, month, day).unwrap().0
+    }
+
+    #[test]
+    fn staged_list_keeps_the_last_day_but_omits_an_expired_offer() {
+        let shown = |id, day| StagedShownOffer {
+            key: offers::OfferId::new(id, Tag(1), Tag(2), date(1470, 10, day), 1, offers::Rule::Tribute),
+            is_icon: true,
+            title: "Title".into(),
+            description: "Description".into(),
+        };
+        let rows = staged_list(vec![shown(7, 15), shown(8, 16)], date(1470, 12, 16));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 8);
+        assert_eq!(rows[0].title, "Title");
     }
 
     /// The game takes an answer up to the day two months on and declines the

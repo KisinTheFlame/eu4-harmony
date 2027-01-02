@@ -74,8 +74,9 @@ static BOOL IsCodePadding(LPBYTE pInst, UINT size)
 }
 
 //-------------------------------------------------------------------------
-BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
+BOOL CreateTrampolineFunction(PTRAMPOLINE ct, SIZE_T returnSpan)
 {
+    const SIZE_T patchSize = sizeof(JMP_REL) + (returnSpan != 0);
 #if defined(_M_X64) || defined(__x86_64__)
     CALL_ABS call = {
         0xFF, 0x15, 0x00000002, // FF15 00000002: CALL [RIP+8]
@@ -130,7 +131,7 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
             return FALSE;
 
         pCopySrc = (LPVOID)pOldInst;
-        if (oldPos >= sizeof(JMP_REL))
+        if (oldPos >= patchSize)
         {
             // The trampoline function is long enough.
             // Complete the function with the jump to the target function.
@@ -194,7 +195,7 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
 
             // Simply copy an internal jump.
             if ((ULONG_PTR)ct->pTarget <= dest
-                && dest < ((ULONG_PTR)ct->pTarget + sizeof(JMP_REL)))
+                && dest < ((ULONG_PTR)ct->pTarget + patchSize))
             {
                 if (jmpDest < dest)
                     jmpDest = dest;
@@ -228,7 +229,7 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
 
             // Simply copy an internal jump.
             if ((ULONG_PTR)ct->pTarget <= dest
-                && dest < ((ULONG_PTR)ct->pTarget + sizeof(JMP_REL)))
+                && dest < ((ULONG_PTR)ct->pTarget + patchSize))
             {
                 if (jmpDest < dest)
                     jmpDest = dest;
@@ -261,6 +262,12 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
             finished = (pOldInst >= jmpDest);
         }
 
+        // A return hook must cover exactly the checked instructions, with
+        // no early exit, padding or hot patch above the return address.
+        if (returnSpan && oldPos < patchSize
+            && (finished || (oldPos + hs.len >= patchSize && oldPos + hs.len != returnSpan)))
+            return FALSE;
+
         // Can't alter the instruction length in a branch.
         if (pOldInst < jmpDest && copySize != hs.len)
             return FALSE;
@@ -276,6 +283,19 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
         ct->oldIPs[ct->nIP] = oldPos;
         ct->newIPs[ct->nIP] = newPos;
         ct->nIP++;
+
+#if defined(_M_X64) || defined(__x86_64__)
+        // A thread stopped on the absolute jump after the inverted Jcc
+        // can replay the original condition on rollback. Flags are intact.
+        if (returnSpan && pCopySrc == &jcc)
+        {
+            if (ct->nIP >= ARRAYSIZE(ct->oldIPs))
+                return FALSE;
+            ct->oldIPs[ct->nIP] = oldPos;
+            ct->newIPs[ct->nIP] = newPos + sizeof(JMP_REL_SHORT);
+            ct->nIP++;
+        }
+#endif
 
         // Avoid using memcpy to reduce the footprint.
 #ifndef ALLOW_INTRINSICS

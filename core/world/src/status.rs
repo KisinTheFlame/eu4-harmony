@@ -1,5 +1,6 @@
 //! Capability call identity, view, status, and error primitives shared across
 //! `render`, `world`, `capabilities`, `lua`, and `remote`.
+use crate::{CapacityError, ScriptedNameError};
 pub use eu4_harmony_remote::{Acting, As};
 
 /// How much of the game a read gives (GLOSSARY: Player's view, Full view;
@@ -25,10 +26,10 @@ pub fn view(caller: Caller) -> View {
 /// Who calls a capability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Caller {
-    /// The extension with this index, from one of its callbacks. It may do
+    /// The extension with this index, from one of its handlers. It may do
     /// what the game does too (ADR requests-act-as-the-player-or-as-the-game).
     Extension(usize),
-    /// A remote client's request, as the player or as the game. Its orders
+    /// A remote client's request, as the player or as the game. Its commands
     /// are the player's.
     Remote(As),
 }
@@ -47,7 +48,7 @@ impl Caller {
 /// Why a capability failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
-    /// No campaign is running, or one is being loaded.
+    /// No session is active, or one is being loaded.
     NotInGame,
     /// The player observes with no country in view, so there is no country
     /// to act as (ADR observe-mode-acts-as-the-country-in-view).
@@ -66,6 +67,12 @@ pub enum Status {
     Internal,
 }
 
+impl Status {
+    /// Scripted GUI spelling of the existing invalid argument status.
+    #[expect(non_upper_case_globals, reason = "InvalidArg is a variant-compatible alias for InvalidArgument")]
+    pub const InvalidArg: Self = Self::InvalidArgument;
+}
+
 /// A failed capability call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fail {
@@ -79,6 +86,17 @@ impl Fail {
     /// capability words itself.
     pub fn new(status: Status, message: impl Into<String>) -> Self {
         Self { status, message: message.into() }
+    }
+}
+
+impl From<CapacityError> for Fail {
+    fn from(error: CapacityError) -> Self {
+        Self { status: Status::InvalidArgument, message: error.to_string() }
+    }
+}
+impl From<ScriptedNameError> for Fail {
+    fn from(error: ScriptedNameError) -> Self {
+        Self { status: Status::InvalidArgument, message: error.to_string() }
     }
 }
 

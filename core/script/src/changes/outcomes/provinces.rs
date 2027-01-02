@@ -146,7 +146,7 @@ impl Area {
     }
 }
 
-const STATES: usize = 0x24b0;
+const STATES: usize = Country::STATES;
 const STATE_AREA: usize = 0x10;
 const STATE_OWNER: usize = 0x1c;
 const MAP_AREA: usize = 0x10;

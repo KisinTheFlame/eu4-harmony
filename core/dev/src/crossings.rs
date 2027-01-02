@@ -221,7 +221,7 @@ impl CrossingsSession {
             eu4_harmony_core_base::ThreadRole::Main => {}
             eu4_harmony_core_base::ThreadRole::Simulation => {
                 // Process-wide PAGE_READONLY would fault the OS main thread during
-                // concurrent L1 drawing and hide real simulation-thread crossings.
+                // concurrent GUI drawing and hide real simulation-thread crossings.
                 return if !self.sim_conflict_logged.swap(true, Ordering::Relaxed) {
                     ScanBeginOutcome::DisabledForSimThreadFirstTime
                 } else {

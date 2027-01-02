@@ -34,8 +34,7 @@ pub(super) const PROV_THREAT_EVAL_FN: usize = 0x1780e0;
 /// Underlying pure naval strength evaluator called by `0x177df0`.
 pub(super) const FLEET_STRENGTH: usize = 0xd462b0;
 /// Date year and day-of-year helpers used by `0xeab50` to pick army-search days (`(day % 3) == (country_index % 3)`).
-pub(super) const DATE_YEAR_FN: usize = 0xcfd70;
-pub(super) const DATE_DAY_OF_YEAR_FN: usize = 0xcfe10;
+pub(super) use eu4_harmony_core_native::objects::campaign::functions::{DATE_DAY_OF_YEAR_FN, DATE_YEAR_FN};
 /// Pure exiled-unit helper called inside `0xd45250` / `0x1a2280`.
 pub(super) const UNIT_IS_EXILED_FN: usize = 0x99ca0;
 

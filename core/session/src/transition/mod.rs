@@ -28,7 +28,7 @@ use eu4_harmony_core_native::{
 use eu4_harmony_core_world::status::{fail, GResult, Status};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    OnceLock,
+    Mutex, OnceLock,
 };
 use std::time::Instant;
 
@@ -39,14 +39,32 @@ const SHOW_PAGE: GameFunction<3> = GameFunction::at(0x10daf60);
 const CHOOSE_SAVE: GameFunction<1> = GameFunction::at(0x1130f40);
 /// `(setup, true)`: starts the game as the continue box does.
 const CONTINUE: GameFunction<2> = GameFunction::at(0x1120740);
-/// `(world, tag)`: makes the country the player's.
-const SET_PLAYER: GameFunction<2> = GameFunction::at(0x763840);
+use eu4_harmony_core_world::player::SET_PLAYER;
 /// `(world, &tag, kind)`: the tag of that kind for the letters.
 const KIND_TAG: GameFunction<3> = GameFunction::at(0x76ee40);
+/// (setup, date in hours). Posts the native history commands.
+const HISTORY_DATE: GameFunction<2> = GameFunction::at(0x1121a10);
+/// `() -> usize`: returns the loaded bookmark list singleton (`count: i32` at [`BOOKMARK_COUNT`]).
+const BOOKMARKS_LIST: GameFunction<0> = GameFunction::at(0x1deb40);
+const BOOKMARK_COUNT: usize = 0x10;
 /// `(setup, &tag, false)`: selects the country in the setup.
 const SELECT: GameFunction<3> = GameFunction::at(0x111cb80);
 /// `(setup)`: starts the game from the single player setup.
 const START: GameFunction<1> = GameFunction::at(0x1120280);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BookmarkStage {
+    /// Wait for `0x110dda0`'s queued `0x280d` (`SelectBookmark(bookmarks[0])`)
+    /// to execute before posting `HISTORY_DATE`, so `bookmarks[0]`'s deferred
+    /// `CSetHistoryDate(1444.11.11)` runs ahead of `HISTORY_DATE` in FIFO order
+    /// instead of overwriting `date` right before `START`.
+    WaitingInitialBookmark,
+    /// `HISTORY_DATE` (or the matching initial bookmark) is queued; wait at
+    /// least one frame until the FIFO queue drains and `world.date` matches.
+    WaitingHistory { cleared_bookmark: bool },
+}
+
+static BOOKMARK_STAGE: Mutex<BookmarkStage> = Mutex::new(BookmarkStage::WaitingInitialBookmark);
 
 /// Callback bracketing an in-process return's interface teardown and world
 /// reset so `repairs` can snapshot and clear session-interface popups around
@@ -56,6 +74,8 @@ pub type AroundInProcessReset = fn(&Memory, usize, &mut dyn FnMut() -> Result<()
 /// Callbacks wired once by `app` so `session::transition` never depends on
 /// `render`, `repairs`, or `capabilities`.
 pub struct TransitionHooks {
+    pub begin_manual_save: fn(),
+    pub end_manual_save: fn(),
     pub before_transition: fn(),
     pub hold_present: fn(),
     pub release_present: fn() -> u64,
@@ -169,6 +189,10 @@ pub fn ask_start(letters: [u8; 3]) {
     COURSE.ask(Action::Start(letters));
 }
 
+pub fn ask_bookmark(letters: [u8; 3], date: eu4_harmony_remote::Date) {
+    COURSE.ask(Action::Bookmark(letters, date));
+}
+
 /// Starts a new game from an active session (returns in-process, then starts).
 pub fn new_game_from_session(m: &Memory, letters: [u8; 3], check_country: impl FnOnce() -> GResult<()>) -> GResult<u64> {
     COURSE.new_game_from_session(&mut InGame::new(m), letters, check_country)
@@ -197,6 +221,14 @@ pub fn returned(number: u64) -> Returned {
 /// At a game frame, after the map manager's: runs any pending in-game load.
 pub fn game_frame(m: &Memory) -> bool {
     COURSE.game_frame(&mut InGame::new(m))
+}
+
+pub fn sim_game_frame(m: &Memory) {
+    COURSE.sim_game_frame(&mut InGame::new(m))
+}
+
+pub fn has_pending_in_game_transition() -> bool {
+    COURSE.has_pending_in_game_transition()
 }
 
 /// A daily update just finished: resets the stillness count before leaving.
@@ -330,9 +362,53 @@ impl course::Game for InGame<'_> {
     fn carry_out(&mut self, action: &Action) -> std::result::Result<(), String> {
         match action {
             Action::Load(path, player) => load_now(self.m, self.frontend.ok_or("unexpected main menu object")?, path, *player),
+            Action::Bookmark(_, _) => {
+                let m = self.m;
+                let frontend = self.frontend.ok_or("unexpected main menu object")?;
+                open_setup(m, frontend)?;
+                *BOOKMARK_STAGE.lock().unwrap_or_else(|e| e.into_inner()) = BookmarkStage::WaitingInitialBookmark;
+                Ok(())
+            }
             Action::Start(letters) => start_now(self.m, self.frontend.ok_or("unexpected main menu object")?, *letters),
             Action::LoadInGame(_) => Err("an in-game load runs only in a session".into()),
         }
+    }
+
+    fn start_bookmark(&mut self, letters: [u8; 3], date: eu4_harmony_remote::Date) -> Result<bool> {
+        let m = self.m;
+        let page = setup(m, self.frontend.ok_or("unexpected main menu object")?)?;
+        let mut stage = BOOKMARK_STAGE.lock().unwrap_or_else(|e| e.into_inner());
+        match *stage {
+            BookmarkStage::WaitingInitialBookmark => {
+                let bookmarks = BOOKMARKS_LIST.call(m, [])?;
+                let has_bookmarks = bookmarks != 0 && m.i32(bookmarks + BOOKMARK_COUNT)? != 0;
+                if has_bookmarks && page.selected_bookmark(m)? == 0 {
+                    return Ok(false);
+                }
+                let changed = page.selected_date(m)? != date.0;
+                if changed {
+                    HISTORY_DATE.call(m, [page.addr(), date.0 as usize])?;
+                }
+                *stage = BookmarkStage::WaitingHistory { cleared_bookmark: changed };
+                return Ok(false);
+            }
+            BookmarkStage::WaitingHistory { cleared_bookmark } => {
+                if (cleared_bookmark && page.selected_bookmark(m)? != 0) || world_handle(m)?.date(m)? != date.0 {
+                    return Ok(false);
+                }
+            }
+        }
+        drop(stage);
+        let tag = find_country(m, letters).map_err(|e| e.message)?;
+        if eu4_harmony_core_world::owned_provinces(m, world_handle(m)?, tag).map_err(|e| e.message)? == 0 {
+            return Err(format!("{} has no land on {date}", String::from_utf8_lossy(&letters)));
+        }
+        SELECT.call(m, [page.addr(), std::ptr::from_ref(&tag.0) as usize, 0])?;
+        START.call(m, [page.addr()])?;
+        if !page.started(m)? {
+            return Err("the single player setup did not start the bookmark".into());
+        }
+        Ok(true)
     }
 
     fn back_to_first_page(&mut self) {
@@ -490,12 +566,11 @@ fn start_tag_string(m: &Memory) -> Result<NativeString> {
 }
 
 fn start_now(m: &Memory, frontend: MainMenu, letters: [u8; 3]) -> Result<()> {
-    let world = world_handle(m)?;
-    world.set_multiplayer(m, 0)?;
-    frontend.set_continuing(m, false)?;
     if letters == save_file::OBSERVER {
         return observe_now(m, frontend);
     }
+    world_handle(m)?.set_multiplayer(m, 0)?;
+    frontend.set_continuing(m, false)?;
     let start_tag = start_tag_string(m)?;
     set_text(m, start_tag, &letters)?;
     let shown = SHOW_PAGE.call(m, [frontend.addr(), MainMenu::SETUP_PAGE as usize, 0]);
@@ -516,13 +591,19 @@ fn start_now(m: &Memory, frontend: MainMenu, letters: [u8; 3]) -> Result<()> {
     Ok(())
 }
 
-fn observe_now(m: &Memory, frontend: MainMenu) -> Result<()> {
+fn open_setup(m: &Memory, frontend: MainMenu) -> Result<GameSetup> {
+    world_handle(m)?.set_multiplayer(m, 0)?;
+    frontend.set_continuing(m, false)?;
     let start_tag = start_tag_string(m)?;
     if !start_tag.read(m)?.is_empty() {
         set_text(m, start_tag, b"")?;
     }
     SHOW_PAGE.call(m, [frontend.addr(), MainMenu::SETUP_PAGE as usize, 0])?;
-    let page = setup(m, frontend)?;
+    setup(m, frontend)
+}
+
+fn observe_now(m: &Memory, frontend: MainMenu) -> Result<()> {
+    let page = open_setup(m, frontend)?;
     let world = world_handle(m)?;
     let none = u64::from_le_bytes(*b"---\0\0\0\0\0");
     let observer = KIND_TAG.call(m, [world.addr(), &none as *const u64 as usize, World::OBSERVE as usize])?;
@@ -592,7 +673,10 @@ pub fn points() -> Vec<Point> {
         Point::keep(SHOW_PAGE, "48 89 5c 24 10 48 89 74 24 20 55 57 41 54 41 56 41 57 48 8d 6c 24 e0 48", "main menu show page"),
         Point::keep(CHOOSE_SAVE, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 d9 48 81 ec", "single player setup choose save"),
         Point::keep(CONTINUE, "48 89 5c 24 08 55 56 57 41 56 41 57 48 8d 6c 24 c9 48 81 ec 00 01 00 00", "single player setup continue"),
-        Point::keep(SET_PLAYER, "40 57 48 83 ec 20 48 8b c2 48 89 91 60 1e 00 00 48 c1 e8 38 48 8b f9 84", "world set player").uses(&[World::PLAYER]),
+        // `0x763840` (`SET_PLAYER`) is observed in `eu4_harmony_core_world::player::points`.
+        Point::keep(HISTORY_DATE, "48 8b c4 89 50 10 53 56 48 83 ec 68 8b da 48 8b f1 39 91 d8 02 00 00", "Select a history date in single player setup"),
+        Point::keep(BOOKMARKS_LIST, "48 83 ec 28 48 8b 05 35 cf 24 02 48 85 c0 75 50", "bookmark list singleton"),
+        Point::keep(0x110e765usize, "e8 d6 03 0d ff 48 8b f8 83 78 10 00", "single player setup initial bookmark count").uses(&[BOOKMARK_COUNT]),
         Point::keep(SELECT, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 41 56 41 57 48 8b ec 48 83 ec 70", "single player setup select"),
         Point::keep(KIND_TAG, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8d 6c 24 d0 48 81 ec 30 01 00 00 45 0f b6 f8", "tag of a kind"),
         Point::keep(

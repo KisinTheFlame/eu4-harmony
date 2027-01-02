@@ -15,7 +15,7 @@ use eu4_harmony_remote::Date;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
 };
@@ -148,10 +148,16 @@ static STATE: Mutex<Option<Campaign>> = Mutex::new(None);
 // Native setters also run on paths that have no script subscribers. Avoid
 // taking the campaign lock or allocating a before-image on those paths.
 static WATCHED: AtomicU64 = AtomicU64::new(0);
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn needs_frame() -> bool {
+    PENDING.load(Ordering::Acquire)
+}
 
 pub fn reset() {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     WATCHED.store(0, Ordering::Release);
+    PENDING.store(false, Ordering::Release);
     *state = None;
 }
 
@@ -161,12 +167,14 @@ pub fn transition(loading: bool) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     WATCHED.store(0, Ordering::Release);
     state.get_or_insert_default().transition(loading);
+    PENDING.store(true, Ordering::Release);
 }
 
 pub fn session_began(read_save: bool) {
     if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.begin(read_save);
     }
+    PENDING.store(true, Ordering::Release);
 }
 
 pub(super) fn watches(source: Source) -> bool {
@@ -193,6 +201,7 @@ pub fn frame(m: &Memory, w: &World) {
 pub(super) fn modifier(change: Change) {
     if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.modifiers.push(change);
+        PENDING.store(true, Ordering::Release);
     }
 }
 
@@ -221,6 +230,7 @@ pub(super) fn split_source(child: u64) -> Option<u64> {
 pub(super) fn war_change(change: crate::changes::wars::Change) {
     if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.wars.push(change);
+        PENDING.store(true, Ordering::Release);
     }
 }
 
@@ -254,10 +264,12 @@ impl Campaign {
     fn observe(&mut self, event: Event) {
         if self.enabled.as_ref().is_some_and(|enabled| enabled.has(event.action)) {
             self.observed.push(event);
+            PENDING.store(true, Ordering::Release);
         }
     }
 
     fn collect(&mut self, m: &Memory, w: &World) -> GResult<Vec<Event>> {
+        PENDING.store(false, Ordering::Release);
         if self.enabled.is_none() {
             let enabled = Enabled::read(m)?;
             self.special = world::special_countries(m)?;

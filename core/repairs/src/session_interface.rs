@@ -11,7 +11,7 @@ use eu4_harmony_core_native::{
     hooks::Call,
     layout::NativeObject,
     memory::Memory,
-    objects::{campaign::classes, GuiWindow, InGameIdler, MessageWindow, World},
+    objects::{campaign::classes, Application, GuiWindow, InGameIdler, MessageWindow},
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -139,10 +139,10 @@ fn message_window_going(call: &mut Call) {
         if window.popup(&m)?.is_none() {
             return Ok(());
         }
-        let Some(world) = World::current(&m)? else {
+        let Some(app) = Application::current(&m)? else {
             return Ok(());
         };
-        let Some(manager) = world.map_manager(&m)? else {
+        let Some(manager) = InGameIdler::from_addr(app.current_idler(&m)?) else {
             return Ok(());
         };
         if !manager.is_class(&m, classes::MAP_MANAGER)? {

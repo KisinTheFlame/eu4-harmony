@@ -14,7 +14,7 @@ use eu4_harmony_core_native::objects::{
     Province, Unit,
 };
 
-pub(super) const UNIT_HIRED_TAG_FN: usize = 0x1a8b70;
+pub(super) use eu4_harmony_core_native::objects::campaign::functions::UNIT_HIRED_TAG_FN;
 pub(super) const PROVINCE_HAS_HOSTILE_FORT_FN: usize = 0xa103c0;
 
 pub(super) const UNIT_PREV_PROV: usize = 0xf0;
@@ -23,7 +23,7 @@ pub(super) const UNIT_LOCKED_EXEMPT: usize = 0x206;
 pub(super) const GEOM_ZOC_BYPASS: usize = 0x22a;
 pub(super) const PROV_ZOC_FORTS_BEGIN: usize = 0xb8;
 pub(super) const PROV_ZOC_FORTS_END: usize = 0xc0;
-pub(super) const PROV_HAS_ACTIVE_FORT: usize = 0x2dd8;
+pub(super) const PROV_HAS_ACTIVE_FORT: usize = eu4_harmony_core_native::objects::Province::HAS_FORT;
 
 const MODIFIER_IGNORE_FORTS: u32 = 0xe0;
 const MAX_ROUTE_WALK_STEPS: usize = 4_096;

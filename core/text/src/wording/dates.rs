@@ -19,7 +19,7 @@ use eu4_harmony_core_base::lang;
 use eu4_harmony_core_base::loc;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
-use eu4_harmony_core_native::objects::campaign::functions::NEXT_MONTH_YEAR;
+use eu4_harmony_core_native::objects::campaign::functions::{MONTH_YEAR, NEXT_MONTH_YEAR};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_loc::Language;
 
@@ -137,7 +137,7 @@ pub fn points() -> Vec<Point> {
     let f = |f: extern "C" fn(*const i32, *mut u8, usize) -> *mut u8| f as DateText;
     vec![
         Point::replace(0x14c7890usize, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 48", "date in a format", f(formatted), &ORIGINAL_FORMAT),
-        Point::replace(0x6e6100usize, "48 89 5c 24 08 57 48 81 ec c0 00 00 00 48 8b fa", "date as month and year", f(month_year), &ORIGINAL_MONTH),
+        Point::replace(MONTH_YEAR, "48 89 5c 24 08 57 48 81 ec c0 00 00 00 48 8b fa", "date as month and year", f(month_year), &ORIGINAL_MONTH),
         Point::replace(
             NEXT_MONTH_YEAR,
             "48 89 5c 24 18 48 89 74 24 20 48 89 54 24 10 55",

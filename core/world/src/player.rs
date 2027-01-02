@@ -12,10 +12,49 @@
 //! the map.
 use super::{fail, GResult, NativeWorld, Status, Tag, View, World};
 use eu4_harmony_core_native::{
+    hooks::Call,
     memory::Memory,
     points::{GameFunction, Point},
 };
 
+use std::sync::OnceLock;
+
+static AFTER_IN_VIEW_CHANGE: OnceLock<fn(&Memory)> = OnceLock::new();
+
+pub fn set_after_in_view_change(f: fn(&Memory)) {
+    let _ = AFTER_IN_VIEW_CHANGE.set(f);
+}
+
+fn after_set_in_view(call: &mut Call) {
+    if !call.faulted() {
+        if let Some(f) = AFTER_IN_VIEW_CHANGE.get() {
+            f(&call.memory());
+        }
+    }
+}
+
+pub fn same_player_tag(a: Tag, b: Tag) -> bool {
+    a.valid() == b.valid() && (!a.valid() || (a.index() == b.index() && a.kind() == b.kind() && a.letters() == b.letters()))
+}
+
+fn before_set_player(call: &mut Call) {
+    let world = call.arg(0);
+    let next = Tag(call.arg(1) as u64);
+    if world != 0 {
+        let m = call.memory();
+        if !m.u64(world + NativeWorld::PLAYER).ok().map(Tag).is_some_and(|prev| same_player_tag(prev, next)) {
+            let _ = clear_in_view_tag(&m, world);
+        }
+    }
+}
+
+/// Clears the world's country in view (`world + 0x1e68`) back to `---`.
+pub fn clear_in_view_tag(m: &Memory, world: usize) -> eu4_harmony_core_base::Result<()> {
+    m.write(world + NativeWorld::IN_VIEW, &NO_COUNTRY.to_le_bytes())
+}
+
+/// The game's setter of the world's player: (world, tag), the tag by value.
+pub const SET_PLAYER: GameFunction<2> = GameFunction::at(0x763840);
 /// The game's setter of the country in view: (world, tag), the tag by value.
 const SET_IN_VIEW: GameFunction<2> = GameFunction::at(0x763a20);
 /// The menubar's button taking the view out, which passes `---` with no
@@ -24,47 +63,7 @@ const LEAVE_VIEW_CALL: usize = 0x817036;
 /// The tag the menubar's button passes to take the view out.
 const NO_COUNTRY: u64 = 0x2d2d2d;
 
-/// The player of a game going on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Player {
-    /// The player plays this country.
-    Plays(Tag),
-    /// Observe mode: the player plays no country. `own` is the observer's
-    /// tag, `in_view` the country in view, if any.
-    Observes { own: Tag, in_view: Option<Tag> },
-}
-
-impl Player {
-    /// The player's own tag. A session lasts while it does: a change of the
-    /// country in view leaves it as it is (ADR
-    /// observe-mode-acts-as-the-country-in-view).
-    pub fn own(self) -> Tag {
-        match self {
-            Self::Plays(country) => country,
-            Self::Observes { own, .. } => own,
-        }
-    }
-
-    /// The country remote control and extensions act as: the one played, or
-    /// the one in view; none while the player observes with none in view.
-    pub fn acting(self) -> Option<Tag> {
-        match self {
-            Self::Plays(country) => Some(country),
-            Self::Observes { in_view, .. } => in_view,
-        }
-    }
-
-    pub fn observing(self) -> bool {
-        matches!(self, Self::Observes { .. })
-    }
-
-    /// The tag the game takes for the player's country, as its getter
-    /// (`0x811b20`) gives it: the fog of war is that country's, and with
-    /// none, the observer's, which hides nothing.
-    pub fn seen_as(self) -> Tag {
-        self.acting().unwrap_or(self.own())
-    }
-}
+pub use eu4_harmony_core_domain::Player;
 
 /// What a read shows, by the view it reads and the player (GLOSSARY:
 /// Player's view; ADR remote-control-reads-the-players-view): the one place
@@ -148,6 +147,15 @@ pub fn leave_view(m: &Memory, world: &World) -> GResult<()> {
     Ok(())
 }
 
+/// Clears the country in view back to the observer's own tag, as `0x831730`
+/// does when the player leaves a viewed country with Escape.
+pub fn clear_in_view(m: &Memory, world: &World) -> GResult<()> {
+    observing(world)?;
+    SET_IN_VIEW.call(m, [world.world.addr(), world.player.own().0 as usize])?;
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
+    Ok(())
+}
+
 fn observing(world: &World) -> GResult<()> {
     match world.player {
         Player::Observes { .. } => Ok(()),
@@ -157,8 +165,24 @@ fn observing(world: &World) -> GResult<()> {
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(SET_IN_VIEW, "40 53 48 83 ec 20 48 89 91 68 1e 00 00 48 8b d9 48 8b 89 00 1e 00 00", "set the country in view")
-            .uses(&[NativeWorld::IN_VIEW, NativeWorld::MAP_MANAGER]),
+        Point::observe(
+            SET_PLAYER,
+            "40 57 48 83 ec 20 48 8b c2 48 89 91 60 1e 00 00 48 c1 e8 38 48 8b f9 84",
+            "world set player",
+            2,
+            Some(before_set_player),
+            None,
+        )
+        .uses(&[NativeWorld::PLAYER]),
+        Point::observe(
+            SET_IN_VIEW,
+            "40 53 48 83 ec 20 48 89 91 68 1e 00 00 48 8b d9 48 8b 89 00 1e 00 00",
+            "set the country in view",
+            2,
+            None,
+            Some(after_set_in_view),
+        )
+        .uses(&[NativeWorld::IN_VIEW, NativeWorld::MAP_MANAGER]),
         Point::keep(LEAVE_VIEW_CALL, "ba 2d 2d 2d 00 49 8b c8 e8 dd c9 f4 ff", "the menubar taking the view out").uses(&[NO_COUNTRY as usize]),
     ]
 }
@@ -248,5 +272,60 @@ mod tests {
     #[test]
     fn a_world_with_no_player_is_no_game() {
         assert_eq!(of(Tag(0), Tag(0)).unwrap_err().status, Status::NotInGame);
+    }
+
+    #[test]
+    fn setting_the_world_player_clears_any_stale_country_in_view() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+
+        let (observer, swe, fra, tim, hab) = (
+            tag_of(b"O00", 900, NativeWorld::OBSERVE, true),
+            tag_of(b"SWE", 8, 0, true),
+            tag_of(b"FRA", 42, 0, true),
+            tag_of(b"TIM", 77, 0, true),
+            tag_of(b"HAB", 12, 0, true),
+        );
+        let image = Image::new();
+        let m = image.memory();
+        let raw = Object::new(NativeWorld::IN_VIEW + 8).u64(NativeWorld::PLAYER, fra.0).u64(NativeWorld::IN_VIEW, NO_COUNTRY);
+        let world = NativeWorld::from_addr(raw.at()).unwrap();
+        let set_player = |next: Tag| {
+            let prev = Tag(m.u64(raw.at() + NativeWorld::PLAYER).unwrap());
+            if !same_player_tag(prev, next) {
+                clear_in_view_tag(m, raw.at()).unwrap();
+            }
+            m.write(raw.at() + NativeWorld::PLAYER, &next.0.to_le_bytes()).unwrap();
+        };
+        let set_in_view = |target: Tag| {
+            m.write(raw.at() + NativeWorld::IN_VIEW, &target.0.to_le_bytes()).unwrap();
+        };
+
+        assert_eq!(read(m, world).unwrap(), Player::Plays(fra));
+
+        set_player(observer);
+        assert_eq!(read(m, world).unwrap(), Player::Observes { own: observer, in_view: None });
+
+        // Re-applying the same observer tag (as `0x277570` does on frame 1 after
+        // `0x803270` -> `0x810250` initializes `in_view` to `SWE`) preserves it.
+        set_in_view(swe);
+        set_player(observer);
+        assert_eq!(read(m, world).unwrap(), Player::Observes { own: observer, in_view: Some(swe) });
+
+        set_in_view(tim);
+        assert_eq!(read(m, world).unwrap(), Player::Observes { own: observer, in_view: Some(tim) });
+
+        set_player(hab);
+        assert_eq!(world.in_view(m).unwrap(), Tag(NO_COUNTRY));
+        assert_eq!(read(m, world).unwrap(), Player::Plays(hab));
+
+        set_player(observer);
+        assert_eq!(world.in_view(m).unwrap(), Tag(NO_COUNTRY));
+        assert_eq!(read(m, world).unwrap(), Player::Observes { own: observer, in_view: None });
+
+        set_in_view(hab);
+        assert_eq!(read(m, world).unwrap(), Player::Observes { own: observer, in_view: Some(hab) });
+
+        set_in_view(Tag(NO_COUNTRY));
+        assert_eq!(read(m, world).unwrap(), Player::Observes { own: observer, in_view: None });
     }
 }

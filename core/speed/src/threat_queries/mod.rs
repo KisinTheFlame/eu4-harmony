@@ -51,7 +51,7 @@ use buckets::{
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     army_rva::{CAN_ENTER, MORALE as UNIT_MORALE_FN},
-    campaign::functions::{IS_PRIMITIVE as COUNTRY_PRIMITIVE_FN, SUPPLY_LIMIT as SUPPLY_LIMIT_FN},
+    campaign::functions::{COUNTRY_ACCESS, COUNTRY_ACCESS_BYTES, IS_PRIMITIVE as COUNTRY_PRIMITIVE_FN, SUPPLY_LIMIT as SUPPLY_LIMIT_FN},
     Country, Leader, Province, Unit,
 };
 use eu4_harmony_core_native::points::{Function, Point};
@@ -78,11 +78,9 @@ const THREAT_SUM_QUERY: usize = 0x199500;
 const THREAT_QUERY_WITH_FORT_FN: usize = 0x198c70;
 const ARMY_THREAT_AT_PROV_FN: usize = 0x102140;
 /// Pure province highest-fort ZoC neighbor lookup (`0xa273a0(province) -> province_or_null`), read-only during `0x77d8a0`.
-const PROVINCE_FORT_ZOC_FN: usize = 0xa273a0;
+const PROVINCE_FORT_ZOC_FN: usize = eu4_harmony_core_native::objects::campaign::functions::HIGHEST_FORT;
 /// Fort ZoC edge block check (`0xd45250(unit, to_prov, from_prov, check_route_history) -> u8`), read-only during `0x77d8a0`.
 const FORT_ZOC_BLOCKED_FN: usize = 0xd45250;
-/// Pure country military-access check (`0x368560(country, target_tag, p3, p4, tooltip_out) -> u8`).
-const COUNTRY_ACCESS_FN: usize = 0x368560;
 /// Read-only hostile-army tag probe at a province and incoming neighbors (`0xedd00`).
 const HOSTILE_TAG_AT_FN: usize = 0xedd00;
 /// Read-only minimum arrival days of incoming hostile armies (`0xed7f0`).
@@ -780,8 +778,8 @@ fn points() -> Vec<Point> {
             &ORIGINAL_COUNTRY_PRIMITIVE,
         ),
         Point::replace(
-            COUNTRY_ACCESS_FN,
-            "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41 55",
+            COUNTRY_ACCESS.rva(),
+            COUNTRY_ACCESS_BYTES,
             "country military access check",
             country_access_hook as CountryAccessFn,
             &ORIGINAL_COUNTRY_ACCESS,

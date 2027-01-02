@@ -36,7 +36,7 @@
 - **Scopes.** A scope is a persistent object of 0xd0 bytes (`0x1c38158`): the province `+0x28`, the country `+0x2c`.
 - **Modifier types** are built into the code (`0x8d84a0`, records of 0x60 bytes at `0x2358080`); `static_modifiers` and the like give them values.
 - **Scripted triggers and effects.** Scripted triggers, effects and functions are databases of their own. Parameterized script is compiled per use (`metascript.cpp`, `0xdb0990`; inferred from its log lines).
-- **Scripted GUI.** It binds `common\custom_gui` to `.gui` elements by name (`scriptable_gui.cpp`).
+- **[Scripted GUI](scripted-gui.md).** Host windows bind `common/custom_gui` definitions to `.gui` elements by name and supply the scopes for refresh, tooltips and clicks.
 
 **Localisation.**
 
