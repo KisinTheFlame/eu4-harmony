@@ -19,7 +19,7 @@ use eu4_harmony_core_native::objects::{
         functions::{TRIGGER_EVENT, TRIGGER_EVENT_BYTES},
         globals::WORLD,
     },
-    Event, NativeString, Person, Province, RouteOptions, StructVec, ValVec,
+    Event, EventMapNode, FlagSet, NativeString, Person, Province, RouteOptions, StructVec, ValVec, VariableNode, VariableSet, World as NativeWorld,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::script::{self as checks, Use};
@@ -91,46 +91,54 @@ const BEFORE_ANY_DAY: usize = 0x29c77f8;
 /// A flag set: the flags' ids, a `std::vector` of u16, and beside them the
 /// days they were set, a `std::vector` of i32.
 mod flags {
-    pub const IDS: usize = 0x10;
-    pub const DAYS: usize = 0x28;
+    use super::FlagSet;
+
+    pub const IDS: usize = FlagSet::IDS;
+    pub const DAYS: usize = FlagSet::DAYS;
 }
 
 /// Where each scope keeps its flags and variables.
 mod kept {
+    use super::{Country, NativeWorld, Person, Province};
+
     /// A country's flags, and its ruler's while it has none.
-    pub const COUNTRY_FLAGS: usize = 0x270;
-    pub const COUNTRY_RULERLESS_FLAGS: usize = 0x2b0;
+    pub const COUNTRY_FLAGS: usize = Country::FLAGS;
+    pub const COUNTRY_RULERLESS_FLAGS: usize = Country::RULERLESS_FLAGS;
     /// A country's variables.
-    pub const COUNTRY_VARIABLES: usize = 0x330;
+    pub const COUNTRY_VARIABLES: usize = Country::VARIABLES;
     /// A province's flags and variables.
-    pub const PROVINCE_FLAGS: usize = 0x1b8;
-    pub const PROVINCE_VARIABLES: usize = 0x238;
+    pub const PROVINCE_FLAGS: usize = Province::FLAGS;
+    pub const PROVINCE_VARIABLES: usize = Province::VARIABLES;
     /// The game's own flags, in the world.
-    pub const GLOBAL_FLAGS: usize = 0xb38;
+    pub const GLOBAL_FLAGS: usize = NativeWorld::GLOBAL_FLAGS;
     /// A monarch's flags.
-    pub const MONARCH_FLAGS: usize = 0xa0;
+    pub const MONARCH_FLAGS: usize = Person::FLAGS;
     /// A monarch's vtable: whether it is a person, not the placeholder a
     /// country has without one, and whether, a consort ruling as regent, it
     /// is its country's consort too (u8 each, through the vtable).
-    pub const IS_PERSON: usize = 0x58;
-    pub const IS_CONSORT_REGENT: usize = 0x60;
+    pub const IS_PERSON: usize = Person::PRESENT;
+    pub const IS_CONSORT_REGENT: usize = Person::IS_CONSORT_REGENT;
 }
 
 /// A variables map: an `std::unordered_map` from a name to a value, its
 /// a pointer to its items' list head at [`HEAD`]; an item has its name, a `std::string`, at
 /// [`NAME`] and its value, i32 thousandths, at [`VALUE`].
 mod variables {
-    pub const MAP: usize = 0x10;
-    pub const HEAD: usize = MAP + 8;
-    pub const NAME: usize = 0x10;
-    pub const VALUE: usize = 0x30;
+    use super::{VariableNode, VariableSet};
+
+    pub const MAP: usize = VariableSet::MAP;
+    pub const HEAD: usize = VariableSet::HEAD;
+    pub const NAME: usize = VariableNode::NAME;
+    pub const VALUE: usize = VariableNode::VALUE;
 }
 
 /// The game's events map: a pointer to its items' list head at [`HEAD`]; an item has the
 /// event at [`EVENT`].
 mod events {
+    use super::EventMapNode;
+
     pub const HEAD: usize = 8;
-    pub const EVENT: usize = 0x18;
+    pub const EVENT: usize = EventMapNode::EVENT;
 }
 
 /// The most flag names, variables of a scope and events believed.

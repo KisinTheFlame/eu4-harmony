@@ -8,7 +8,11 @@ mod piety;
 
 use super::commands::{write, Block};
 use super::{action, conditions, content, power, Country, GResult, Session, Tag};
-use eu4_harmony_core_native::objects::{ChurchAspect, CountryManager, GuruTeaching, Province, ProvinceState, Religion};
+use eu4_harmony_core_native::objects::{
+    ChurchAspect, CountryChurch, CountryFervor, CountryManager, DeityDatabase, FervorDatabase, FervorEffect, FetishistCult, GuruTeaching, HarmonyCandidate,
+    HolyOrder, HolyOrderDatabase, HolyOrderNode, IdeaGroup, OrthodoxIcon, PersonalDeity, Province, ProvinceState, Religion, ReligionGroup, ReligiousReform,
+    ReligiousSchool, ReligiousSchoolDatabase, SikhGuru, TriggerBlock,
+};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -21,14 +25,14 @@ use eu4_harmony_remote::religion::{args, ReligionOption};
 /// (`0x7e6910`): the deities at `+0x10`, a `std::vector` of pointers, in file
 /// order.
 const DEITIES: usize = 0x242bca8;
-const DEITY_LIST: usize = 0x10;
+const DEITY_LIST: usize = DeityDatabase::LIST;
 /// A deity: its key, its conditions for being offered (`potential`) and for
 /// being followed (`trigger`). A condition's reader is its part at
 /// [`READER`], which the deity's reader hands the block.
-const DEITY_KEY: usize = 0x10;
-const DEITY_POTENTIAL: usize = 0x278;
-const DEITY_TRIGGER: usize = 0x2f0;
-const READER: usize = 0x38;
+const DEITY_KEY: usize = PersonalDeity::KEY;
+const DEITY_POTENTIAL: usize = PersonalDeity::POTENTIAL;
+const DEITY_TRIGGER: usize = PersonalDeity::TRIGGER;
+const READER: usize = TriggerBlock::READER;
 /// The game's no-deity, which a country follows while it follows none, and
 /// which the deities' database holds among the deities.
 const NO_DEITY: usize = 0x233fe90;
@@ -39,8 +43,8 @@ const NO_DEITY: usize = 0x233fe90;
 const CULTS: usize = 0x2328a78;
 const NO_CULT: usize = 0x245b190;
 /// A cult: its key and its conditions for being embraced (`allow`).
-const CULT_KEY: usize = 0x10;
-const CULT_ALLOW: usize = 0x200;
+const CULT_KEY: usize = FetishistCult::KEY;
+const CULT_ALLOW: usize = FetishistCult::ALLOW;
 /// `(religion) -> bool`: whether the religion has personal deities, and
 /// cults (and the expansion that brings them).
 const HAS_DEITIES: GameFunction<1> = GameFunction::at(0xa7eda0);
@@ -55,13 +59,13 @@ const MAY_CHANGE_CULT: GameFunction<2> = GameFunction::at(0x3d7850);
 /// A religion's church aspects, which a church of its chooses among
 /// (Protestantism's), and its blessings (the Copts', the Zoroastrians'):
 /// `std::vector`s of pointers to aspects (`common/church_aspects`).
-const RELIGION_ASPECTS: usize = 0x730;
-const RELIGION_BLESSINGS: usize = 0x760;
+const RELIGION_ASPECTS: usize = Religion::ASPECTS;
+const RELIGION_BLESSINGS: usize = Religion::BLESSINGS;
 /// A country's church, at [`Country::CHURCH`]: its church power, i32
 /// thousandths, and its slots, a `std::vector` of pointers to the aspects
 /// chosen, the game's no-aspect ([`NO_ASPECT`]) in a free one.
-const CHURCH_POWER: usize = 0x10;
-const CHURCH_SLOTS: usize = 0x20;
+const CHURCH_POWER: usize = CountryChurch::POWER;
+const CHURCH_SLOTS: usize = CountryChurch::SLOTS;
 /// The game's no-aspect, a pointer to it.
 const NO_ASPECT: usize = 0x2458be0;
 /// `(church, aspect, reasons or null) -> bool`: whether the church may take
@@ -83,13 +87,13 @@ const REMOVE: u8 = 1;
 /// A reform group, laid out as an idea group: its reforms (a `std::vector`
 /// of pointers), its `can_buy_idea` and its category, the kind of monarch
 /// power a reform is spent in.
-const REFORM_GROUP_REFORMS: usize = 0x30;
-const REFORM_GROUP_CAN_BUY: usize = 0xc0;
-const REFORM_GROUP_CATEGORY: usize = 0x570;
+const REFORM_GROUP_REFORMS: usize = IdeaGroup::IDEAS;
+const REFORM_GROUP_CAN_BUY: usize = IdeaGroup::CAN_BUY;
+const REFORM_GROUP_CATEGORY: usize = IdeaGroup::CATEGORY;
 /// A reform, an idea of the reforms' own database: its key and its index
 /// there, which the spending names it by.
-const REFORM_KEY: usize = 0x158;
-const REFORM_INDEX: usize = 0x1a0;
+const REFORM_KEY: usize = ReligiousReform::KEY;
+const REFORM_INDEX: usize = ReligiousReform::INDEX;
 /// The spending's kind for passing a religious reform.
 const BUY_RELIGIOUS_REFORM: i32 = 31;
 /// `(country, tag out, i32 out)`: whom the country would learn from in
@@ -101,19 +105,19 @@ const REFORM_SPONSOR: GameFunction<3> = GameFunction::at(0x3cd850);
 /// getter (`0x735500`): the effects at `+0x10`, a `std::vector` of pointers,
 /// in file order, which the toggle command names an effect by its place in.
 const FERVOR_EFFECTS: usize = 0x242bc20;
-const FERVOR_LIST: usize = 0x10;
+const FERVOR_LIST: usize = FervorDatabase::LIST;
 /// A fervor effect, of class [`FERVOR_CLASS`]: its key, which the toggle
 /// command names it by, its cost in fervor, whole, and its `potential`,
 /// which the view lists it by. The list also holds the game's placeholder,
 /// `nullfervor`, of another class.
 const FERVOR_CLASS: usize = 0x1cae138;
-const FERVOR_KEY: usize = 0x10;
-const FERVOR_COST: usize = 0x5c;
-const FERVOR_POTENTIAL: usize = 0x210;
+const FERVOR_KEY: usize = FervorEffect::KEY;
+const FERVOR_COST: usize = FervorEffect::COST;
+const FERVOR_POTENTIAL: usize = FervorEffect::POTENTIAL;
 /// A country's fervor ([`Country::FERVOR`]): the effects active, a
 /// `std::vector` of pointers, and its fervor, i32 thousandths.
-const FERVOR_ACTIVE: usize = 0x10;
-const FERVOR_VALUE: usize = 0x28;
+const FERVOR_ACTIVE: usize = CountryFervor::ACTIVE;
+const FERVOR_VALUE: usize = CountryFervor::VALUE;
 /// `(religion) -> bool`: whether the religion uses fervor (the Reformed).
 const HAS_FERVOR: GameFunction<1> = GameFunction::at(0xa7b5c0);
 /// `(fervor, effect, reasons or null) -> bool`: whether the country may turn
@@ -130,21 +134,21 @@ const HAS_HARMONY: GameFunction<1> = GameFunction::at(0xa7eed0);
 /// its storage inline.
 const HARMONY_CANDIDATES: GameFunction<4> = GameFunction::at(0x3ec460);
 const CANDIDATE_LIST: usize = 0x1c40840;
-const CANDIDATE: usize = 0x18;
+const CANDIDATE: usize = HarmonyCandidate::SIZE;
 /// The most candidates the framework's list holds without the game growing
 /// it: more religions than any game has.
 const MOST_CANDIDATES: usize = 512;
 /// A religion's group; a group starts with a `std::vector` of pointers to
 /// its religions.
-const RELIGION_GROUP: usize = 0xd8;
+const RELIGION_GROUP: usize = Religion::GROUP;
 
 /// `(religion) -> bool`: whether the religion has icons (Orthodoxy).
 const HAS_ICONS: GameFunction<1> = GameFunction::at(0xa7ec60);
 /// A religion's icons, a `std::vector` of pointers, which the icon command
 /// names one by its place in; an icon's key, a `std::string`, which the
 /// game looks icons up by (`0xa7a8b0`).
-const RELIGION_ICONS: usize = 0x7b8;
-const ICON_KEY: usize = 0x158;
+const RELIGION_ICONS: usize = Religion::ICONS;
+const ICON_KEY: usize = OrthodoxIcon::KEY;
 /// `(country, icon, reasons or null) -> bool`: whether the country may
 /// commission the icon now, with the view's lines (the icon commissioned
 /// already, too little patriarch authority, its conditions).
@@ -160,18 +164,18 @@ const MAY_CONSECRATE: GameFunction<2> = GameFunction::at(0xabf060);
 /// for a group with none: the database's schools at `+0x20`, the game's
 /// own array (a pointer each, the count at `+0x2c`), as the school lookup
 /// (`0xdacf90`) and the view's button (`0xfd9fb0`) read them.
-const GROUP_SCHOOLS: usize = 0xa0;
-const SCHOOLS_DATA: usize = 0x20;
-const SCHOOLS_COUNT: usize = 0x2c;
+const GROUP_SCHOOLS: usize = ReligionGroup::SCHOOLS;
+const SCHOOLS_DATA: usize = ReligiousSchoolDatabase::DATA;
+const SCHOOLS_COUNT: usize = ReligiousSchoolDatabase::COUNT;
 /// A religion group's key, a `std::string`, as the school's writer writes it.
-const GROUP_KEY: usize = 0x18;
+const GROUP_KEY: usize = ReligionGroup::KEY;
 /// A school's key, a `std::string`; its religion group; its
 /// `potential_invite_scholar` and its `can_invite_scholar`, content
 /// triggers, asked of the inviting country with the sending one as FROM.
-const SCHOOL_KEY: usize = 0x150;
-const SCHOOL_GROUP: usize = 0x170;
-const SCHOOL_POTENTIAL: usize = 0x180;
-const SCHOOL_CAN: usize = 0x1f8;
+const SCHOOL_KEY: usize = ReligiousSchool::KEY;
+const SCHOOL_GROUP: usize = ReligiousSchool::GROUP;
+const SCHOOL_POTENTIAL: usize = ReligiousSchool::POTENTIAL;
+const SCHOOL_CAN: usize = ReligiousSchool::CAN_INVITE;
 /// Whether a country may invite a scholar of a school now: `(school, tag,
 /// 0) -> bool`, true when a country following the school other than itself
 /// meets the school's two triggers with it; it writes no lines. The invite
@@ -186,14 +190,14 @@ const SCHOOL_TOKEN: u32 = 0x3724;
 /// head at `+0x20`, each node's key a `std::string` at `+0x10` and the order
 /// at `+0x30`, as the lookup (`0x70f9b0`) reads them.
 const HOLY_ORDERS: usize = 0x242bcb0;
-const ORDERS_HEAD: usize = 0x20;
-const ORDER_NODE_KEY: usize = 0x10;
-const ORDER_NODE_VALUE: usize = 0x30;
+const ORDERS_HEAD: usize = HolyOrderDatabase::HEAD;
+const ORDER_NODE_KEY: usize = HolyOrderNode::KEY;
+const ORDER_NODE_VALUE: usize = HolyOrderNode::VALUE;
 /// An order's `trigger`, a content trigger, and the kind of monarch power
 /// it costs (0 administrative, 1 diplomatic, 2 military), as the
 /// establish command's check and execute read them.
-const ORDER_TRIGGER: usize = 0xc0;
-const ORDER_POWER: usize = 0x2e8;
+const ORDER_TRIGGER: usize = HolyOrder::TRIGGER;
+const ORDER_POWER: usize = HolyOrder::POWER;
 /// An order's cost to a country, in whole points: `(order, tag, 0) -> i32`.
 const ORDER_COST: GameFunction<3> = GameFunction::at(0x7eff60);
 /// Whether a state of a country's may take a holy order: `(state, tag,
@@ -201,7 +205,7 @@ const ORDER_COST: GameFunction<3> = GameFunction::at(0x7eff60);
 /// province of the state).
 const MAY_ORDER_STATE: GameFunction<3> = GameFunction::at(0xac0350);
 /// The holy order established in a state, a pointer, null for none.
-const STATE_ORDER: usize = 0x38;
+const STATE_ORDER: usize = ProvinceState::ORDER;
 
 /// The religions a country may take as its secondary one, as the religion
 /// view lists them for its convert button: `(country, vector, 1) -> count`,
@@ -218,8 +222,8 @@ const SECONDARY_TOKEN: u32 = 0x327f;
 /// kind of monarch power it costs (0 administrative, 1 diplomatic, 2
 /// military), as the teaching lookup (`0xa7ff50`) and the select command's
 /// check read them.
-const RELIGION_GURUS: usize = 0x7e0;
-const GURU_TEACHINGS: usize = 0x1a8;
+const RELIGION_GURUS: usize = Religion::GURUS;
+const GURU_TEACHINGS: usize = SikhGuru::TEACHINGS;
 /// A teaching's cost to a country, in whole points: `(teaching, country)
 /// -> i32`.
 const TEACHING_COST: GameFunction<2> = GameFunction::at(0x7dc7f0);

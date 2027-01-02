@@ -359,12 +359,7 @@ fn collect_type_imports(raw: &str, current_module: &str, struct_to_module: &BTre
     }
     if let Some(&owner_mod) = struct_to_module.get(s) {
         if owner_mod != current_module {
-            if owner_mod == "common" {
-                // `objects/mod.rs` re-exports `generated::common::*` at `crate::objects::<Name>`.
-                imports.top_objs.insert(s.to_string());
-            } else {
-                imports.cross_mod.entry(owner_mod.to_string()).or_default().insert(s.to_string());
-            }
+            imports.cross_mod.entry(owner_mod.to_string()).or_default().insert(s.to_string());
         }
     }
 }

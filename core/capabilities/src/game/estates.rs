@@ -8,7 +8,9 @@ use super::{action, conditions, content, modifiers, thousandths, Country, GResul
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{map, EstateEntry};
+use eu4_harmony_core_native::objects::{
+    map, ActiveAgenda, CrownLandDatabase, CrownLandInteraction, Estate as NativeEstate, EstateAgendaDef, EstateEntry, EstatePrivilege, TriggerBlock,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::estates::args;
 use eu4_harmony_remote::{
@@ -22,15 +24,15 @@ use eu4_harmony_remote::{
 /// commands name an estate by; an estate's key and its privileges, a game
 /// array of pointers into the privileges' database.
 const ESTATE_DATABASE: usize = 0x233fe58;
-const ESTATE_KEY: usize = 0x10;
-const ESTATE_PRIVILEGES: usize = 0x520;
+const ESTATE_KEY: usize = NativeEstate::KEY;
+const ESTATE_PRIVILEGES: usize = NativeEstate::PRIVILEGES;
 /// The privileges' database, a game array of 0x888-byte entries, its index
 /// what commands name a privilege by; a privilege's key and its conditions
 /// for being shown (`is_valid`).
 const PRIVILEGE_DATABASE: usize = 0x242bc10;
-const PRIVILEGE: usize = 0x888;
-const PRIVILEGE_KEY: usize = 0x18;
-const IS_VALID: usize = 0x588;
+const PRIVILEGE: usize = EstatePrivilege::SIZE;
+const PRIVILEGE_KEY: usize = EstatePrivilege::KEY;
+const IS_VALID: usize = EstatePrivilege::IS_VALID;
 /// `(entry, &tag, privilege, reasons) -> bool` and `(entry, tag, privilege,
 /// 0, reasons) -> bool`: whether the country may grant and revoke the
 /// privilege, writing why not into the `std::string` reasons.
@@ -43,23 +45,23 @@ const INFLUENCE: GameFunction<3> = GameFunction::at(0x71a520);
 /// game array of 0x128-byte entries, each with its key; `(country,
 /// interaction, reasons) -> bool`, whether the country may use it.
 const CROWN_LAND: GameFunction<0> = GameFunction::at(0x728430);
-const INTERACTIONS: usize = 0x58;
-const INTERACTION: usize = 0x128;
-const INTERACTION_KEY: usize = 0x18;
+const INTERACTIONS: usize = CrownLandDatabase::INTERACTIONS;
+const INTERACTION: usize = CrownLandInteraction::SIZE;
+const INTERACTION_KEY: usize = CrownLandInteraction::KEY;
 const CAN_INTERACT: GameFunction<3> = GameFunction::at(0x4128b0);
 const MOST: usize = 10_000;
 /// The agenda in progress (country `+0x21c8`, null for none): its
 /// definition, the day it expires, its estate, and its own scope, which
 /// keeps the provinces and countries its script picked (`agenda_province`).
-const ACTIVE_AGENDA: usize = eu4_harmony_core_world::Country::ACTIVE_AGENDA;
-const ACTIVE_DEFINITION: usize = 0x0;
-const ACTIVE_EXPIRES: usize = eu4_harmony_core_world::Country::AGENDA_EXPIRES;
-const ACTIVE_ESTATE: usize = 0x10;
-const ACTIVE_SCOPE: usize = 0x18;
+const ACTIVE_AGENDA: usize = Country::ACTIVE_AGENDA;
+const ACTIVE_DEFINITION: usize = ActiveAgenda::DEFINITION;
+const ACTIVE_EXPIRES: usize = ActiveAgenda::EXPIRES;
+const ACTIVE_ESTATE: usize = ActiveAgenda::ESTATE;
+const ACTIVE_SCOPE: usize = ActiveAgenda::SCOPE;
 /// An agenda's key and its requirements (`task_requirements`), a block of
 /// conditions.
-const AGENDA_KEY: usize = 0x18;
-const AGENDA_REQUIREMENTS: usize = 0x38;
+const AGENDA_KEY: usize = EstateAgendaDef::KEY;
+const AGENDA_REQUIREMENTS: usize = EstateAgendaDef::REQUIREMENTS;
 
 pub fn points() -> Vec<Point> {
     vec![
@@ -100,7 +102,8 @@ pub fn points() -> Vec<Point> {
         // The agenda's constructor: its first block of conditions, which its
         // reader fills from `task_requirements` (at the block's `+0x38`).
         Point::keep(0x72509fusize, "48 8d 5f 38", "agenda requirements").uses(&[AGENDA_REQUIREMENTS]),
-        Point::keep(0x7254eeusize, "48 8b 41 70 48 83 c1 70", "agenda requirements reader").uses(&[AGENDA_REQUIREMENTS + 0x38]),
+        Point::keep(0x7254eeusize, "48 8b 41 70 48 83 c1 70", "agenda requirements reader")
+            .uses(&[AGENDA_REQUIREMENTS + TriggerBlock::READER]),
     ]
 }
 

@@ -4,12 +4,13 @@
 use super::super::commands::{write, Block};
 use super::super::{action, content, Country, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::Religion;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::religion::ReligionOption;
 
 /// A religion's byte that says it uses piety.
-const RELIGION_USES_PIETY: usize = 0x114;
+const RELIGION_USES_PIETY: usize = Religion::USES_PIETY;
 /// `(country, text) -> bool`: whether the country may enforce faithful
 /// adherence now, its piety far enough toward Legalism and the action not
 /// used in the last years, writing the view's lines into the `std::string`

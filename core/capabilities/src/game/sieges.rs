@@ -6,6 +6,7 @@ use super::units::checks;
 use super::{power, Ctx, GResult, Session, View};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::sieges::args;
 use eu4_harmony_remote::ProvinceId;
@@ -15,7 +16,7 @@ use eu4_harmony_remote::{
 };
 
 /// A province's siege, null when there is none.
-const SIEGE: usize = 0x388;
+const SIEGE: usize = Province::SIEGE;
 /// `(country, siege, text or null)`: whether the country may order each,
 /// appending the tooltip's reasons, or its explanation when it may.
 const MAY_BOMBARD: GameFunction<3> = GameFunction::at(0x4032f0);

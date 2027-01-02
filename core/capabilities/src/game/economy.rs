@@ -23,11 +23,11 @@ const MAY_TAKE_LOAN: GameFunction<2> = GameFunction::at(0x33e060);
 /// Whether the host's rule against ruining a nation keeps the country from
 /// loans now: `(country)`; until the date at [`RUIN_BLOCKED_UNTIL`].
 const RUIN_BLOCKED: GameFunction<1> = GameFunction::at(0x3ed490);
-const RUIN_BLOCKED_UNTIL: usize = 0x2738;
+const RUIN_BLOCKED_UNTIL: usize = Country::RUIN_BLOCKED_UNTIL;
 /// A bank loan's size: how many months' income (a byte) times the income,
 /// in thousandths of ducats; at least 1000.
-const LOAN_SIZE: usize = 0x1105;
-const ESTIMATED_LOAN: usize = 0xe3c;
+const LOAN_SIZE: usize = Country::LOAN_SIZE;
+const ESTIMATED_LOAN: usize = Country::ESTIMATED_LOAN;
 /// Whether the country may reduce inflation now: `(country)`.
 const MAY_REDUCE_INFLATION: GameFunction<2> = GameFunction::at(0x38d5a0);
 /// The modifier `may_not_reduce_inflation`.

@@ -3,6 +3,7 @@ use crate::{
     layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
     objects::{
         campaign::Tag,
+        common::{FlagSet, VariableSet},
         province::{Culture, ModifierSet, Province, ProvinceState, TradeNode},
     },
 };
@@ -12,9 +13,13 @@ native_object! {
     /// An active estate agenda (`Country::ACTIVE_AGENDA`).
     pub struct ActiveAgenda {
         /// Estate agenda definition pointer.
-        definition: usize @ 0x00,
+        definition: Option<EstateAgendaDef> @ 0x00,
         /// Agenda expiration date (`i32`).
         expires: i32 @ 0x08,
+        /// Estate that proposed this agenda.
+        estate: Option<Estate> @ 0x10,
+        /// Embedded [`crate::objects::script::EventScope`].
+        addr scope @ 0x18,
     }
 }
 
@@ -41,7 +46,24 @@ native_object! {
 
 native_object! {
     /// A court or pool advisor (`CAdvisor`).
-    pub struct Advisor {}
+    pub struct Advisor {
+        /// Persistent ID type (`u32`, `51`).
+        id: u32 @ 0x10,
+        /// Persistent ID number (`u32`).
+        number: u32 @ 0x14,
+        /// Advisor name (`std::string`).
+        sub name: NativeString @ 0x20,
+        /// Advisor skill level (`i32`).
+        skill: i32 @ 0x40,
+        /// Advisor type definition ([`AdvisorType`]).
+        advisor_type: Option<AdvisorType> @ 0x2a0,
+        /// Hiring cost discount (`i32` thousandths).
+        discount: i32 @ 0x2c0,
+        /// Advisor culture definition.
+        culture: Option<Culture> @ 0x2c8,
+        /// Advisor religion definition.
+        religion: Option<Religion> @ 0x2d0,
+    }
 }
 
 impl Advisor {
@@ -50,10 +72,40 @@ impl Advisor {
 }
 
 native_object! {
+    /// Per-country hireable advisor pool (`World::ADVISOR_POOLS`).
+    pub struct AdvisorPool {
+        /// Head pointer of the [`AdvisorPoolNode`] linked list.
+        first: usize @ 0x10,
+    }
+}
+
+native_object! {
+    /// One node in an [`AdvisorPool`] linked list.
+    pub struct AdvisorPoolNode {
+        /// Embedded persistent ID passed to `FIND_ID`.
+        addr id @ 0x08,
+        /// Next pool node pointer.
+        next: Option<AdvisorPoolNode> @ 0x18,
+    }
+}
+
+native_object! {
+    /// Static advisor type definition (`common/advisortypes`).
+    pub struct AdvisorType {
+        /// Monarch power category (`0` ADM, `1` DIP, `2` MIL).
+        power: i32 @ 0xfc,
+        /// Advisor type script key (`std::string`).
+        sub key: NativeString @ 0x120,
+    }
+}
+
+native_object! {
     /// A historical age (`World::AGE`, `AgeAbility::AGE`).
     pub struct Age {
         /// Age key (`std::string`, e.g. `age_of_discovery`).
         sub key: NativeString @ 0x10,
+        /// Base golden-bull curia cost multiplier (`i32`).
+        curia_base_value: i32 @ 0xe4,
     }
 }
 
@@ -110,6 +162,8 @@ native_object! {
 native_object! {
     /// An active battle (`CBattle`).
     pub struct Battle {
+        /// Persistent combat ID number (`u32`).
+        number: u32 @ 0x14,
         /// The two participating sides (`[Option<BattleSide>; 2]`, winner first once settled).
         sub sides: InlineArray<Option<BattleSide>, 2> @ 0x20,
         /// Province where the battle or siege takes place.
@@ -155,6 +209,8 @@ native_object! {
 native_object! {
     /// One side in an active battle.
     pub struct BattleSide {
+        /// Cumulative losses in thousandths of men/ships (`i32`).
+        losses: i32 @ 0x1c,
         /// Participating units (`list` of `CUnit*`).
         sub units: PtrList<Unit> @ 0xe8,
         /// Unit count (`i32`).
@@ -191,6 +247,16 @@ native_object! {
 }
 
 native_object! {
+    /// One `(token, expiry)` cooldown record (`0x08` bytes) in [`Country::COOLDOWNS`].
+    pub struct CooldownEntry (size = 0x8) {
+        /// Cooldown token ID (`u32`).
+        token: u32 @ 0x00,
+        /// Expiration date (`i32`).
+        expiry: i32 @ 0x04,
+    }
+}
+
+native_object! {
     /// A country (`CCountry`).
     pub struct Country {
         /// Country tag (`Tag`).
@@ -203,6 +269,8 @@ native_object! {
         absolutism: i32 @ 0x4c,
         /// Army professionalism (`i64` fixed-point with 15 fractional bits).
         army_professionalism: i64 @ 0x50,
+        /// Inline `u32` bitset of ongoing subject interactions.
+        addr ongoing_bits @ 0x78,
         /// Three lists of active policies (administrative, diplomatic, and military).
         sub active_policies: ActivePolicies @ 0x140,
         /// Scripted named modifiers (`list` of `CNamedModifier*`).
@@ -217,6 +285,12 @@ native_object! {
         power_dip: i32 @ 0x264,
         /// Military monarch points (`i32`).
         power_mil: i32 @ 0x268,
+        /// Country script flags ([`crate::objects::FlagSet`]).
+        sub flags: FlagSet @ 0x270,
+        /// Ruler-independent country flags ([`crate::objects::FlagSet`]).
+        sub rulerless_flags: FlagSet @ 0x2b0,
+        /// Country script variables ([`crate::objects::VariableSet`]).
+        sub variables: VariableSet @ 0x330,
         /// Inline ledger table of this month's income (`[i32; INCOME_CATEGORIES]`).
         sub income: InlineArray<i32, 19> @ 0xab4,
         /// Inline ledger table of this month's expenses (`[i32; EXPENSE_CATEGORIES]`).
@@ -245,16 +319,24 @@ native_object! {
         max_manpower: i32 @ 0xdbc,
         /// Active loans (`list` of `CLoan*`).
         sub loans: PtrList<Loan> @ 0xde8,
+        /// Colonial upkeep multiplier (`i32` thousandths).
+        colonist_upkeep_factor: i32 @ 0xe14,
         /// Used governing capacity (`i32` thousandths).
         used_governing_capacity: i32 @ 0xe2c,
+        /// Monthly income estimate used for loan sizing (`i32` thousandths).
+        estimated_loan: i32 @ 0xe3c,
         /// Army tradition (`i32` thousandths).
         army_tradition: i32 @ 0xe40,
         /// Navy tradition (`i32` thousandths).
         navy_tradition: i32 @ 0xe44,
         /// Owned rebel factions (`std::vector<CRebelFaction*>`).
         sub rebel_factions: PtrVec<RebelFaction> @ 0xe68,
+        /// Action/interaction cooldowns (`std::vector<CooldownEntry>`).
+        sub cooldowns: StructVec<CooldownEntry> @ 0xeb8,
         /// Corruption (`i32` thousandths).
         corruption: i32 @ 0xed0,
+        /// Missionary upkeep multiplier (`i32` thousandths).
+        missionary_upkeep_factor: i32 @ 0xedc,
         /// State religion (`CReligion*`).
         state_religion: Option<Religion> @ 0xf30,
         /// Secondary / syncretic religion (`CReligion*`).
@@ -287,10 +369,16 @@ native_object! {
         mercantilism: i32 @ 0x1098,
         /// Idea-group byte array allocated during setup (`0x283d20`).
         entry_bytes: usize @ 0x10a0,
+        /// Months of income per bank loan (`u8`).
+        loan_size: u8 @ 0x1105,
         /// Country history linked list head (`list::HEAD`).
         history_head: usize @ 0x11c8,
         /// Primary culture pointer.
         primary_culture: Option<Culture> @ 0x1228,
+        /// Accepted cultures (`list` of `CCulture*`).
+        sub accepted_cultures: PtrList<Culture> @ 0x1230,
+        /// Number of accepted cultures (`accepted_cultures.count`).
+        accepted_culture_count: i32 @ 0x1240,
         /// Current ruler (`CMonarch*`).
         ruler: Option<Person> @ 0x1280,
         /// Current heir (`CMonarch*`).
@@ -301,6 +389,8 @@ native_object! {
         owned: usize @ 0x1338,
         /// Number of owned provinces (`i32`).
         owned_count: i32 @ 0x1344,
+        /// Government state object pointer ([`Government`]).
+        government: Option<Government> @ 0x1420,
         /// Devotion (`i32` thousandths).
         devotion: i32 @ 0x1430,
         /// Meritocracy (`i32` thousandths).
@@ -313,8 +403,12 @@ native_object! {
         sub leaders: PtrList<Leader> @ 0x1468,
         /// Country's envoy pools ([`EnvoyPools`]).
         envoy_pools: Option<EnvoyPools> @ 0x1480,
+        /// Automatic missionary count (`i32`).
+        automatic_missionaries: i32 @ 0x14a0,
         /// Capital province (`CProvince*`).
         capital: Option<Province> @ 0x14b0,
+        /// Index into HRE `members` table (`i32`).
+        member_index: i32 @ 0x14b8,
         /// Main trading port province ID (`i32`).
         trade_port: i32 @ 0x14d0,
         /// Three seated advisor pointers (ADM, DIP, MIL).
@@ -339,28 +433,54 @@ native_object! {
         sub allies: ValList<Tag> @ 0x19b8,
         /// Subjects (`std::vector<Tag>`).
         sub subjects: ValVec<Tag> @ 0x1a18,
+        /// Head of active factions linked chain ([`FactionEntry`]).
+        factions: Option<FactionEntry> @ 0x2198,
         /// Estates (`std::vector` of `EstateEntry`).
         sub estates: StructVec<EstateEntry> @ 0x21b0,
         /// Active estate agenda pointer ([`ActiveAgenda`]).
         active_agenda: Option<ActiveAgenda> @ 0x21c8,
         /// Head of rival node chain ([`RivalNode`]).
         rivals: usize @ 0x2248,
+        /// Hired mercenary companies array (`MercenaryCompany**` data, `CArray` at `+0x23e8`).
+        mercenary_companies: usize @ 0x23f0,
+        /// Number of hired mercenary companies (`i32`).
+        mercenary_companies_count: i32 @ 0x23fc,
         /// Technology state (`CTechnology*`).
         technology: Option<Technology> @ 0x2440,
         /// Technology group (`CTechGroup*`).
         tech_group: Option<TechGroup> @ 0x2448,
         /// Owned province states (`std::vector<CProvinceState*>`).
         sub states: PtrVec<ProvinceState> @ 0x24b0,
+        /// Parliament state pointer ([`Parliament`]).
+        parliament: Option<Parliament> @ 0x24c8,
+        /// Date until which bankruptcy is blocked (`i32`).
+        ruin_blocked_until: i32 @ 0x2738,
         /// Golden era start date (`i32`).
         golden_era_start: i32 @ 0x2788,
         /// Months the golden era has been extended (`i32`).
         golden_era_months: i32 @ 0x278c,
+        /// Government rank (`1` duchy, `2` kingdom, `3` empire).
+        government_rank: i32 @ 0x2860,
+        /// National focus monarch power category (`0..=2`, `3` none).
+        focus: i32 @ 0x2868,
+        /// Native policy enum (`0..=3`).
+        native_policy: i32 @ 0x286c,
+        /// Tributary tribute type (`0..=5`, `6` unset).
+        tribute_type: u8 @ 0x28a6,
         /// Islamic school pointer (`0` for none).
         school: usize @ 0x28b8,
         /// Embedded country cached-modifier wrapper (`CCountryCachedData`; `+0x08` is `CountryModifiers`).
         sub modifiers: CountryCachedData @ 0x28c0,
+        /// Nonzero when state/area governing capacity cache is current.
+        areas_current: bool @ 0x98b8,
         /// Completed missions set (`std::set<CMission*>`).
         sub completed_missions: NativeMap @ 0x9998,
+        /// Embedded country missions container ([`CountryMissions`]).
+        sub missions: CountryMissions @ 0x99d8,
+        /// Active naval doctrine pointer.
+        naval_doctrine: Option<NavalDoctrine> @ 0x9a60,
+        /// Government reform progress (`i32` thousandths).
+        reform_progress: i32 @ 0x9a68,
         /// Native tribe object pointer (`0` for non-natives).
         native: usize @ 0x9a78,
         /// Sikh guru teachings (`CArray` of `GuruTeaching*`).
@@ -384,6 +504,16 @@ native_object! {
 }
 
 native_object! {
+    /// Country church-power state (`Country::CHURCH`).
+    pub struct CountryChurch {
+        /// Stored church power (`i32` thousandths).
+        power: i32 @ 0x10,
+        /// Active church aspects (`std::vector<CChurchAspect*>`).
+        sub slots: PtrVec<ChurchAspect> @ 0x20,
+    }
+}
+
+native_object! {
     /// A country's diplomacy sub-object (`CCountryDiplomacy`, embedded at [`Country::DIPLOMACY`]).
     pub struct CountryDiplomacy {
         /// Owning country pointer (`CCountry*`).
@@ -396,6 +526,24 @@ native_object! {
         opinions: usize @ 0x308,
         /// Number of opinion modifier buckets (`i32`).
         opinions_items: i32 @ 0x314,
+    }
+}
+
+native_object! {
+    /// Country Reformed fervor state (`Country::FERVOR`).
+    pub struct CountryFervor {
+        /// Currently active fervor foci (`std::vector<CFervorEffect*>`).
+        sub active: PtrVec<FervorEffect> @ 0x10,
+        /// Stored fervor value (`i32` thousandths).
+        value: i32 @ 0x28,
+    }
+}
+
+native_object! {
+    /// Embedded country missions container (`Country::MISSIONS`).
+    pub struct CountryMissions (size = 0x28) {
+        /// Embedded `CArray` of [`MissionColumn`] items.
+        addr columns @ 0x10,
     }
 }
 
@@ -435,6 +583,64 @@ native_object! {
         mut flags: u8 @ 0x45,
         /// Secondary relation flags byte (`bit 1` = embargo active).
         flags_46: u8 @ 0x46,
+    }
+}
+
+native_object! {
+    /// Global estate crown-land interactions database (`0x728430`).
+    pub struct CrownLandDatabase {
+        /// Embedded `CArray` of [`CrownLandInteraction`] records.
+        addr interactions @ 0x58,
+    }
+}
+
+native_object! {
+    /// Static definition of an estate crown-land interaction (`0x128` bytes).
+    pub struct CrownLandInteraction (size = 0x128) {
+        /// Interaction script key (`std::string`).
+        sub key: NativeString @ 0x18,
+    }
+}
+
+native_object! {
+    /// Active papal curia state returned by `PAPACY_CURIA`.
+    pub struct Curia {
+        /// Nonzero while the curia is active.
+        active: bool @ 0x20,
+        /// Active golden bull definition pointer.
+        bull: usize @ 0xf8,
+        /// Curia treasury in thousandths of a ducat (`i32`).
+        treasury: i32 @ 0x100,
+    }
+}
+
+native_object! {
+    /// Static definition of a country decision (`decisions/`).
+    pub struct Decision {
+        /// Decision script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Embedded `potential` content trigger block.
+        addr potential @ 0x30,
+        /// Embedded `allow` content trigger block.
+        addr allow @ 0xa8,
+        /// Nonzero for major decisions.
+        major: bool @ 0x20c,
+    }
+}
+
+native_object! {
+    /// Global country decisions database (`0x242bb18`).
+    pub struct DecisionDatabase {
+        /// Ordered decision definitions (`std::vector<CDecision*>`).
+        sub order: PtrVec<Decision> @ 0x10,
+    }
+}
+
+native_object! {
+    /// Global personal deities database (`0x242bca8`).
+    pub struct DeityDatabase {
+        /// All personal deity definitions (`std::vector<CPersonalDeity*>`).
+        sub list: PtrVec<PersonalDeity> @ 0x10,
     }
 }
 
@@ -496,6 +702,16 @@ native_object! {
 }
 
 native_object! {
+    /// Static definition of an estate (`common/estates`, pointed to by `EstateEntry::ESTATE`).
+    pub struct Estate {
+        /// Estate script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Privileges belonging to this estate (`CArray<CEstatePrivilege*>`).
+        sub privileges: PtrCArray<EstatePrivilege> @ 0x520,
+    }
+}
+
+native_object! {
     /// Estate agenda definition (`CEstateAgenda`).
     pub struct EstateAgendaDef {
         /// Agenda script key (`std::string`).
@@ -528,6 +744,204 @@ native_object! {
 }
 
 native_object! {
+    /// Static definition of an estate privilege (`common/estate_privileges`, `0x888` bytes).
+    pub struct EstatePrivilege (size = 0x888) {
+        /// Privilege script key (`std::string`).
+        sub key: NativeString @ 0x18,
+        /// Embedded `is_valid` trigger block.
+        addr is_valid @ 0x588,
+    }
+}
+
+native_object! {
+    /// One active faction node in [`Country::FACTIONS`].
+    pub struct FactionEntry {
+        /// Faction type definition pointer.
+        faction_type: Option<FactionType> @ 0x10,
+        /// Current faction influence (`i32` thousandths of percent).
+        influence: i32 @ 0x18,
+        /// Next faction entry in linked list.
+        next: Option<FactionEntry> @ 0x28,
+    }
+}
+
+native_object! {
+    /// Static definition of a government faction (`common/factions`).
+    pub struct FactionType {
+        /// Faction script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Faction database index (`i32`).
+        index: i32 @ 0x238,
+        /// Monarch power category (`0` ADM, `1` DIP, `2` MIL).
+        power: i32 @ 0x448,
+    }
+}
+
+native_object! {
+    /// Global Reformed fervor foci database (`0x242bc20`).
+    pub struct FervorDatabase {
+        /// All fervor focus definitions (`std::vector<CFervorEffect*>`).
+        sub list: PtrVec<FervorEffect> @ 0x10,
+    }
+}
+
+native_object! {
+    /// Static definition of a Reformed fervor focus (vtable `0x1cae138`).
+    pub struct FervorEffect {
+        /// Fervor focus script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Monthly fervor cost (`i32`).
+        cost: i32 @ 0x5c,
+        /// Embedded `potential` trigger block.
+        addr potential @ 0x210,
+    }
+}
+
+native_object! {
+    /// Static definition of a Fetishist cult (`common/fetishist_cults`).
+    pub struct FetishistCult {
+        /// Cult script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Embedded `allow` trigger block.
+        addr allow @ 0x200,
+    }
+}
+
+native_object! {
+    /// One `std::map<std::string, GoldenBull>` node in the golden bull registry (`0x2358050`).
+    pub struct GoldenBullMapNode {
+        /// Embedded golden bull value (`map::VALUE + sizeof(std::string)`).
+        addr bull @ 0x40,
+    }
+}
+
+native_object! {
+    /// Static definition of a government mechanic (`common/government_mechanics`).
+    pub struct GovMechanicDef {
+        /// Save/script token ID (`u32`).
+        token: u32 @ 0x08,
+        /// Mechanic script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Mechanic powers (`CArray<CGovMechanicPowerDef*>`).
+        sub powers: PtrCArray<GovMechanicPowerDef> @ 0xc0,
+        /// Mechanic interactions (`CArray<CGovMechanicInteraction*>`).
+        sub interactions: PtrCArray<GovMechanicInteraction> @ 0xd8,
+    }
+}
+
+native_object! {
+    /// Static definition of a government mechanic interaction (`GovMechanicDef::INTERACTIONS`).
+    pub struct GovMechanicInteraction {
+        /// Save/script token ID (`u32`).
+        token: u32 @ 0x08,
+        /// Interaction script key (`std::string`).
+        sub key: NativeString @ 0x30,
+        /// Power token spent (`u32`).
+        cost_power: u32 @ 0x94,
+        /// Power cost (`i32` thousandths).
+        cost: i32 @ 0x98,
+        /// Availability trigger pointer.
+        trigger: usize @ 0xa0,
+        /// Embedded `potential` trigger block.
+        addr potential @ 0x108,
+        /// Cooldown token ID (`u32`).
+        cooldown: u32 @ 0x1ac,
+    }
+}
+
+native_object! {
+    /// Static definition of a government mechanic power bar (`GovMechanicDef::POWERS`).
+    pub struct GovMechanicPowerDef {
+        /// Save/script token ID (`u32`).
+        token: u32 @ 0x08,
+        /// Power script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Minimum power value (`i32` thousandths).
+        min: i32 @ 0x58,
+        /// Maximum power value (`i32` thousandths).
+        max: i32 @ 0x5c,
+        /// Embedded `CArray` of forward [`ScaledModifierEntry`] items.
+        addr scaled @ 0x70,
+        /// Embedded `CArray` of reverse [`ScaledModifierEntry`] items.
+        addr reverse @ 0x88,
+    }
+}
+
+native_object! {
+    /// Runtime power state returned by `0x7bc0c0`.
+    pub struct GovMechanicPowerState {
+        /// Current power value (`i32` thousandths).
+        value: i32 @ 0x20,
+    }
+}
+
+native_object! {
+    /// One active government mechanic instance (`Government::MECHANICS`).
+    pub struct GovMechanicState {
+        /// Government mechanic definition pointer.
+        definition: Option<GovMechanicDef> @ 0x10,
+    }
+}
+
+native_object! {
+    /// Embedded `std::deque` wrapper holding enacted [`GovernmentReform`] pointers (`Government::STACK`).
+    pub struct GovReformStack (size = 0x40) {
+        /// MSVC `std::deque::_Map` pointer.
+        map: usize @ 0x20,
+        /// MSVC `std::deque::_Mapsize`.
+        map_size: usize @ 0x28,
+        /// MSVC `std::deque::_Myoff`.
+        first: usize @ 0x30,
+        /// MSVC `std::deque::_Mysize`.
+        count: usize @ 0x38,
+    }
+}
+
+native_object! {
+    /// A country's government state (`Country::GOVERNMENT`).
+    pub struct Government {
+        /// Base government type definition.
+        gov_type: Option<GovernmentType> @ 0x10,
+        /// Active government mechanic states (`std::vector<CGovMechanicState*>`).
+        sub mechanics: PtrVec<GovMechanicState> @ 0x20,
+        /// Embedded enacted government reforms deque wrapper.
+        sub stack: GovReformStack @ 0x38,
+    }
+}
+
+native_object! {
+    /// Static definition of a government reform (`common/government_reforms`).
+    pub struct GovernmentReform {
+        /// Reform script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Embedded `potential` trigger block.
+        addr potential @ 0x1b0,
+        /// Embedded `trigger` block.
+        addr trigger @ 0x228,
+    }
+}
+
+native_object! {
+    /// One government reform tier inside [`GovernmentType::TIERS`].
+    pub struct GovernmentReformTier {
+        /// Tier script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Reforms available in this tier (`CArray<CGovernmentReform*>`).
+        sub reforms: PtrCArray<GovernmentReform> @ 0x30,
+    }
+}
+
+native_object! {
+    /// Static definition of a base government type (`common/governments`).
+    pub struct GovernmentType {
+        /// Government type script key (`std::string`).
+        sub key: NativeString @ 0x40,
+        /// Reform tiers (`CArray<CGovernmentReformTier*>`).
+        sub tiers: PtrCArray<GovernmentReformTier> @ 0x60,
+    }
+}
+
+native_object! {
     /// A Sikh guru teaching (`Country::TEACHINGS`, inherits [`ModifierSet`]).
     pub struct GuruTeaching {
         /// Base modifier set (`CModifierSet`, whose `NAME` at `+0x158` is the teaching key).
@@ -538,19 +952,85 @@ native_object! {
 }
 
 native_object! {
+    /// One Confucian harmonization candidate (`0x18` bytes).
+    pub struct HarmonyCandidate (size = 0x18) {
+        /// Candidate religion pointer (if single religion).
+        religion: Option<Religion> @ 0x00,
+        /// Candidate religion group pointer (if whole group).
+        group: Option<ReligionGroup> @ 0x08,
+    }
+}
+
+native_object! {
+    /// Static definition of a holy order (`common/holy_orders`).
+    pub struct HolyOrder {
+        /// Embedded trigger block.
+        addr trigger @ 0xc0,
+        /// Monarch power category (`0` ADM, `1` DIP, `2` MIL).
+        power: u32 @ 0x2e8,
+    }
+}
+
+native_object! {
+    /// Global holy orders database (`0x242bcb0`).
+    pub struct HolyOrderDatabase {
+        /// List head of `std::unordered_map` holding [`HolyOrderNode`]s.
+        head: usize @ 0x20,
+    }
+}
+
+native_object! {
+    /// One `std::unordered_map` node in [`HolyOrderDatabase::HEAD`].
+    pub struct HolyOrderNode {
+        /// Holy order script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Holy order definition pointer.
+        value: Option<HolyOrder> @ 0x30,
+    }
+}
+
+native_object! {
     /// One hostility record (`0x10` bytes) in `Country::HOSTILE`.
     pub struct HostilityRecord (size = 0x10) {}
 }
 
 native_object! {
+    /// Static definition of an idea (`CIdea`, inherits [`ModifierSet`]).
+    pub struct Idea {
+        /// Idea script key (`std::string`, inherited `ModifierSet::NAME`).
+        sub key: NativeString @ 0x158,
+    }
+}
+
+native_object! {
+    /// Global idea groups and ideas database (`0x242bce0`).
+    pub struct IdeaDatabase {
+        /// All idea group definitions (`std::vector<CIdeaGroup*>`).
+        sub groups: PtrVec<IdeaGroup> @ 0x20,
+        /// All idea definitions (`std::vector<CIdea*>`).
+        sub ideas: PtrVec<Idea> @ 0x38,
+    }
+}
+
+native_object! {
     /// An idea group definition.
     pub struct IdeaGroup {
+        /// Idea group script key (`std::string`).
+        sub key: NativeString @ 0x10,
         /// Vector of idea definition pointers (`std::vector<CIdea*>`).
         sub ideas: ValVec<usize> @ 0x30,
+        /// Embedded availability trigger block.
+        addr trigger @ 0x48,
+        /// Embedded `can_buy_idea` trigger block.
+        addr can_buy @ 0xc0,
         /// Nonzero for national ideas, which take no idea group slot.
         free: bool @ 0x568,
         /// Token ID whose type name is the idea group key (`u32`).
         token: u32 @ 0x56c,
+        /// Monarch power category (`0` ADM, `1` DIP, `2` MIL).
+        category: u32 @ 0x570,
+        /// Idea group database index (`i32`).
+        index: i32 @ 0x5b4,
     }
 }
 
@@ -597,6 +1077,10 @@ impl Leader {
 native_object! {
     /// A country loan.
     pub struct Loan {
+        /// Persistent ID type (`u32`).
+        id_type: u32 @ 0x10,
+        /// Persistent ID number (`u32`).
+        id: u32 @ 0x14,
         /// Lender country tag (`---` for the bank).
         lender: Tag @ 0x20,
         /// Interest rate (`i32`, fixed-point percent).
@@ -605,6 +1089,8 @@ native_object! {
         amount: i32 @ 0x2c,
         /// Due date (`i32`).
         due: i32 @ 0x30,
+        /// Nonzero when the loan was granted by an estate privilege.
+        estate: bool @ 0x36,
     }
 }
 
@@ -623,8 +1109,45 @@ native_object! {
 native_object! {
     /// A mercenary company.
     pub struct MercenaryCompany {
+        /// Persistent ID type (`i32`).
+        id: i32 @ 0x10,
+        /// Persistent ID number (`i32`).
+        number: i32 @ 0x14,
+        /// Mercenary company template definition.
+        template: Option<MercenaryTemplate> @ 0x28,
         /// Owned leader pointer (`CLeader*`, null leader, or null).
         mut leader: Option<Leader> @ 0x48,
+    }
+}
+
+native_object! {
+    /// Static mercenary company definition (`common/mercenary_companies`).
+    pub struct MercenaryTemplate {
+        /// Mercenary template script key (`std::string`).
+        sub key: NativeString @ 0x20,
+    }
+}
+
+native_object! {
+    /// Static definition of a mission (`CMission`).
+    pub struct Mission {
+        /// Mission script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Embedded completion trigger block.
+        addr trigger @ 0x70,
+    }
+}
+
+native_object! {
+    /// One mission column entry (`0x18` bytes, inline `PtrCArray<MissionSeries>`) in [`CountryMissions::COLUMNS`].
+    pub struct MissionColumn (size = 0x18) {}
+}
+
+native_object! {
+    /// One mission series containing ordered [`Mission`] pointers.
+    pub struct MissionSeries {
+        /// Missions in this series (`CArray<CMission*>`).
+        sub missions: PtrCArray<Mission> @ 0x120,
     }
 }
 
@@ -663,6 +1186,16 @@ native_object! {
 }
 
 native_object! {
+    /// Static definition of a naval doctrine (`common/naval_doctrines`).
+    pub struct NavalDoctrine {
+        /// Naval doctrine script key (`std::string`).
+        sub key: NativeString @ 0x278,
+        /// Cost per sailor in thousandths of a ducat (`i32`).
+        sailor_cost: i32 @ 0x29c,
+    }
+}
+
+native_object! {
     /// An opinion modifier toward another country.
     pub struct OpinionModifier {
         /// Opinion modifier type definition pointer.
@@ -677,6 +1210,92 @@ native_object! {
     pub struct OpinionModifierType {
         /// Opinion modifier key (`std::string`, e.g. `aggressive_expansion`).
         sub key: NativeString @ 0x10,
+    }
+}
+
+native_object! {
+    /// Static definition of an Orthodox icon (inherits [`ModifierSet`]).
+    pub struct OrthodoxIcon {
+        /// Icon script key (`std::string`, inherited `ModifierSet::NAME`).
+        sub key: NativeString @ 0x158,
+    }
+}
+
+native_object! {
+    /// Papacy subsystem on Catholic religion (`Religion::PAPACY`).
+    pub struct Papacy {
+        /// Papal actions (`CArray<CPapalAction*>`).
+        sub actions: PtrCArray<PapalAction> @ 0x10,
+    }
+}
+
+native_object! {
+    /// Static definition of a papal action (`Papacy::ACTIONS`).
+    pub struct PapalAction {
+        /// Papal action script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Papal action index (`i32`).
+        index: i32 @ 0x30,
+        /// Embedded `allow` trigger block.
+        addr allow @ 0x38,
+        /// Embedded `potential` trigger block.
+        addr potential @ 0xb0,
+    }
+}
+
+native_object! {
+    /// Country parliament state (`Country::PARLIAMENT`).
+    pub struct Parliament {
+        /// Embedded `CArray<i32>` of offered parliament issue database indices.
+        addr offer @ 0x20,
+        /// Assigned parliament seats (`CArray<CParliamentSeat*>`).
+        sub seats: PtrCArray<ParliamentSeat> @ 0x38,
+        /// Active parliament debate pointer (`None` when none).
+        debate: Option<ParliamentDebate> @ 0x50,
+        /// Currently enacted parliament issue pointer.
+        enacted: Option<ParliamentIssue> @ 0x58,
+    }
+}
+
+native_object! {
+    /// Static definition of a parliament bribe (`common/parliament_bribes`, `0xd0` bytes).
+    pub struct ParliamentBribe (size = 0xd0) {
+        /// Bribe script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Trigger/effect script block pointer.
+        script: usize @ 0xc8,
+    }
+}
+
+native_object! {
+    /// Active parliament debate (`Parliament::DEBATE`).
+    pub struct ParliamentDebate {
+        /// Issue being debated.
+        issue: Option<ParliamentIssue> @ 0x10,
+        /// Current debate backing percentage (`i32`).
+        backing: i32 @ 0x1c,
+    }
+}
+
+native_object! {
+    /// Static definition of a parliament issue (`common/parliament_issues`, `0xe8` bytes).
+    pub struct ParliamentIssue (size = 0xe8) {
+        /// Issue script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// `allow` trigger pointer.
+        allow: usize @ 0x48,
+    }
+}
+
+native_object! {
+    /// A province parliament seat (`Parliament::SEATS`, `Province::PARLIAMENT_SEAT`).
+    pub struct ParliamentSeat {
+        /// Province holding this seat.
+        province: Option<Province> @ 0x10,
+        /// Offered bribe for the active debate.
+        bribe: Option<ParliamentBribe> @ 0x18,
+        /// Nonzero when this seat backs the active debate.
+        backs: bool @ 0x20,
     }
 }
 
@@ -701,6 +1320,8 @@ native_object! {
         birth: i32 @ 0x70,
         /// Ruler personality pointers (`std::vector<CRulerPersonality*>`).
         sub personalities: ValVec<usize> @ 0x80,
+        /// Monarch script flags ([`crate::objects::FlagSet`]).
+        sub flags: FlagSet @ 0xa0,
     }
 }
 
@@ -716,6 +1337,38 @@ native_object! {
     pub struct PersonHistoryRecord {
         /// Two person slots (`+0x40`, `+0x48`).
         sub persons: InlineArray<Option<Person>, 2> @ 0x40,
+    }
+}
+
+native_object! {
+    /// Static definition of a personal deity (`common/personal_deities`).
+    pub struct PersonalDeity {
+        /// Deity script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Embedded `potential` trigger block.
+        addr potential @ 0x278,
+        /// Embedded `trigger` block.
+        addr trigger @ 0x2f0,
+    }
+}
+
+native_object! {
+    /// Static definition of a policy (`common/policies`, inherits [`ModifierSet`]).
+    pub struct Policy {
+        /// Policy script key (`std::string`, inherited `ModifierSet::NAME`).
+        sub key: NativeString @ 0x158,
+        /// Monarch power category (`0` ADM, `1` DIP, `2` MIL).
+        category: u32 @ 0x178,
+        /// Embedded `potential` trigger block.
+        addr potential @ 0x180,
+    }
+}
+
+native_object! {
+    /// Global policies database (`0x242bd78`).
+    pub struct PolicyDatabase {
+        /// All policy definitions (`std::vector<CPolicy*>`).
+        sub policies: PtrVec<Policy> @ 0x10,
     }
 }
 
@@ -786,10 +1439,22 @@ native_object! {
         index: i32 @ 0x70,
         /// Save/script token ID (`u32`).
         token: u32 @ 0xd0,
-        /// Papacy object pointer (`0` for religions without one).
-        papacy: usize @ 0x578,
+        /// Owning religion group pointer.
+        group: Option<ReligionGroup> @ 0xd8,
+        /// Nonzero for Muslim piety religions.
+        uses_piety: bool @ 0x114,
+        /// Papacy object pointer (`None` for religions without one).
+        papacy: Option<Papacy> @ 0x578,
         /// Religious league member country tags (`std::vector<Tag>`).
         sub league: ValVec<Tag> @ 0x628,
+        /// Available church aspects (`std::vector<CChurchAspect*>`).
+        sub aspects: PtrVec<ChurchAspect> @ 0x730,
+        /// Available blessings (`std::vector<CChurchAspect*>`).
+        sub blessings: PtrVec<ChurchAspect> @ 0x760,
+        /// Available Orthodox icons (`std::vector<COrthodoxIcon*>`).
+        sub icons: PtrVec<OrthodoxIcon> @ 0x7b8,
+        /// Sikh gurus array (`CArray<CSikhGuru*>`).
+        sub gurus: PtrCArray<SikhGuru> @ 0x7e0,
     }
 }
 
@@ -808,12 +1473,60 @@ native_object! {
 }
 
 native_object! {
+    /// A religion group (`Religion::GROUP`).
+    pub struct ReligionGroup {
+        /// Member religions (`std::vector<CReligion*>`).
+        sub religions: PtrVec<Religion> @ 0x00,
+        /// Religion group script key (`std::string`).
+        sub key: NativeString @ 0x18,
+        /// Religious schools database (`None` for groups without schools).
+        schools: Option<ReligiousSchoolDatabase> @ 0xa0,
+    }
+}
+
+native_object! {
+    /// Static definition of a religious reform (`common/religious_reforms`, inherits [`Idea`]/[`ModifierSet`]).
+    pub struct ReligiousReform {
+        /// Reform script key (`std::string`, inherited `ModifierSet::NAME`).
+        sub key: NativeString @ 0x158,
+        /// Reform index within its group (`i32`).
+        index: i32 @ 0x1a0,
+    }
+}
+
+native_object! {
     /// An inline entry in `Country::RELIGIOUS_REFORMS` (`0x20` bytes per reform group).
     pub struct ReligiousReformEntry (size = 0x20) {
         /// Reform group definition pointer (`common/religious_reforms`).
         group: usize @ 0x00,
         /// Per-reform passed flags (`std::vector<i32>`, nonzero once passed).
         sub passed: ValVec<i32> @ 0x08,
+    }
+}
+
+native_object! {
+    /// Static definition of an Islamic religious school (`common/religious_schools`).
+    pub struct ReligiousSchool {
+        /// Religious school script key (`std::string`).
+        sub key: NativeString @ 0x150,
+        /// Owning religion group pointer.
+        group: Option<ReligionGroup> @ 0x170,
+        /// Embedded `potential_invite_scholar` trigger block.
+        addr potential @ 0x180,
+        /// Embedded `can_invite_scholar` trigger block.
+        addr can_invite @ 0x1f8,
+    }
+}
+
+native_object! {
+    /// Religious schools database (`ReligionGroup::SCHOOLS`).
+    pub struct ReligiousSchoolDatabase {
+        /// Embedded `CArray` of religious schools (`data` at `+0x20`, `count` at `+0x2c`).
+        sub schools_array: PtrCArray<ReligiousSchool> @ 0x18,
+        /// Convenience alias for `schools_array.data` (`+0x20`).
+        data: usize @ 0x20,
+        /// Convenience alias for `schools_array.count` (`+0x2c`).
+        count: i32 @ 0x2c,
     }
 }
 
@@ -847,6 +1560,22 @@ native_object! {
 }
 
 native_object! {
+    /// One scaled modifier entry (`0x280` bytes) in [`GovMechanicPowerDef::SCALED`] / [`GovMechanicPowerDef::REVERSE`].
+    pub struct ScaledModifierEntry (size = 0x280) {
+        /// Embedded modifier set (`CModifierSet`).
+        sub modifiers: ModifierSet @ 0x78,
+        /// Range start (`i32` thousandths).
+        start: i32 @ 0x270,
+        /// Range end (`i32` thousandths).
+        end: i32 @ 0x274,
+        /// Nonzero when modifier extends beyond range.
+        extend: bool @ 0x278,
+        /// Nonzero when explicit range bounds apply.
+        range: bool @ 0x279,
+    }
+}
+
+native_object! {
     /// An active siege (`CSiege`).
     pub struct Siege {
         /// Province controller tag before the siege began (`Tag`, unaligned).
@@ -864,6 +1593,14 @@ impl Siege {
     /// Vtable offset of `CSiege` slot `+0x70` (`0x2192d0`): answers whether a
     /// besieging unit may move out (`assault == 0`).
     pub const ALLOWS_MOVEMENT: usize = 0x70;
+}
+
+native_object! {
+    /// Static definition of a Sikh guru (`Religion::GURUS`).
+    pub struct SikhGuru {
+        /// Guru teachings (`CArray<CGuruTeaching*>`).
+        sub teachings: PtrCArray<GuruTeaching> @ 0x1a8,
+    }
 }
 
 native_object! {
@@ -885,6 +1622,22 @@ native_object! {
 }
 
 native_object! {
+    /// A subject interaction definition (`CSubjectInteraction`).
+    pub struct SubjectInteraction {}
+}
+
+impl SubjectInteraction {
+    /// Vtable offset writing the interaction's key/name string.
+    pub const NAME: usize = 0x10;
+    /// Vtable offset checking subject interaction conditions.
+    pub const CONDITIONS: usize = 0x28;
+    /// Vtable offset checking whether interaction applies to overlord.
+    pub const FOR_OVERLORD: usize = 0x30;
+    /// Vtable offset returning the ongoing bit index (`-1` for none).
+    pub const ONGOING: usize = 0x38;
+}
+
+native_object! {
     /// A subject-overlord dependency relation.
     pub struct SubjectRelation {
         /// Subject type definition pointer.
@@ -897,6 +1650,28 @@ native_object! {
     pub struct SubjectType {
         /// Subject type key (`std::string`, e.g. `vassal`).
         sub key: NativeString @ 0x10,
+        /// Nonzero when releasing this subject type allows playing as it.
+        can_release_and_play: bool @ 0x142,
+    }
+}
+
+native_object! {
+    /// Static definition of a technology category (ADM, DIP, MIL).
+    pub struct TechCategory {
+        /// Category index (`i32`).
+        index: i32 @ 0x50,
+        /// Technology level definitions (`std::vector<CTechLevel*>`).
+        sub levels: ValVec<usize> @ 0x60,
+        /// Monarch power category (`0` ADM, `1` DIP, `2` MIL).
+        kind: i32 @ 0x78,
+    }
+}
+
+native_object! {
+    /// Global technology categories database (`0x242be50`).
+    pub struct TechCategoryDatabase {
+        /// Technology category definitions (`std::vector<CTechCategory*>`).
+        sub list: PtrVec<TechCategory> @ 0x18,
     }
 }
 
@@ -929,6 +1704,8 @@ native_object! {
         id: u64 @ 0x20,
         /// Regiments or ships in this unit (`std::vector<CRegiment*>`).
         sub regiments: PtrVec<Regiment> @ 0x30,
+        /// Owning mercenary company (`None` for regular armies).
+        company: Option<MercenaryCompany> @ 0x48,
         /// Army this unit is attached to (`CUnit*`).
         attached_to: Option<Unit> @ 0x50,
         /// Units attached to this army (`list` of `CUnit*`).

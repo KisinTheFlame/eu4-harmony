@@ -280,10 +280,118 @@ fields = [
   { offset = 0x200, name = "selection_bar", type = "Option<GuiWindow>", doc = "`multi_unitpanel` selection bar window pointer." },
 ]
 
+[structs.StaticModifiers]
+doc = "Static modifier sets table (`0x8ecec0`)."
+fields = [
+  { offset = 0x310, name = "in_state", type = "Option<ModifierSet>", doc = "`in_state` modifier set." },
+  { offset = 0x460, name = "core", type = "Option<ModifierSet>", doc = "`core` modifier set." },
+  { offset = 0x470, name = "non_core", type = "Option<ModifierSet>", doc = "`non_core` modifier set." },
+  { offset = 0x480, name = "colonial_core", type = "Option<ModifierSet>", doc = "`colonial_core` modifier set." },
+  { offset = 0x490, name = "territory_core", type = "Option<ModifierSet>", doc = "`territory_core` modifier set." },
+  { offset = 0x4a0, name = "territory_non_core", type = "Option<ModifierSet>", doc = "`territory_non_core` modifier set." },
+]
+
+[structs.Empire]
+doc = "Shared imperial state base (`CHolyRomanEmpire` at `World::HRE` and base of [`CelestialEmpire`])."
+size = 0x560
+fields = [
+  { offset = 0x10, name = "emperor", type = "Tag", doc = "Current emperor country tag (`Tag`)." },
+  { offset = 0x18, name = "value", type = "i32", doc = "Imperial authority or Mandate (`i32` thousandths)." },
+  { offset = 0x20, name = "passed", kind = "sub", type = "PtrCArray<ImperialReform>", doc = "Enacted imperial reforms (`CArray<CImperialReform*>`)." },
+  { offset = 0x50, name = "gone", type = "bool", doc = "Nonzero once the HRE has been dismantled." },
+  { offset = 0x5c, name = "princes", type = "i32", doc = "Number of HRE member princes (`i32`)." },
+  { offset = 0x78, name = "members", type = "usize", doc = "Per-country HRE membership byte table indexed by `Country::MEMBER_INDEX`." },
+  { offset = 0x504, name = "revoked", type = "bool", doc = "Nonzero once `Revoke the Privilegia` has been passed." },
+  { offset = 0x548, name = "incident", type = "Option<ImperialIncident>", doc = "Active imperial incident pointer (`None` when none)." },
+]
+
+[structs.CelestialEmpire]
+doc = "Empire of China state (`CCelestialEmpire`, embedded at `World::CELESTIAL`, extends [`Empire`])."
+size = 0x80
+fields = [
+  { offset = 0x68, name = "in_force", type = "Option<CelestialDecree>", doc = "Currently active celestial decree pointer." },
+  { offset = 0x70, name = "enacted", type = "i32", doc = "Date when [`Self::IN_FORCE`] was enacted (`i32`)." },
+]
+
+[structs.CelestialDecreeDatabase]
+doc = "Global celestial decrees database (`0x242bb08`)."
+fields = [
+  { offset = 0x08, name = "list", type = "usize", doc = "List head of `std::unordered_map` holding [`CelestialDecreeNode`]s." },
+]
+
+[structs.CelestialDecreeNode]
+doc = "One `std::unordered_map` node in [`CelestialDecreeDatabase::LIST`]."
+fields = [
+  { offset = 0x30, name = "decree", type = "Option<CelestialDecree>", doc = "Celestial decree definition pointer." },
+]
+
+[structs.CelestialDecree]
+doc = "Static definition of a celestial decree (`common/decrees`)."
+fields = [
+  { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Decree script key (`std::string`)." },
+  { offset = 0x34, name = "cost", type = "i32", doc = "Meritocracy cost (`i32` thousandths)." },
+  { offset = 0x38, name = "duration", type = "i32", doc = "Decree duration in days (`i32`)." },
+  { offset = 0x260, name = "potential", kind = "addr", doc = "Embedded content trigger block." },
+]
+
+[structs.ImperialReformDatabase]
+doc = "Global imperial reforms database (`0x242bcd0`)."
+fields = [
+  { offset = 0x10, name = "order", kind = "sub", type = "PtrVec<ImperialReform>", doc = "Ordered imperial reform definitions (`std::vector<CImperialReform*>`)." },
+]
+
+[structs.ImperialReform]
+doc = "Static definition of an HRE or Celestial imperial reform (`common/imperial_reforms`)."
+fields = [
+  { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Reform script key (`std::string`)." },
+  { offset = 0xae8, name = "potential", kind = "addr", doc = "Embedded content trigger block." },
+  { offset = 0xbdc, name = "empire", type = "u32", doc = "Empire token ID (`u32`)." },
+  { offset = 0xc28, name = "container", kind = "sub", type = "NativeString", doc = "GUI container name (`std::string`)." },
+]
+
+[structs.ImperialIncident]
+doc = "Active HRE imperial incident (`Empire::INCIDENT`)."
+fields = [
+  { offset = 0x00, name = "definition", type = "Option<ImperialIncidentDef>", doc = "Incident definition pointer." },
+  { offset = 0x08, name = "scope", kind = "addr", ghidra_type = "EventScope", doc = "Embedded [`crate::objects::script::EventScope`]." },
+  { offset = 0xd8, name = "favored", type = "i32", doc = "Emperor's favored option index (`i32`)." },
+  { offset = 0xe0, name = "ends", type = "i32", doc = "Incident resolution date (`i32`)." },
+  { offset = 0xe8, name = "votes", kind = "addr", doc = "Embedded `CArray` of [`IncidentVote`] records." },
+]
+
+[structs.IncidentVote]
+doc = "One prince vote record (`0x0c` bytes) in [`ImperialIncident::VOTES`]."
+size = 0x0c
+fields = [
+  { offset = 0x00, name = "tag", type = "Tag", doc = "Voting prince country tag (`Tag`)." },
+  { offset = 0x08, name = "option", type = "i32", doc = "Chosen option index (`i32`)." },
+]
+
+[structs.ImperialIncidentDef]
+doc = "Static definition of an HRE imperial incident (`common/imperial_incidents`)."
+fields = [
+  { offset = 0x08, name = "key", kind = "sub", type = "NativeString", doc = "Incident script key (`std::string`)." },
+  { offset = 0x28, name = "event", kind = "sub", type = "NativeString", doc = "Associated event key (`std::string`)." },
+]
+
+[structs.EventMapNode]
+doc = "One `std::unordered_map` node in the global event registry (`EVENTS`)."
+fields = [
+  { offset = 0x18, name = "event", type = "Option<Event>", doc = "Event definition pointer." },
+]
+
 [structs.World]
 doc = "The campaign world (`CWorld`, at [`crate::objects::campaign::globals::WORLD`]).\n\nNote that the global pointer is non-null in the main menu as well, so\nits presence alone does not indicate an active campaign\n(`docs/game/day/safe-points.md`)."
 fields = [
+  { offset = 0xb38, name = "global_flags", kind = "sub", type = "FlagSet", doc = "Global script flags ([`crate::objects::FlagSet`])." },
   { offset = 0xb90, name = "generator", kind = "addr", doc = "Embedded Mersenne Twister random generator (`CRandomGenerator`)." },
+  { offset = 0x15d0, name = "hre", kind = "sub", type = "Empire", doc = "Embedded Holy Roman Empire state ([`Empire`])." },
+  { offset = 0x1620, name = "hre_gone", type = "bool", ghidra_omit = true, doc = "Convenience alias for `hre.gone` (`0x15d0 + 0x50`)." },
+  { offset = 0x162c, name = "hre_princes", type = "i32", ghidra_omit = true, doc = "Convenience alias for `hre.princes` (`0x15d0 + 0x5c`)." },
+  { offset = 0x1648, name = "hre_members", type = "usize", ghidra_omit = true, doc = "Convenience alias for `hre.members` (`0x15d0 + 0x78`)." },
+  { offset = 0x1b18, name = "hre_incident", type = "Option<ImperialIncident>", ghidra_omit = true, doc = "Convenience alias for `hre.incident` (`0x15d0 + 0x548`)." },
+  { offset = 0x1b40, name = "celestial", kind = "sub", type = "CelestialEmpire", doc = "Embedded Empire of China state ([`CelestialEmpire`])." },
+  { offset = 0x1c30, name = "advisor_pools", type = "usize", doc = "Per-country advisor pool table (`AdvisorPool**` indexed by country tag index)." },
   { offset = 0x1c90, name = "province_slots_begin", type = "usize", doc = "All province pointer slots (`std::vector<CProvince*>` begin)." },
   { offset = 0x1c98, name = "province_slots_end", type = "usize", doc = "All province pointer slots (`std::vector<CProvince*>` end)." },
   { offset = 0x1ca8, name = "provinces", type = "usize", ghidra_type = "Province*", doc = "Contiguous `CProvince` storage base (`Province::SIZE` bytes each, by ID).", comment = "contiguous array of 0x2e10-byte Province structs" },
@@ -312,6 +420,8 @@ fields = [
   { offset = 0x1e68, name = "in_view", type = "Tag", doc = "Country in view in observe mode (valid when its high byte is nonzero)." },
   { offset = 0x1ea0, name = "pending_events", type = "usize", doc = "Pending events array (`pending_event` records)." },
   { offset = 0x1eac, name = "pending_event_count", type = "i32", doc = "Number of pending events (`i32`)." },
+  { offset = 0x21b0, name = "trade_nodes", type = "usize", doc = "Inline `TradeNode` storage array data pointer (`CArray` at `+0x21a8`)." },
+  { offset = 0x21bc, name = "trade_node_count", type = "i32", doc = "Number of trade nodes in [`Self::TRADE_NODES`] (`i32`)." },
   { offset = 0x22a0, name = "institutions", kind = "sub", type = "ValVec<i32>", doc = "Institution appearance flags (`std::vector<i32>`)." },
   { offset = 0x23a6, name = "fog", type = "bool", doc = "Nonzero while fog of war is active." },
   { offset = 0x23b4, name = "setup", kind = "mut", type = "i32", doc = "Set to `1` before entering single-player setup to continue a save." },

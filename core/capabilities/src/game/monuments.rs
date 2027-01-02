@@ -78,7 +78,7 @@ const MOST_CONSTRUCTIONS: usize = 64;
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(CAN_UPGRADE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "great project upgrade check"),
-        Point::method(GREAT_PROJECT_CLASS, 0x68, UPGRADE_TIME.rva(), "great project upgrade duration slot"),
+        Point::method(GREAT_PROJECT_CLASS, GreatProject::UPGRADE_TIME, UPGRADE_TIME.rva(), "great project upgrade duration slot"),
         Point::keep(UPGRADE_TIME, "48 89 5c 24 08 57 48 83 ec 30 44 0f b6 91 e4 05 00 00 49 8b d9 41 80 fa 03", "great project upgrade duration")
             .uses(&[GreatProject::TIER]),
         Point::keep(COST, "48 89 5c 24 08 57 48 83 ec 30 44 0f b6 91 e4 05 00 00", "great project upgrade cost").uses(&[GreatProject::TIER]),

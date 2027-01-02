@@ -16,9 +16,9 @@ use eu4_harmony_remote::{
 /// A loan's ID (its type, an i32, then the number, an i32, as every ID of
 /// the game's is kept) and whether an estate lent it; the rest of its
 /// fields are on [`Loan`].
-const ID_TYPE: usize = 0x10;
-const ID: usize = 0x14;
-const ESTATE: usize = 0x36;
+const ID_TYPE: usize = Loan::ID_TYPE;
+const ID: usize = Loan::ID;
+const ESTATE: usize = Loan::ESTATE;
 /// The interest left to pay on a loan repaid now: `(loan, &out)`, in
 /// thousandths of ducats, answering where it wrote it.
 const FEE: GameFunction<2> = GameFunction::at(0x86b4b0);

@@ -3,8 +3,8 @@ use crate::{
     layout::{NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
     objects::{
         campaign::Tag,
-        country::{NamedModifier, Religion, Unit},
-        History,
+        common::{FlagSet, History, VariableSet},
+        country::{HolyOrder, NamedModifier, ParliamentSeat, Religion, Siege, Unit},
     },
 };
 use eu4_harmony_core_macros::native_object;
@@ -38,12 +38,24 @@ native_object! {
     pub struct Building {
         /// Index in the building database (`i32`; `0` for the none placeholder).
         index: i32 @ 0x14,
+        /// Previous building tier obsoleted by this building.
+        obsoletes: Option<Building> @ 0x20,
         /// Building key (`std::string`, e.g. `marketplace`).
         sub name: NativeString @ 0x28,
+        /// Base construction cost in thousandths of a ducat (`i32`).
+        base_cost: i32 @ 0x740,
         /// Number of eligible trade goods.
         manufactory_goods_count: i32 @ 0x75c,
         /// Exclusion from generic manufactory resolution.
         not_generic_manufactory: u8 @ 0x77b,
+    }
+}
+
+native_object! {
+    /// Global building definitions database (`CBuildingDatabase`).
+    pub struct BuildingDatabase {
+        /// Building definitions indexed by building ID (`std::vector<CBuilding*>`).
+        sub by_index: PtrVec<Building> @ 0x10,
     }
 }
 
@@ -100,6 +112,8 @@ native_object! {
         token: u32 @ 0x10,
         /// Culture script key (`std::string`).
         sub key: NativeString @ 0x48,
+        /// Culture display name (`std::string`).
+        sub name: NativeString @ 0x68,
         /// Owning culture group pointer.
         group: Option<CultureGroup> @ 0x88,
         /// Culture database index (`i32`).
@@ -113,6 +127,14 @@ impl Culture {
 }
 
 native_object! {
+    /// Global culture definitions database (`CCultureDatabase`).
+    pub struct CultureDatabase {
+        /// All culture definitions (`std::vector<CCulture*>`).
+        sub all: PtrVec<Culture> @ 0x28,
+    }
+}
+
+native_object! {
     /// A culture group (`CCultureGroup`, `Culture::GROUP`).
     pub struct CultureGroup {
         /// Culture group script key (`std::string`).
@@ -121,10 +143,20 @@ native_object! {
 }
 
 native_object! {
+    /// Global state edict definitions database (`CStateEdictDatabase`).
+    pub struct EdictDatabase {
+        /// All state edict definitions (`std::vector<CEdictDefinition*>`).
+        sub list: PtrVec<EdictDefinition> @ 0x10,
+    }
+}
+
+native_object! {
     /// Static definition of a state edict (`ProvinceEdict::DEFINITION`).
     pub struct EdictDefinition {
         /// State edict key (`std::string`).
         sub key: NativeString @ 0x10,
+        /// State edict index (`i32`).
+        index: i32 @ 0x2d0,
     }
 }
 
@@ -138,6 +170,19 @@ native_object! {
         /// Current tier (`u8`, `0..=3`).
         tier: u8 @ 0x5e4,
     }
+}
+
+impl GreatProject {
+    /// Vtable offset checking whether a country may upgrade this great project.
+    pub const CAN_UPGRADE: usize = 0x60;
+    /// Vtable offset computing modifier-adjusted upgrade duration.
+    pub const UPGRADE_TIME: usize = 0x68;
+    /// Vtable offset computing upgrade cost.
+    pub const COST: usize = 0x70;
+    /// Vtable offset checking whether a country may move this great project.
+    pub const CAN_MOVE: usize = 0x98;
+    /// Vtable offset computing relocation cost.
+    pub const MOVE_COST: usize = 0xa8;
 }
 
 native_object! {
@@ -266,12 +311,18 @@ native_object! {
         sub institutions: ValVec<i32> @ 0xd0,
         /// Trade node pointer.
         trade_node: Option<TradeNode> @ 0xe8,
+        /// Province script flags ([`crate::objects::FlagSet`]).
+        sub flags: FlagSet @ 0x1b8,
+        /// Province script variables ([`crate::objects::VariableSet`]).
+        sub variables: VariableSet @ 0x238,
         /// Owner's country state in this area (`None` when not in a state).
         state: Option<ProvinceState> @ 0x2e0,
         /// Scripted named modifiers (`std::vector<CNamedModifier*>`).
         sub named_modifiers: PtrVec<NamedModifier> @ 0x2f0,
         /// Units currently located in this province (`list` of `CUnit*`).
         sub units: PtrList<Unit> @ 0x350,
+        /// Active siege in this province (`CSiege*`).
+        siege: Option<Siege> @ 0x388,
         /// Building slots (`std::vector` of `BuildingSlot`).
         sub buildings: StructVec<BuildingSlot> @ 0x3b0,
         /// Base manpower (`i32` thousandths).
@@ -300,10 +351,14 @@ native_object! {
         tribal_owner: Tag @ 0x488,
         /// Countries holding a core (`std::vector<Tag>`).
         sub cores: ValVec<Tag> @ 0x490,
+        /// Countries holding a territorial core (`std::vector<Tag>`).
+        sub territorial_cores: ValVec<Tag> @ 0x4a8,
         /// Countries holding a claim (`list` of `Tag`).
         sub claims: ValList<Tag> @ 0x4c0,
         /// Active constructions (`list` of `Construction*`).
         sub constructions: PtrList<Construction> @ 0x4d8,
+        /// Parliament seat assigned to this province (`None` when none).
+        parliament_seat: Option<ParliamentSeat> @ 0x518,
         /// Years of separatism left (`i32`, saved as `nationalism`).
         separatism: i32 @ 0x5a0,
         /// Discovery bitset (`u32*`, indexed by country tag index).
@@ -330,6 +385,8 @@ native_object! {
         center_of_trade: Option<CenterOfTrade> @ 0x960,
         /// Embedded modifier set (`CModifierSet`).
         sub modifiers: ModifierSet @ 0x998,
+        /// Nonzero when the province currently has a fort building.
+        has_fort: bool @ 0x2dd8,
         /// Residual fort level while mothballed (`i32`).
         fort_level_mothballed: i32 @ 0x2ddc,
         /// Active fort level (`i32`).
@@ -352,6 +409,8 @@ native_object! {
         sub name: NativeString @ 0x10,
         /// Terrain type (`CTerrain*`).
         terrain_type: Option<Terrain> @ 0x30,
+        /// Static map area containing this province ([`AreaDefinition`]).
+        area: Option<AreaDefinition> @ 0x40,
         /// Province ID (`i32`).
         id: i32 @ 0x150,
         /// Neighbor adjacency records (`std::vector<Adjacency>`).
@@ -374,6 +433,8 @@ native_object! {
         owner: Tag @ 0x1c,
         /// Active state edict pointer (`None` when no edict is active).
         edict: Option<ProvinceEdict> @ 0x28,
+        /// Established holy order in this state (`None` when none).
+        order: Option<HolyOrder> @ 0x38,
     }
 }
 
@@ -404,6 +465,28 @@ native_object! {
 }
 
 native_object! {
+    /// Static definition of a trade company investment (`common/tradecompany_investments`).
+    pub struct TradeCompanyInvestment {
+        /// Investment index (`i32`).
+        index: i32 @ 0x10,
+        /// Investment script key (`std::string`).
+        sub key: NativeString @ 0x20,
+    }
+}
+
+native_object! {
+    /// Global trade company investments database (`CTradeCompanyDatabase`).
+    pub struct TradeCompanyInvestmentDatabase {
+        /// Embedded `CArray` of trade company investments (`data` at `+0x88`, `count` at `+0x94`).
+        sub investments_array: PtrCArray<TradeCompanyInvestment> @ 0x80,
+        /// Convenience alias for `investments_array.data` (`+0x88`).
+        investments: usize @ 0x88,
+        /// Convenience alias for `investments_array.count` (`+0x94`).
+        investment_count: i32 @ 0x94,
+    }
+}
+
+native_object! {
     /// A trade good definition (`Province::TRADE_GOOD`).
     pub struct TradeGood {
         /// Save/script token ID (`u32`).
@@ -412,12 +495,40 @@ native_object! {
 }
 
 native_object! {
-    /// A trade node (`Province::TRADE_NODE`).
-    pub struct TradeNode {
+    /// One incoming trade flow record (`0x20` bytes) in [`TradeNode::INCOMING`].
+    pub struct TradeIncoming (size = 0x20) {
+        /// Incoming trade value (`i32` thousandths).
+        value: i32 @ 0x10,
+        /// Source trade node definition.
+        from: Option<TradeNodeDefinition> @ 0x18,
+    }
+}
+
+native_object! {
+    /// One outgoing trade route (`0x78` bytes) in [`TradeNodeDefinition::LINKS`].
+    pub struct TradeLink (size = 0x78) {
+        /// Destination trade node definition.
+        to: Option<TradeNodeDefinition> @ 0x30,
+    }
+}
+
+native_object! {
+    /// A trade node (`Province::TRADE_NODE`, `0x138` bytes).
+    pub struct TradeNode (size = 0x138) {
         /// Backing [`TradeNodeEntry`] array indexed by country tag index.
         entries: usize @ 0x18,
         /// Static definition pointer.
         definition: Option<TradeNodeDefinition> @ 0xa8,
+        /// Total trade value in thousandths of a ducat (`i32`).
+        value: i32 @ 0xb0,
+        /// Local produced trade value in thousandths of a ducat (`i32`).
+        local_value: i32 @ 0xb4,
+        /// Total trade power across all participants (`i32` thousandths).
+        total_power: i32 @ 0xc8,
+        /// Incoming trade value records (`std::vector<TradeIncoming>`).
+        sub incoming: StructVec<TradeIncoming> @ 0xf0,
+        /// Trade node database index (`i32`).
+        index: i32 @ 0x120,
     }
 }
 
@@ -434,6 +545,14 @@ native_object! {
     pub struct TradeNodeDefinition {
         /// Trade node key (`std::string`).
         sub key: NativeString @ 0x10,
+        /// Trade node display name (`std::string`).
+        sub name: NativeString @ 0x30,
+        /// Outgoing trade routes (`std::vector<TradeLink>`).
+        sub links: StructVec<TradeLink> @ 0x98,
+        /// Trade node definition index (`i32`).
+        index: i32 @ 0xd8,
+        /// Province ID where this trade node sits (`i32`).
+        location: i32 @ 0xdc,
     }
 }
 
@@ -441,9 +560,47 @@ native_object! {
     /// A country's entry in the trade node's country array (`0xc0` bytes).
     pub struct TradeNodeEntry (size = 0xc0) {
         country: Tag @ 0x10,
+        /// Maximum trade power demand (`i32` thousandths).
+        max_demand: i32 @ 0x44,
+        /// Country's own trade power (`i32` thousandths).
+        own_power: i32 @ 0x48,
+        /// Maximum trade power (`i32` thousandths).
+        max_power: i32 @ 0x4c,
+        /// Trade power transferred away (`i32` thousandths).
+        given: i32 @ 0x50,
+        /// Trade power received from others (`i32` thousandths).
+        got: i32 @ 0x54,
+        /// Selected outgoing route index (`i32`, `-1` for none).
+        steer_link: i32 @ 0xa8,
+        /// Merchant action (`0` collect, `1` steer).
+        merchant_kind: u8 @ 0xac,
+        /// Nonzero when this is the country's home trade node.
+        home: bool @ 0xad,
         /// Nonzero when the country has a merchant assigned to this node.
         has_merchant: bool @ 0xae,
         /// Current trading policy pointer, or null before assignment.
         policy: usize @ 0xb0,
+    }
+}
+
+native_object! {
+    /// Static definition of a merchant trading policy (`common/trading_policies`).
+    pub struct TradingPolicy {
+        /// Trading policy script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Trading policy index (`i32`).
+        index: i32 @ 0x50,
+    }
+}
+
+native_object! {
+    /// Global merchant trading policy definitions database.
+    pub struct TradingPolicyDatabase {
+        /// Embedded `CArray` of trading policies (`data` at `+0x48`, `count` at `+0x54`).
+        sub policies_array: PtrCArray<TradingPolicy> @ 0x40,
+        /// Convenience alias for `policies_array.data` (`+0x48`).
+        list: usize @ 0x48,
+        /// Convenience alias for `policies_array.count` (`+0x54`).
+        count: i32 @ 0x54,
     }
 }

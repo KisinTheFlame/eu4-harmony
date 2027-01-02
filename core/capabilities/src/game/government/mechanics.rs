@@ -9,7 +9,10 @@ use super::super::{action, conditions, content, modifiers, thousandths, Country,
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::ModifierSet;
+use eu4_harmony_core_native::objects::{
+    GovMechanicDef, GovMechanicInteraction, GovMechanicPowerDef, GovMechanicPowerState, GovMechanicState, Government as NativeGovernment, ModifierSet,
+    ScaledModifierEntry,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::government::args;
 use eu4_harmony_remote::{
@@ -21,62 +24,72 @@ use eu4_harmony_remote::{
 
 /// The government's mechanics, a `std::vector` of their states: each the
 /// mechanic's definition and the country it is of.
-const STATES: usize = 0x20;
+const STATES: usize = NativeGovernment::MECHANICS;
 mod state {
-    pub const DEFINITION: usize = 0x10;
+    use super::GovMechanicState;
+
+    pub const DEFINITION: usize = GovMechanicState::DEFINITION;
 }
 /// A mechanic's definition: its token and key, its powers and its
 /// interactions, the game's arrays of pointers to them.
 mod definition {
-    pub const TOKEN: usize = 0x8;
-    pub const KEY: usize = 0x10;
-    pub const POWERS: usize = 0xc0;
-    pub const INTERACTIONS: usize = 0xd8;
+    use super::GovMechanicDef;
+
+    pub const TOKEN: usize = GovMechanicDef::TOKEN;
+    pub const KEY: usize = GovMechanicDef::KEY;
+    pub const POWERS: usize = GovMechanicDef::POWERS;
+    pub const INTERACTIONS: usize = GovMechanicDef::INTERACTIONS;
 }
 /// A power's definition: its token and key, its bounds in thousandths, and
 /// its scaled modifiers and its reverse scaled ones, the game's arrays of
 /// [`ENTRY`]-byte entries; a range modifier is a scaled one marked so.
 mod power {
-    pub const TOKEN: usize = 0x8;
-    pub const KEY: usize = 0x10;
-    pub const MIN: usize = 0x58;
-    pub const MAX: usize = 0x5c;
-    pub const SCALED: usize = 0x70;
-    pub const REVERSE: usize = 0x88;
+    use super::GovMechanicPowerDef;
+
+    pub const TOKEN: usize = GovMechanicPowerDef::TOKEN;
+    pub const KEY: usize = GovMechanicPowerDef::KEY;
+    pub const MIN: usize = GovMechanicPowerDef::MIN;
+    pub const MAX: usize = GovMechanicPowerDef::MAX;
+    pub const SCALED: usize = GovMechanicPowerDef::SCALED;
+    pub const REVERSE: usize = GovMechanicPowerDef::REVERSE;
 }
 /// A scaled modifier: its conditions, a content trigger at its start; its
 /// modifiers, a set of (modifier, thousandths) pairs; where it starts and
 /// ends applying, in thousandths of the power; whether it applies whole
 /// outside them; whether it is a range modifier.
 mod entry {
-    pub const STRIDE: usize = 0x280;
-    pub const MODIFIERS: usize = 0x78;
-    pub const PAIRS: usize = 0x58;
-    pub const PAIR_COUNT: usize = 0x64;
-    pub const START: usize = 0x270;
-    pub const END: usize = 0x274;
-    pub const EXTEND: usize = 0x278;
-    pub const RANGE: usize = 0x279;
+    use super::{ModifierSet, ScaledModifierEntry};
+
+    pub const STRIDE: usize = ScaledModifierEntry::SIZE;
+    pub const MODIFIERS: usize = ScaledModifierEntry::MODIFIERS;
+    pub const PAIRS: usize = ModifierSet::PAIRS;
+    pub const PAIR_COUNT: usize = ModifierSet::COUNT;
+    pub const START: usize = ScaledModifierEntry::START;
+    pub const END: usize = ScaledModifierEntry::END;
+    pub const EXTEND: usize = ScaledModifierEntry::EXTEND;
+    pub const RANGE: usize = ScaledModifierEntry::RANGE;
 }
 /// An interaction: its token and key, the power its cost is paid in (its
 /// token, 0 for none) and the cost in thousandths, its conditions for being
 /// used and for being offered, and the token its cooldown is kept under (0:
 /// its own).
 mod interaction {
-    pub const TOKEN: usize = 0x8;
-    pub const KEY: usize = 0x30;
-    pub const COST_POWER: usize = 0x94;
-    pub const COST: usize = 0x98;
-    pub const TRIGGER: usize = 0xa0;
-    pub const POTENTIAL: usize = 0x108;
-    pub const COOLDOWN: usize = 0x1ac;
+    use super::GovMechanicInteraction;
+
+    pub const TOKEN: usize = GovMechanicInteraction::TOKEN;
+    pub const KEY: usize = GovMechanicInteraction::KEY;
+    pub const COST_POWER: usize = GovMechanicInteraction::COST_POWER;
+    pub const COST: usize = GovMechanicInteraction::COST;
+    pub const TRIGGER: usize = GovMechanicInteraction::TRIGGER;
+    pub const POTENTIAL: usize = GovMechanicInteraction::POTENTIAL;
+    pub const COOLDOWN: usize = GovMechanicInteraction::COOLDOWN;
 }
 /// The country's cooldowns, a `std::vector` of (token, date) pairs.
-const COOLDOWNS: usize = 0xeb8;
+const COOLDOWNS: usize = Country::COOLDOWNS;
 /// `(state, power token)`: the state's entry of the power, its value in
 /// thousandths at [`VALUE`]; null when it has none.
 const POWER: GameFunction<2> = GameFunction::at(0x7bc0c0);
-const VALUE: usize = 0x20;
+const VALUE: usize = GovMechanicPowerState::VALUE;
 /// `(interaction, state, reasons or null) -> bool`: whether the country may
 /// use the interaction now, writing the government view's reasons why not:
 /// its conditions for being offered, its cost, its cooldown, its trigger.

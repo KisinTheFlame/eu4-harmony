@@ -8,7 +8,7 @@ use super::super::{action, conditions, content, Country, Ctx, GResult, Session, 
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::functions::PAPACY_CURIA as CURIA, map, Religion};
+use eu4_harmony_core_native::objects::{campaign::functions::PAPACY_CURIA as CURIA, map, Age, Curia, GoldenBullMapNode, Papacy, PapalAction, Religion};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::religion::{args, ReligionOption};
@@ -16,13 +16,13 @@ use eu4_harmony_remote::religion::{args, ReligionOption};
 /// The papacy's actions, the game's own array of pointers (its data at
 /// `+0x18`, its count at `+0x24`), which the papal action command names
 /// one by its place in.
-const PAPACY_ACTIONS: usize = 0x10;
+const PAPACY_ACTIONS: usize = Papacy::ACTIONS;
 /// A papal action: its key, a `std::string`; its place among the
 /// papacy's actions, i32; its `allow` and `potential`, content triggers.
-const ACTION_KEY: usize = 0x10;
-const ACTION_INDEX: usize = 0x30;
-const ACTION_ALLOW: usize = 0x38;
-const ACTION_POTENTIAL: usize = 0xb0;
+const ACTION_KEY: usize = PapalAction::KEY;
+const ACTION_INDEX: usize = PapalAction::INDEX;
+const ACTION_ALLOW: usize = PapalAction::ALLOW;
+const ACTION_POTENTIAL: usize = PapalAction::POTENTIAL;
 /// `(action, i32 out, tag) -> i32 out`: what the action costs the country
 /// in papal influence, and from the curia's treasury, in thousandths, its
 /// modifiers counted.
@@ -31,9 +31,9 @@ const ACTION_TREASURY_COST: GameFunction<3> = GameFunction::at(0xa80a50);
 /// The curia: whether it is active, a byte, which the papal action
 /// command's check asks; its treasury, i32 thousandths of a ducat; the
 /// golden bull enacted, a pointer, null for none.
-const CURIA_ACTIVE: usize = 0x20;
-const CURIA_TREASURY: usize = 0x100;
-const CURIA_BULL: usize = 0xf8;
+const CURIA_ACTIVE: usize = Curia::ACTIVE;
+const CURIA_TREASURY: usize = Curia::TREASURY;
+const CURIA_BULL: usize = Curia::BULL;
 /// `(curia, tag, text) -> bool`: whether the country may call the
 /// ecumenical council, buy indulgence or invest papal influence in the
 /// curia now, writing the papacy view's lines into the `std::string` text
@@ -54,14 +54,14 @@ const INVEST_AMOUNT: usize = 0x233dadc;
 /// The golden bulls, a `std::map` by their keys whose node holds the bull
 /// itself from [`BULL`].
 const GOLDEN_BULLS: usize = 0x2358050;
-const BULL: usize = 0x40;
+const BULL: usize = GoldenBullMapNode::BULL;
 /// `(curia, bull, tag, text) -> bool`: whether the country may enact the
 /// golden bull now, as the curia controller, writing the view's lines.
 const MAY_PICK_BULL: GameFunction<4> = GameFunction::at(0xdbf750);
 /// What a golden bull costs from the curia's treasury: the value at `+0xe4`
 /// of the world's `+0x2420` times a define, in thousandths.
 const WORLD_CURIA_BASE: usize = eu4_harmony_core_native::objects::World::AGE;
-const CURIA_BASE_VALUE: usize = 0xe4;
+const CURIA_BASE_VALUE: usize = Age::CURIA_BASE_VALUE;
 const BULL_COST_FACTOR: usize = 0x233e598;
 
 pub fn points() -> Vec<Point> {
@@ -136,8 +136,11 @@ fn papacy(m: &Memory, country: Country) -> GResult<Option<(usize, usize)>> {
         return Ok(None);
     };
     match religion.papacy(m)? {
-        0 => Ok(None),
-        papacy => Ok(Some((papacy, CURIA.call(m, [papacy])?))),
+        None => Ok(None),
+        Some(papacy) => {
+            let papacy = papacy.addr();
+            Ok(Some((papacy, CURIA.call(m, [papacy])?)))
+        }
     }
 }
 

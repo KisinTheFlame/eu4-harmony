@@ -7,6 +7,7 @@ use super::{action, power, thousandths, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{Country, NavalDoctrine};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::naval_doctrines::{args, NavalDoctrineOption};
@@ -30,11 +31,11 @@ const FORCE_LIMIT: GameFunction<3> = GameFunction::at(0x348000);
 const LEAST_FORCE_LIMIT: usize = 0x233db0c;
 /// A doctrine's content key, a `std::string`, which is also its name's
 /// localisation key.
-const KEY: usize = 0x278;
+const KEY: usize = NavalDoctrine::KEY;
 /// A doctrine's cost for each sailor, i32 thousandths of a ducat.
-const SAILOR_COST: usize = 0x29c;
+const SAILOR_COST: usize = NavalDoctrine::SAILOR_COST;
 /// The country's doctrine, a pointer; null while it has none.
-const DOCTRINE: usize = 0x9a60;
+const DOCTRINE: usize = Country::NAVAL_DOCTRINE;
 const MOST: usize = 1_000;
 
 pub fn points() -> Vec<Point> {

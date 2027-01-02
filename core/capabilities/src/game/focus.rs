@@ -13,7 +13,7 @@ use eu4_harmony_remote::{
 };
 
 /// A country's national focus: 0 to 2 a kind of power, 3 none.
-const FOCUS: usize = 0x2868;
+const FOCUS: usize = Country::FOCUS;
 const NONE: i32 = 3;
 /// Whether the country may change its focus now: `(country, text)`, the
 /// text, when not null, given the line saying when it may.

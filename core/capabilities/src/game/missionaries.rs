@@ -10,7 +10,7 @@ use super::{
 };
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::Province as NativeProvince;
+use eu4_harmony_core_native::objects::{Construction, Country, Province as NativeProvince};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::missionaries::args;
 use eu4_harmony_remote::{
@@ -31,11 +31,11 @@ const UPKEEP: GameFunction<3> = GameFunction::at(0x34c730);
 /// The province's missionary construction, or null: `(province)`.
 const CONSTRUCTION: GameFunction<1> = GameFunction::at(0xa1a360);
 /// The missionary construction's country.
-const SENDER: usize = 0x80;
+const SENDER: usize = Construction::MAKES;
 /// The country's multiplier of the upkeep, thousandths.
-const UPKEEP_FACTOR: usize = 0xedc;
+const UPKEEP_FACTOR: usize = Country::MISSIONARY_UPKEEP_FACTOR;
 /// How many of the country's missionaries the game sends by itself.
-const AUTOMATIC: usize = 0x14a0;
+const AUTOMATIC: usize = Country::AUTOMATIC_MISSIONARIES;
 
 pub fn points() -> Vec<Point> {
     vec![

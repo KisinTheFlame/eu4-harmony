@@ -7,7 +7,7 @@ use super::{action, commands, content, thousandths, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::functions, Culture, Province, Religion};
+use eu4_harmony_core_native::objects::{campaign::functions, Advisor as NativeAdvisor, AdvisorPool, AdvisorPoolNode, AdvisorType, Culture, Province, Religion, World};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::advisors::args;
 use eu4_harmony_remote::{
@@ -23,30 +23,34 @@ const SEATS: usize = eu4_harmony_core_world::Country::ADVISOR_SEATS;
 /// index; a pool's list of the advisors offered, from [`POOL_FIRST`], is of
 /// nodes holding the advisor (filled in as found) and its ID at
 /// [`NODE_ID`], the next node at [`NODE_NEXT`].
-const POOLS: usize = 0x1c30;
-const POOL_FIRST: usize = 0x10;
-const NODE_ID: usize = 0x8;
-const NODE_NEXT: usize = 0x18;
+const POOLS: usize = World::ADVISOR_POOLS;
+const POOL_FIRST: usize = AdvisorPool::FIRST;
+const NODE_ID: usize = AdvisorPoolNode::ID;
+const NODE_NEXT: usize = AdvisorPoolNode::NEXT;
 /// An advisor's fields: its ID (type at `+0x10`, number at `+0x14`), name,
 /// skill, type, discount (what its salary is worked out from), culture and
 /// religion; the method that says whether it is an advisor at all.
 mod advisor {
-    pub const ID: usize = 0x10;
-    pub const NUMBER: usize = 0x14;
-    pub const NAME: usize = 0x20;
-    pub const SKILL: usize = 0x40;
-    pub const TYPE: usize = 0x2a0;
-    pub const DISCOUNT: usize = 0x2c0;
-    pub const CULTURE: usize = 0x2c8;
-    pub const RELIGION: usize = 0x2d0;
-    pub const REAL: usize = eu4_harmony_core_world::Country::ADVISOR_REAL;
+    use super::NativeAdvisor;
+
+    pub const ID: usize = NativeAdvisor::ID;
+    pub const NUMBER: usize = NativeAdvisor::NUMBER;
+    pub const NAME: usize = NativeAdvisor::NAME;
+    pub const SKILL: usize = NativeAdvisor::SKILL;
+    pub const TYPE: usize = NativeAdvisor::ADVISOR_TYPE;
+    pub const DISCOUNT: usize = NativeAdvisor::DISCOUNT;
+    pub const CULTURE: usize = NativeAdvisor::CULTURE;
+    pub const RELIGION: usize = NativeAdvisor::RELIGION;
+    pub const REAL: usize = NativeAdvisor::REAL;
     /// The type every advisor's ID has.
     pub const ID_TYPE: u32 = 51;
 }
 /// An advisor type's kind of monarch power, by its index, and its key.
 mod kind {
-    pub const POWER: usize = 0xfc;
-    pub const KEY: usize = 0x120;
+    use super::AdvisorType;
+
+    pub const POWER: usize = AdvisorType::POWER;
+    pub const KEY: usize = AdvisorType::KEY;
 }
 /// `(advisor, out, tag by value) -> out`: what hiring the advisor costs, in
 /// thousandths of a ducat, as the court view's hire button checks it and

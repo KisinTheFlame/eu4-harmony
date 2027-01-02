@@ -31,7 +31,7 @@ const MAY_REDUCE_WAR_EXHAUSTION: GameFunction<2> = GameFunction::at(0x38d270);
 /// at −3); the command's check also refuses the policy it has.
 const MAY_SET_NATIVE_POLICY: GameFunction<2> = GameFunction::at(0x3ed100);
 /// The country's native policy, an i32: the place in [`NATIVE_POLICIES`].
-const NATIVE_POLICY: usize = 0x286c;
+const NATIVE_POLICY: usize = Country::NATIVE_POLICY;
 /// The native policies by number, as the game's tokens name them; the
 /// command refuses 4 and above. 0, none, is not one of the view's buttons.
 const NATIVE_POLICIES: [&str; 4] = ["native_policy_none", "native_policy_coexist", "native_policy_trade", "native_policy_hostile"];

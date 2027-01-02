@@ -6,7 +6,7 @@ use super::{action, commands, content::checks, geography, power, thousandths, Co
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Culture, PtrVec};
+use eu4_harmony_core_native::objects::{list, Culture, CultureDatabase, PtrVec};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::cultures::args;
 use eu4_harmony_remote::{
@@ -17,21 +17,23 @@ use eu4_harmony_remote::{
 /// The game's cultures, made on first use: `() -> database`, whose vector of
 /// cultures by their index runs from [`ALL`] to [`ALL_END`].
 const DATABASE: GameFunction<0> = GameFunction::at(0x27b4d0);
-const ALL: usize = 0x28;
-const ALL_END: usize = 0x30;
+const ALL: usize = CultureDatabase::ALL;
+const ALL_END: usize = CultureDatabase::ALL + 8;
 /// A culture's fields: its key's token ([`Culture::TOKEN`]), its name in the
 /// player language, a `std::string`, and its index in the database, which a
 /// spending carries.
 mod culture {
-    pub const NAME: usize = 0x68;
-    pub const INDEX: usize = 0x90;
+    use super::Culture;
+
+    pub const NAME: usize = Culture::NAME;
+    pub const INDEX: usize = Culture::INDEX;
 }
 /// A country's cultures: the cultures it has promoted to accepted, a list of
 /// nodes holding the culture at `+0` and the next node at
 /// [`ACCEPTED_NEXT`]; and how many accepted culture slots they take, i32.
-const ACCEPTED: usize = 0x1230;
-const ACCEPTED_NEXT: usize = 0x10;
-const SLOTS_USED: usize = 0x1240;
+const ACCEPTED: usize = Country::ACCEPTED_CULTURES;
+const ACCEPTED_NEXT: usize = list::NEXT;
+const SLOTS_USED: usize = Country::ACCEPTED_CULTURE_COUNT;
 /// `(country, culture) -> bool`: whether the country accepts the culture:
 /// its primary culture, one of the primary culture's group the game accepts
 /// with it, or one it promoted.

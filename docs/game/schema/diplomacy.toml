@@ -65,6 +65,20 @@ fields = [
   { offset = 0x34, name = "state", type = "i32", doc = "Answer state (`i32`: [`Self::UNANSWERED`], [`Self::DECLINED`], or [`Self::ACCEPTED`])." },
   { offset = 0x38, name = "offer", type = "bool", doc = "Nonzero when starting something (an alliance, a war), `0` when ending it\n(the trailing byte at `+0x39` is also zeroed by the game's constructor)." },
   { offset = 0x3c, name = "id", type = "u32", doc = "Offer ID assigned when reaching a human player (`u32`, `0` until then)." },
+  { offset = 0x40, name = "fields", kind = "addr", doc = "Start of polymorphic subclass payload fields (`+0x40`)." },
+]
+
+[structs.OfferCondottieriAction]
+doc = "Offer-condottieri diplomatic action (subclass of [`DiplomaticAction`])."
+fields = [
+  { offset = 0x48, name = "army", kind = "mut", type = "Option<Unit>", doc = "Offered army pointer (`CUnit*`)." },
+  { offset = 0x50, name = "army_id", kind = "mut", type = "u32", doc = "Offered army persistent ID (`u32`)." },
+]
+
+[structs.CallToArmsAction]
+doc = "Call-to-arms diplomatic action (subclass of [`DiplomaticAction`])."
+fields = [
+  { offset = 0x54, name = "asking", kind = "mut", type = "bool", doc = "Nonzero when calling an ally into war." },
 ]
 
 [structs.DiplomaticCommand]

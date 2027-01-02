@@ -162,6 +162,35 @@ fields = [
   { offset = 0x20, name = "children", kind = "addr", ghidra_type = "List", doc = "Embedded doubly-linked list (`crate::objects::list`) of history records." },
 ]
 
+[structs.TriggerBlock]
+doc = "Embedded content trigger block (`CTrigger`)."
+fields = [
+  { offset = 0x38, name = "reader", kind = "addr", doc = "Embedded reader sub-object inside a content trigger block." },
+]
+
+[structs.FlagSet]
+doc = "Embedded script flag table (`CFlags`, `0x40` bytes)."
+size = 0x40
+fields = [
+  { offset = 0x10, name = "ids", kind = "sub", type = "ValVec<u16>", doc = "Set flag IDs (`std::vector<u16>`)." },
+  { offset = 0x28, name = "days", kind = "sub", type = "ValVec<i32>", doc = "Per-flag set date (`std::vector<i32>`)." },
+]
+
+[structs.VariableSet]
+doc = "Embedded script variable map wrapper (`CVariables`)."
+size = 0x50
+fields = [
+  { offset = 0x10, name = "map", kind = "addr", doc = "Embedded `std::unordered_map<std::string, int>` (list head at `+0x18`)." },
+  { offset = 0x18, name = "head", type = "usize", ghidra_omit = true, doc = "List head pointer of the underlying `unordered_map`." },
+]
+
+[structs.VariableNode]
+doc = "One `std::unordered_map` node in [`VariableSet::MAP`]."
+fields = [
+  { offset = 0x10, name = "name", kind = "sub", type = "NativeString", doc = "Variable name (`std::string`)." },
+  { offset = 0x30, name = "value", type = "i32", doc = "Fixed-point thousandths variable value (`i32`)." },
+]
+
 [structs.FileStream]
 doc = "File-backed stream (`CFileStream`, vtable `MemoryStream::FILE_VTABLE`)."
 vtable = "FileStream"

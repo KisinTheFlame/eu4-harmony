@@ -12,7 +12,7 @@ use eu4_harmony_remote::forts::args;
 use eu4_harmony_remote::{choices::Choice, forts::PlayerFort, ProvinceId};
 
 /// A province's byte that says it has a fort.
-const HAS_FORT: usize = 0x2dd8;
+const HAS_FORT: usize = Province::HAS_FORT;
 /// `(tag by value, province ID, text or null)`: whether the country may
 /// mothball or reopen the fort, with the box's reasons.
 const MAY_MOTHBALL: GameFunction<3> = GameFunction::at(0x5db5a0);

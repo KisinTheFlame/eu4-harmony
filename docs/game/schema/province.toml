@@ -23,11 +23,19 @@ fields = [
   { offset = 0x10, name = "map_area", type = "Option<AreaDefinition>", doc = "Static map area definition pointer ([`AreaDefinition`])." },
 ]
 
+[structs.BuildingDatabase]
+doc = "Global building definitions database (`CBuildingDatabase`)."
+fields = [
+  { offset = 0x10, name = "by_index", kind = "sub", type = "PtrVec<Building>", doc = "Building definitions indexed by building ID (`std::vector<CBuilding*>`)." },
+]
+
 [structs.Building]
 doc = "A kind of building (`common/buildings`)."
 fields = [
   { offset = 0x14, name = "index", type = "i32", doc = "Index in the building database (`i32`; `0` for the none placeholder)." },
+  { offset = 0x20, name = "obsoletes", type = "Option<Building>", doc = "Previous building tier obsoleted by this building." },
   { offset = 0x28, name = "name", kind = "sub", type = "NativeString", doc = "Building key (`std::string`, e.g. `marketplace`)." },
+  { offset = 0x740, name = "base_cost", type = "i32", doc = "Base construction cost in thousandths of a ducat (`i32`)." },
   { offset = 0x75c, name = "manufactory_goods_count", type = "i32", doc = "Number of eligible trade goods." },
   { offset = 0x77b, name = "not_generic_manufactory", type = "u8", doc = "Exclusion from generic manufactory resolution." },
 ]
@@ -64,12 +72,19 @@ fields = [
   { offset = 0x88, name = "builder", type = "Tag", doc = "Builder country tag (`Tag`, checked by great project cancel/boost commands)." },
 ]
 
+[structs.CultureDatabase]
+doc = "Global culture definitions database (`CCultureDatabase`)."
+fields = [
+  { offset = 0x28, name = "all", kind = "sub", type = "PtrVec<Culture>", doc = "All culture definitions (`std::vector<CCulture*>`)." },
+]
+
 [structs.Culture]
 doc = "A culture definition (`CCulture`, pointed to by `Province::CULTURE`, `Country::PRIMARY_CULTURE`, `Person::CULTURE`)."
 vtable = "Culture"
 fields = [
   { offset = 0x10, name = "token", type = "u32", doc = "Save/script token ID (`u32`)." },
   { offset = 0x48, name = "key", kind = "sub", type = "NativeString", doc = "Culture script key (`std::string`)." },
+  { offset = 0x68, name = "name", kind = "sub", type = "NativeString", doc = "Culture display name (`std::string`)." },
   { offset = 0x88, name = "group", type = "Option<CultureGroup>", doc = "Owning culture group pointer." },
   { offset = 0x90, name = "index", type = "i32", doc = "Culture database index (`i32`)." },
 ]
@@ -86,15 +101,34 @@ slots = [
   { offset = 0x40, name = "is_valid", rust_const = "VALID", doc = "Vtable offset answering whether a culture or religion object is real/valid.", sig = "bool(Culture* self)" },
 ]
 
+[structs.EdictDatabase]
+doc = "Global state edict definitions database (`CStateEdictDatabase`)."
+fields = [
+  { offset = 0x10, name = "list", kind = "sub", type = "PtrVec<EdictDefinition>", doc = "All state edict definitions (`std::vector<CEdictDefinition*>`)." },
+]
+
 [structs.EdictDefinition]
 doc = "Static definition of a state edict (`ProvinceEdict::DEFINITION`)."
 fields = [
   { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "State edict key (`std::string`)." },
+  { offset = 0x2d0, name = "index", type = "i32", doc = "State edict index (`i32`)." },
+]
+
+[vtables.GreatProject]
+rva = "0x1cb4428"
+doc = "CGreatProject vtable."
+slots = [
+  { offset = 0x60, name = "can_upgrade", doc = "Vtable offset checking whether a country may upgrade this great project.", sig = "bool(GreatProject* self, void* country, bool flag, void* reasons)", rva = "0x7d1560" },
+  { offset = 0x68, name = "upgrade_time", doc = "Vtable offset computing modifier-adjusted upgrade duration.", sig = "void*(GreatProject* self, void* out, void* country, void* explanation)", rva = "0x7d1730" },
+  { offset = 0x70, name = "cost", doc = "Vtable offset computing upgrade cost.", sig = "void*(GreatProject* self, void* out, void* country, void* explanation)", rva = "0x7d17a0" },
+  { offset = 0x98, name = "can_move", doc = "Vtable offset checking whether a country may move this great project.", sig = "bool(GreatProject* self, void* country, Province* province, bool flag, void* reasons)", rva = "0x7d1ef0" },
+  { offset = 0xa8, name = "move_cost", doc = "Vtable offset computing relocation cost.", sig = "void*(GreatProject* self, void* out, void* country, Province* province)", rva = "0x7d2550" },
 ]
 
 [structs.GreatProject]
 doc = "A great project instance (`0x5e8` bytes, in [`crate::objects::GreatProjects`])."
 size = 0x5e8
+vtable = "GreatProject"
 fields = [
   { offset = 0x10, name = "definition", type = "Option<GreatProjectDef>", doc = "Great project definition pointer." },
   { offset = 0x5e0, name = "province", type = "i32", doc = "Province ID it stands in (`i32`, `0` when absent)." },
@@ -197,9 +231,12 @@ fields = [
   { offset = 0xa0, name = "core_history", kind = "sub", type = "PtrVec<HistoryEntry>", doc = "Core-change history vector (`std::vector<HistoryEntry*>`)." },
   { offset = 0xd0, name = "institutions", kind = "sub", type = "ValVec<i32>", doc = "Institution progress vector (`std::vector<i32>`, fixed-point thousandths)." },
   { offset = 0xe8, name = "trade_node", type = "Option<TradeNode>", doc = "Trade node pointer." },
+  { offset = 0x1b8, name = "flags", kind = "sub", type = "FlagSet", doc = "Province script flags ([`crate::objects::FlagSet`])." },
+  { offset = 0x238, name = "variables", kind = "sub", type = "VariableSet", doc = "Province script variables ([`crate::objects::VariableSet`])." },
   { offset = 0x2e0, name = "state", type = "Option<ProvinceState>", doc = "Owner's country state in this area (`None` when not in a state)." },
   { offset = 0x2f0, name = "named_modifiers", kind = "sub", type = "PtrVec<NamedModifier>", doc = "Scripted named modifiers (`std::vector<CNamedModifier*>`)." },
   { offset = 0x350, name = "units", kind = "sub", type = "PtrList<Unit>", doc = "Units currently located in this province (`list` of `CUnit*`)." },
+  { offset = 0x388, name = "siege", type = "Option<Siege>", doc = "Active siege in this province (`CSiege*`)." },
   { offset = 0x3b0, name = "buildings", kind = "sub", type = "StructVec<BuildingSlot>", doc = "Building slots (`std::vector` of `BuildingSlot`)." },
   { offset = 0x3e0, name = "base_manpower", type = "i32", doc = "Base manpower (`i32` thousandths)." },
   { offset = 0x3e4, name = "base_tax", type = "i32", doc = "Base tax (`i32` thousandths)." },
@@ -215,8 +252,10 @@ fields = [
   { offset = 0x470, name = "controller", type = "Tag", doc = "Controller country tag." },
   { offset = 0x488, name = "tribal_owner", type = "Tag", doc = "Tribal land owner tag (`Tag`)." },
   { offset = 0x490, name = "cores", kind = "sub", type = "ValVec<Tag>", doc = "Countries holding a core (`std::vector<Tag>`)." },
+  { offset = 0x4a8, name = "territorial_cores", kind = "sub", type = "ValVec<Tag>", doc = "Countries holding a territorial core (`std::vector<Tag>`)." },
   { offset = 0x4c0, name = "claims", kind = "sub", type = "ValList<Tag>", doc = "Countries holding a claim (`list` of `Tag`)." },
   { offset = 0x4d8, name = "constructions", kind = "sub", type = "PtrList<Construction>", doc = "Active constructions (`list` of `Construction*`)." },
+  { offset = 0x518, name = "parliament_seat", type = "Option<ParliamentSeat>", doc = "Parliament seat assigned to this province (`None` when none)." },
   { offset = 0x5a0, name = "separatism", type = "i32", doc = "Years of separatism left (`i32`, saved as `nationalism`)." },
   { offset = 0x5e0, name = "discovered_by", type = "usize", doc = "Discovery bitset (`u32*`, indexed by country tag index)." },
   { offset = 0x830, name = "reformation_progress", type = "i32", doc = "Center-of-reformation conversion progress (`i32`)." },
@@ -230,6 +269,7 @@ fields = [
   { offset = 0x959, name = "fogged", type = "u8", doc = "Fog/discovery byte (`FOGGED_BIT`, `UNDISCOVERED_BIT`).", comment = "0x10 terra_incognita, 0x20 fog" },
   { offset = 0x960, name = "center_of_trade", type = "Option<CenterOfTrade>", doc = "Center of trade pointer (`None` for none)." },
   { offset = 0x998, name = "modifiers", kind = "sub", type = "ModifierSet", ghidra_type = "CModifierSetBase", doc = "Embedded modifier set (`CModifierSet`)." },
+  { offset = 0x2dd8, name = "has_fort", type = "bool", doc = "Nonzero when the province currently has a fort building." },
   { offset = 0x2ddc, name = "fort_level_mothballed", type = "i32", doc = "Residual fort level while mothballed (`i32`)." },
   { offset = 0x2de0, name = "fort_level", type = "i32", doc = "Active fort level (`i32`)." },
   { offset = 0x2df0, name = "min_autonomy", type = "i32", analysis_only = true },
@@ -247,6 +287,7 @@ doc = "A province's map geometry data (at [`Province::GEOMETRY`])."
 fields = [
   { offset = 0x10, name = "name", kind = "sub", type = "NativeString", doc = "Province display name (`std::string`)." },
   { offset = 0x30, name = "terrain_type", type = "Option<Terrain>", doc = "Terrain type (`CTerrain*`)." },
+  { offset = 0x40, name = "area", type = "Option<AreaDefinition>", doc = "Static map area containing this province ([`AreaDefinition`])." },
   { offset = 0x150, name = "id", type = "i32", doc = "Province ID (`i32`)." },
   { offset = 0x168, name = "adjacent", kind = "sub", type = "StructVec<Adjacency>", doc = "Neighbor adjacency records (`std::vector<Adjacency>`)." },
   { offset = 0x228, name = "terrain", type = "u8", doc = "Land and lake bitflags (`u8`).", comment = "0x08 land, 0x10 lake" },
@@ -260,6 +301,7 @@ fields = [
   { offset = 0x18, name = "prosperity", type = "i32", doc = "State prosperity (`i32` thousandths)." },
   { offset = 0x1c, name = "owner", type = "Tag", doc = "Owning country tag (`Tag`, unaligned)." },
   { offset = 0x28, name = "edict", type = "Option<ProvinceEdict>", doc = "Active state edict pointer (`None` when no edict is active)." },
+  { offset = 0x38, name = "order", type = "Option<HolyOrder>", doc = "Established holy order in this state (`None` when none)." },
 ]
 
 [structs.Terrain]
@@ -280,17 +322,72 @@ fields = [
   { offset = 0x00, name = "nodes", kind = "sub", type = "PtrVec<TradeNode>", doc = "All trade node pointers (`std::vector<CTradeNode*>`)." },
 ]
 
+[structs.TradeCompanyInvestmentDatabase]
+doc = "Global trade company investments database (`CTradeCompanyDatabase`)."
+fields = [
+  { offset = 0x80, name = "investments_array", kind = "sub", type = "PtrCArray<TradeCompanyInvestment>", doc = "Embedded `CArray` of trade company investments (`data` at `+0x88`, `count` at `+0x94`)." },
+  { offset = 0x88, name = "investments", type = "usize", ghidra_omit = true, doc = "Convenience alias for `investments_array.data` (`+0x88`)." },
+  { offset = 0x94, name = "investment_count", type = "i32", ghidra_omit = true, doc = "Convenience alias for `investments_array.count` (`+0x94`)." },
+]
+
+[structs.TradeCompanyInvestment]
+doc = "Static definition of a trade company investment (`common/tradecompany_investments`)."
+fields = [
+  { offset = 0x10, name = "index", type = "i32", doc = "Investment index (`i32`)." },
+  { offset = 0x20, name = "key", kind = "sub", type = "NativeString", doc = "Investment script key (`std::string`)." },
+]
+
+[structs.TradingPolicyDatabase]
+doc = "Global merchant trading policy definitions database."
+fields = [
+  { offset = 0x40, name = "policies_array", kind = "sub", type = "PtrCArray<TradingPolicy>", doc = "Embedded `CArray` of trading policies (`data` at `+0x48`, `count` at `+0x54`)." },
+  { offset = 0x48, name = "list", type = "usize", ghidra_omit = true, doc = "Convenience alias for `policies_array.data` (`+0x48`)." },
+  { offset = 0x54, name = "count", type = "i32", ghidra_omit = true, doc = "Convenience alias for `policies_array.count` (`+0x54`)." },
+]
+
+[structs.TradingPolicy]
+doc = "Static definition of a merchant trading policy (`common/trading_policies`)."
+fields = [
+  { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Trading policy script key (`std::string`)." },
+  { offset = 0x50, name = "index", type = "i32", doc = "Trading policy index (`i32`)." },
+]
+
 [structs.TradeNode]
-doc = "A trade node (`Province::TRADE_NODE`)."
+doc = "A trade node (`Province::TRADE_NODE`, `0x138` bytes)."
+size = 0x138
 fields = [
   { offset = 0x18, name = "entries", type = "usize", doc = "Backing [`TradeNodeEntry`] array indexed by country tag index." },
   { offset = 0xa8, name = "definition", type = "Option<TradeNodeDefinition>", doc = "Static definition pointer." },
+  { offset = 0xb0, name = "value", type = "i32", doc = "Total trade value in thousandths of a ducat (`i32`)." },
+  { offset = 0xb4, name = "local_value", type = "i32", doc = "Local produced trade value in thousandths of a ducat (`i32`)." },
+  { offset = 0xc8, name = "total_power", type = "i32", doc = "Total trade power across all participants (`i32` thousandths)." },
+  { offset = 0xf0, name = "incoming", kind = "sub", type = "StructVec<TradeIncoming>", doc = "Incoming trade value records (`std::vector<TradeIncoming>`)." },
+  { offset = 0x120, name = "index", type = "i32", doc = "Trade node database index (`i32`)." },
+]
+
+[structs.TradeIncoming]
+doc = "One incoming trade flow record (`0x20` bytes) in [`TradeNode::INCOMING`]."
+size = 0x20
+fields = [
+  { offset = 0x10, name = "value", type = "i32", doc = "Incoming trade value (`i32` thousandths)." },
+  { offset = 0x18, name = "from", type = "Option<TradeNodeDefinition>", doc = "Source trade node definition." },
 ]
 
 [structs.TradeNodeDefinition]
 doc = "Static definition of a trade node (`TradeNode::DEFINITION`)."
 fields = [
   { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Trade node key (`std::string`)." },
+  { offset = 0x30, name = "name", kind = "sub", type = "NativeString", doc = "Trade node display name (`std::string`)." },
+  { offset = 0x98, name = "links", kind = "sub", type = "StructVec<TradeLink>", doc = "Outgoing trade routes (`std::vector<TradeLink>`)." },
+  { offset = 0xd8, name = "index", type = "i32", doc = "Trade node definition index (`i32`)." },
+  { offset = 0xdc, name = "location", type = "i32", doc = "Province ID where this trade node sits (`i32`)." },
+]
+
+[structs.TradeLink]
+doc = "One outgoing trade route (`0x78` bytes) in [`TradeNodeDefinition::LINKS`]."
+size = 0x78
+fields = [
+  { offset = 0x30, name = "to", type = "Option<TradeNodeDefinition>", doc = "Destination trade node definition." },
 ]
 
 [structs.TradeNodeEntry]
@@ -298,6 +395,14 @@ doc = "A country's entry in the trade node's country array (`0xc0` bytes)."
 size = 0xc0
 fields = [
   { offset = 0x10, name = "country", type = "Tag" },
+  { offset = 0x44, name = "max_demand", type = "i32", doc = "Maximum trade power demand (`i32` thousandths)." },
+  { offset = 0x48, name = "own_power", type = "i32", doc = "Country's own trade power (`i32` thousandths)." },
+  { offset = 0x4c, name = "max_power", type = "i32", doc = "Maximum trade power (`i32` thousandths)." },
+  { offset = 0x50, name = "given", type = "i32", doc = "Trade power transferred away (`i32` thousandths)." },
+  { offset = 0x54, name = "got", type = "i32", doc = "Trade power received from others (`i32` thousandths)." },
+  { offset = 0xa8, name = "steer_link", type = "i32", doc = "Selected outgoing route index (`i32`, `-1` for none)." },
+  { offset = 0xac, name = "merchant_kind", type = "u8", doc = "Merchant action (`0` collect, `1` steer)." },
+  { offset = 0xad, name = "home", type = "bool", doc = "Nonzero when this is the country's home trade node." },
   { offset = 0xae, name = "has_merchant", type = "bool", doc = "Nonzero when the country has a merchant assigned to this node." },
   { offset = 0xb0, name = "policy", type = "usize", doc = "Current trading policy pointer, or null before assignment." },
 ]

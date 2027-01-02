@@ -7,7 +7,7 @@ use super::{action, conditions, content, power, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::IdeaGroup;
+use eu4_harmony_core_native::objects::{Idea, IdeaDatabase, IdeaGroup};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::ideas::args;
 use eu4_harmony_remote::{
@@ -18,22 +18,24 @@ use eu4_harmony_remote::{
 /// The idea groups' database, made on first use by its getter: the groups
 /// at `+0x20` and the ideas at `+0x38`, `std::vector`s of pointers.
 const DATABASE: usize = 0x242bce0;
-const GROUPS: usize = 0x20;
-const IDEAS: usize = 0x38;
+const GROUPS: usize = IdeaDatabase::GROUPS;
+const IDEAS: usize = IdeaDatabase::IDEAS;
 /// An idea group: its key, its ideas (a `std::vector` of pointers), the
 /// conditions for taking it (`trigger`) and for buying its ideas
 /// (`can_buy_idea`), its category (0 administrative, 1 diplomatic, 2
 /// military) and its index; whether it is free is
 /// [`IdeaGroup::FREE`].
 mod group {
-    pub const KEY: usize = 0x10;
-    pub const TRIGGER: usize = 0x48;
-    pub const CAN_BUY: usize = 0xc0;
-    pub const CATEGORY: usize = 0x570;
-    pub const INDEX: usize = 0x5b4;
+    use super::IdeaGroup;
+
+    pub const KEY: usize = IdeaGroup::KEY;
+    pub const TRIGGER: usize = IdeaGroup::TRIGGER;
+    pub const CAN_BUY: usize = IdeaGroup::CAN_BUY;
+    pub const CATEGORY: usize = IdeaGroup::CATEGORY;
+    pub const INDEX: usize = IdeaGroup::INDEX;
 }
 /// An idea's key (an idea is of class `0x1cbaa30`).
-const IDEA_KEY: usize = 0x158;
+const IDEA_KEY: usize = Idea::KEY;
 /// `(country) -> bool`: whether the country has an idea group slot free.
 const SLOT_FREE: GameFunction<1> = GameFunction::at(0x32e2d0);
 /// `(group, tag) -> bool`, whether the country may take the group, its

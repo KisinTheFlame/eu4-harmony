@@ -6,8 +6,10 @@ use crate::{
         application::Application,
         camera::Camera,
         campaign::Tag,
+        common::FlagSet,
         country::{Age, Country},
         gui::{FlagshipDesigner, GuiDialog, GuiWindow, MessageIconHolder, TooltipManager},
+        province::ModifierSet,
         script::EventScope,
         text::GraphicalMap,
     },
@@ -43,6 +45,46 @@ native_object! {
 }
 
 native_object! {
+    /// Static definition of a celestial decree (`common/decrees`).
+    pub struct CelestialDecree {
+        /// Decree script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Meritocracy cost (`i32` thousandths).
+        cost: i32 @ 0x34,
+        /// Decree duration in days (`i32`).
+        duration: i32 @ 0x38,
+        /// Embedded content trigger block.
+        addr potential @ 0x260,
+    }
+}
+
+native_object! {
+    /// Global celestial decrees database (`0x242bb08`).
+    pub struct CelestialDecreeDatabase {
+        /// List head of `std::unordered_map` holding [`CelestialDecreeNode`]s.
+        list: usize @ 0x08,
+    }
+}
+
+native_object! {
+    /// One `std::unordered_map` node in [`CelestialDecreeDatabase::LIST`].
+    pub struct CelestialDecreeNode {
+        /// Celestial decree definition pointer.
+        decree: Option<CelestialDecree> @ 0x30,
+    }
+}
+
+native_object! {
+    /// Empire of China state (`CCelestialEmpire`, embedded at `World::CELESTIAL`, extends [`Empire`]).
+    pub struct CelestialEmpire (size = 0x80) {
+        /// Currently active celestial decree pointer.
+        in_force: Option<CelestialDecree> @ 0x68,
+        /// Date when [`Self::IN_FORCE`] was enacted (`i32`).
+        enacted: i32 @ 0x70,
+    }
+}
+
+native_object! {
     /// The country manager singleton (`CCountryManager`, at [`crate::objects::campaign::globals::COUNTRY_MANAGER`]).
     pub struct CountryManager {
         /// Embedded `CArray<CCountry*>` header (`0x110..0x128`).
@@ -60,6 +102,28 @@ native_object! {
 }
 
 native_object! {
+    /// Shared imperial state base (`CHolyRomanEmpire` at `World::HRE` and base of [`CelestialEmpire`]).
+    pub struct Empire (size = 0x560) {
+        /// Current emperor country tag (`Tag`).
+        emperor: Tag @ 0x10,
+        /// Imperial authority or Mandate (`i32` thousandths).
+        value: i32 @ 0x18,
+        /// Enacted imperial reforms (`CArray<CImperialReform*>`).
+        sub passed: PtrCArray<ImperialReform> @ 0x20,
+        /// Nonzero once the HRE has been dismantled.
+        gone: bool @ 0x50,
+        /// Number of HRE member princes (`i32`).
+        princes: i32 @ 0x5c,
+        /// Per-country HRE membership byte table indexed by `Country::MEMBER_INDEX`.
+        members: usize @ 0x78,
+        /// Nonzero once `Revoke the Privilegia` has been passed.
+        revoked: bool @ 0x504,
+        /// Active imperial incident pointer (`None` when none).
+        incident: Option<ImperialIncident> @ 0x548,
+    }
+}
+
+native_object! {
     /// A game event definition.
     pub struct Event {
         /// Numeric event ID (`u32`), used in event logs and trigger counters.
@@ -72,6 +136,14 @@ native_object! {
         sub options: PtrVec<EventOption> @ 0x790,
         /// Localisation key of the event title (`std::string`).
         sub title: NativeString @ 0x7e0,
+    }
+}
+
+native_object! {
+    /// One `std::unordered_map` node in the global event registry (`EVENTS`).
+    pub struct EventMapNode {
+        /// Event definition pointer.
+        event: Option<Event> @ 0x18,
     }
 }
 
@@ -106,6 +178,54 @@ native_object! {
         data: usize @ 0x58,
         /// Number of entries in [`Self::DATA`].
         count: i32 @ 0x64,
+    }
+}
+
+native_object! {
+    /// Active HRE imperial incident (`Empire::INCIDENT`).
+    pub struct ImperialIncident {
+        /// Incident definition pointer.
+        definition: Option<ImperialIncidentDef> @ 0x00,
+        /// Embedded [`crate::objects::script::EventScope`].
+        addr scope @ 0x08,
+        /// Emperor's favored option index (`i32`).
+        favored: i32 @ 0xd8,
+        /// Incident resolution date (`i32`).
+        ends: i32 @ 0xe0,
+        /// Embedded `CArray` of [`IncidentVote`] records.
+        addr votes @ 0xe8,
+    }
+}
+
+native_object! {
+    /// Static definition of an HRE imperial incident (`common/imperial_incidents`).
+    pub struct ImperialIncidentDef {
+        /// Incident script key (`std::string`).
+        sub key: NativeString @ 0x08,
+        /// Associated event key (`std::string`).
+        sub event: NativeString @ 0x28,
+    }
+}
+
+native_object! {
+    /// Static definition of an HRE or Celestial imperial reform (`common/imperial_reforms`).
+    pub struct ImperialReform {
+        /// Reform script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Embedded content trigger block.
+        addr potential @ 0xae8,
+        /// Empire token ID (`u32`).
+        empire: u32 @ 0xbdc,
+        /// GUI container name (`std::string`).
+        sub container: NativeString @ 0xc28,
+    }
+}
+
+native_object! {
+    /// Global imperial reforms database (`0x242bcd0`).
+    pub struct ImperialReformDatabase {
+        /// Ordered imperial reform definitions (`std::vector<CImperialReform*>`).
+        sub order: PtrVec<ImperialReform> @ 0x10,
     }
 }
 
@@ -218,6 +338,16 @@ impl InGameIdler {
     pub const MONTHLY_REFRESH: usize = 0x2b0;
     /// Vtable offset answering whether the idler is currently in game.
     pub const IS_IN_GAME: usize = 0x388;
+}
+
+native_object! {
+    /// One prince vote record (`0x0c` bytes) in [`ImperialIncident::VOTES`].
+    pub struct IncidentVote (size = 0xc) {
+        /// Voting prince country tag (`Tag`).
+        tag: Tag @ 0x00,
+        /// Chosen option index (`i32`).
+        option: i32 @ 0x08,
+    }
 }
 
 native_object! {
@@ -391,6 +521,24 @@ native_object! {
 }
 
 native_object! {
+    /// Static modifier sets table (`0x8ecec0`).
+    pub struct StaticModifiers {
+        /// `in_state` modifier set.
+        in_state: Option<ModifierSet> @ 0x310,
+        /// `core` modifier set.
+        core: Option<ModifierSet> @ 0x460,
+        /// `non_core` modifier set.
+        non_core: Option<ModifierSet> @ 0x470,
+        /// `colonial_core` modifier set.
+        colonial_core: Option<ModifierSet> @ 0x480,
+        /// `territory_core` modifier set.
+        territory_core: Option<ModifierSet> @ 0x490,
+        /// `territory_non_core` modifier set.
+        territory_non_core: Option<ModifierSet> @ 0x4a0,
+    }
+}
+
+native_object! {
     /// Campaign timeline replay controller (`CTimeline`).
     pub struct Timeline {
         /// Timeline playback speed (`f32`).
@@ -439,8 +587,24 @@ native_object! {
     /// its presence alone does not indicate an active campaign
     /// (`docs/game/day/safe-points.md`).
     pub struct World {
+        /// Global script flags ([`crate::objects::FlagSet`]).
+        sub global_flags: FlagSet @ 0xb38,
         /// Embedded Mersenne Twister random generator (`CRandomGenerator`).
         addr generator @ 0xb90,
+        /// Embedded Holy Roman Empire state ([`Empire`]).
+        sub hre: Empire @ 0x15d0,
+        /// Convenience alias for `hre.gone` (`0x15d0 + 0x50`).
+        hre_gone: bool @ 0x1620,
+        /// Convenience alias for `hre.princes` (`0x15d0 + 0x5c`).
+        hre_princes: i32 @ 0x162c,
+        /// Convenience alias for `hre.members` (`0x15d0 + 0x78`).
+        hre_members: usize @ 0x1648,
+        /// Convenience alias for `hre.incident` (`0x15d0 + 0x548`).
+        hre_incident: Option<ImperialIncident> @ 0x1b18,
+        /// Embedded Empire of China state ([`CelestialEmpire`]).
+        sub celestial: CelestialEmpire @ 0x1b40,
+        /// Per-country advisor pool table (`AdvisorPool**` indexed by country tag index).
+        advisor_pools: usize @ 0x1c30,
         /// All province pointer slots (`std::vector<CProvince*>` begin).
         province_slots_begin: usize @ 0x1c90,
         /// All province pointer slots (`std::vector<CProvince*>` end).
@@ -497,6 +661,10 @@ native_object! {
         pending_events: usize @ 0x1ea0,
         /// Number of pending events (`i32`).
         pending_event_count: i32 @ 0x1eac,
+        /// Inline `TradeNode` storage array data pointer (`CArray` at `+0x21a8`).
+        trade_nodes: usize @ 0x21b0,
+        /// Number of trade nodes in [`Self::TRADE_NODES`] (`i32`).
+        trade_node_count: i32 @ 0x21bc,
         /// Institution appearance flags (`std::vector<i32>`).
         sub institutions: ValVec<i32> @ 0x22a0,
         /// Nonzero while fog of war is active.

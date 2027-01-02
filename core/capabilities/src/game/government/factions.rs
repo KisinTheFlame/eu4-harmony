@@ -7,6 +7,7 @@ use super::super::{power, thousandths, Country, Ctx, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{FactionEntry, FactionType};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind},
@@ -18,19 +19,19 @@ use eu4_harmony_remote::{
 const BOOST_FACTION: i32 = 23;
 /// The country's factions, a list: each entry's faction type, its influence
 /// and the next entry.
-const FACTIONS: usize = 0x2198;
-const ENTRY_TYPE: usize = 0x10;
-const ENTRY_INFLUENCE: usize = 0x18;
-const ENTRY_NEXT: usize = 0x28;
+const FACTIONS: usize = Country::FACTIONS;
+const ENTRY_TYPE: usize = FactionEntry::FACTION_TYPE;
+const ENTRY_INFLUENCE: usize = FactionEntry::INFLUENCE;
+const ENTRY_NEXT: usize = FactionEntry::NEXT;
 /// The most influence a faction has, i32 thousandths of a percent: the
 /// spend_power command's check refuses a boost there.
 const MOST_INFLUENCE: i32 = 100_000;
 /// A faction type's content key, a `std::string`, its name's localisation
 /// key too; its index, the spending's first value; its kind of monarch
 /// points, 0 administrative, 1 diplomatic, 2 military.
-const TYPE_KEY: usize = 0x10;
-const TYPE_INDEX: usize = 0x238;
-const TYPE_POWER: usize = 0x448;
+const TYPE_KEY: usize = FactionType::KEY;
+const TYPE_INDEX: usize = FactionType::INDEX;
+const TYPE_POWER: usize = FactionType::POWER;
 const MOST: usize = 64;
 
 pub fn points() -> Vec<Point> {

@@ -11,7 +11,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::parliament::args;
 use eu4_harmony_remote::ProvinceId;
-use eu4_harmony_core_native::objects::Province;
+use eu4_harmony_core_native::objects::{Country, Parliament as NativeParliament, ParliamentBribe, ParliamentDebate, ParliamentIssue, ParliamentSeat, Province};
 use eu4_harmony_remote::{
     choices::Choice,
     parliament::{Issue, Parliament, Seat, Seats},
@@ -20,34 +20,34 @@ use eu4_harmony_remote::{
 /// The country's parliament, null without one: the issues on offer, a game
 /// array of i32 indices into the issues' database; the debate going on,
 /// null when none is; the issue enacted last.
-const PARLIAMENT: usize = 0x24c8;
-const OFFER: usize = 0x20;
-const DEBATE: usize = 0x50;
-const ENACTED: usize = 0x58;
+const PARLIAMENT: usize = Country::PARLIAMENT;
+const OFFER: usize = NativeParliament::OFFER;
+const DEBATE: usize = NativeParliament::DEBATE;
+const ENACTED: usize = NativeParliament::ENACTED;
 /// The parliament issues' database, an object of the game's at a fixed
 /// place: a game array of 0xe8-byte issues, each with its key and its
 /// conditions (`allow`), a pointer to a block of them.
 const DATABASE: usize = 0x2329390;
-const ISSUE: usize = 0xe8;
-const ISSUE_KEY: usize = 0x10;
-const ISSUE_ALLOW: usize = 0x48;
+const ISSUE: usize = ParliamentIssue::SIZE;
+const ISSUE_KEY: usize = ParliamentIssue::KEY;
+const ISSUE_ALLOW: usize = ParliamentIssue::ALLOW;
 /// The parliament's seats, a game array of pointers; the debate's count of
 /// the seats backing its issue.
-const SEATS: usize = 0x38;
-const DEBATE_BACKING: usize = 0x1c;
+const SEATS: usize = NativeParliament::SEATS;
+const DEBATE_BACKING: usize = ParliamentDebate::BACKING;
 /// A province's seat, null without one; a seat's province, the bribe it
 /// asks for its backing (null for none), and whether it backs the issue.
-const PROVINCE_SEAT: usize = 0x518;
-const SEAT_PROVINCE: usize = 0x10;
-const SEAT_BRIBE: usize = 0x18;
-const SEAT_BACKS: usize = 0x20;
+const PROVINCE_SEAT: usize = Province::PARLIAMENT_SEAT;
+const SEAT_PROVINCE: usize = ParliamentSeat::PROVINCE;
+const SEAT_BRIBE: usize = ParliamentSeat::BRIBE;
+const SEAT_BACKS: usize = ParliamentSeat::BACKS;
 /// The parliament bribes' database, at a fixed place: a game array of
 /// 0xd0-byte bribes, each with its key and a block holding its conditions
 /// (`trigger`) at its start and, after them, what it costs (`effect`).
 const BRIBES: usize = 0x23293f0;
-const BRIBE: usize = 0xd0;
-const BRIBE_KEY: usize = 0x10;
-const BRIBE_SCRIPT: usize = 0xc8;
+const BRIBE: usize = ParliamentBribe::SIZE;
+const BRIBE_KEY: usize = ParliamentBribe::KEY;
+const BRIBE_SCRIPT: usize = ParliamentBribe::SCRIPT;
 
 pub fn points() -> Vec<Point> {
     vec![

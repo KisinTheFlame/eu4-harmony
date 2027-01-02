@@ -158,7 +158,7 @@ unsafe fn init_header(m: &eu4_harmony_core_native::memory::Memory, ctx: &mut Ref
     ctx.a_idx = a_tag.index();
     ctx.a_culture_group = unsafe { country_a.primary_culture_raw() }.map_or(0, |c| unsafe { culture_group(c) });
     ctx.a_capital = unsafe { country_a.capital_raw() };
-    ctx.papacy = unsafe { country_a.state_religion_raw() }.map_or(0, |r| unsafe { r.papacy_raw() });
+    ctx.papacy = unsafe { country_a.state_religion_raw() }.and_then(|r| unsafe { r.papacy_raw() }).map_or(0, |p| p.addr());
     ctx.curia_tordesillas = if ctx.papacy != 0 {
         type CuriaFn = unsafe extern "C" fn(usize) -> usize;
         let get_curia: CuriaFn = unsafe { std::mem::transmute(m.at(PAPACY_CURIA.rva())) };

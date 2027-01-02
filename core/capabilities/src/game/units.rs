@@ -43,7 +43,7 @@ const TROOP_SHIPS: GameFunction<1> = GameFunction::at(0xd45d70);
 /// consolidate its regiments.
 const MAY_CONSOLIDATE: usize = Unit::MAY_CONSOLIDATE;
 /// A unit's mercenary company pointer offset.
-const COMPANY: usize = 0x48;
+const COMPANY: usize = Unit::COMPANY;
 /// The mission kinds of drilling and of evading.
 const DRILLING: u32 = 15;
 const EVADING: u32 = 6;
