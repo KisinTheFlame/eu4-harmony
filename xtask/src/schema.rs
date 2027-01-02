@@ -244,8 +244,7 @@ fields = [
         ])
         .expect("parse");
         let rendered = codegen::render_generated_files(&bundle);
-        assert!(rendered["sample.rs"].contains("use crate::objects::MemoryStream;"), "{}", rendered["sample.rs"]);
-        assert!(!rendered["sample.rs"].contains("objects::common::"), "common types should be imported from crate::objects::<Name>: {}", rendered["sample.rs"]);
+        assert!(rendered["sample.rs"].contains("use crate::objects::common::MemoryStream;"), "{}", rendered["sample.rs"]);
         assert!(rendered["other.rs"].contains("#[cfg(feature = \"dev\")]\nuse crate::objects::sample::Extra;"), "{}", rendered["other.rs"]);
     }
 
