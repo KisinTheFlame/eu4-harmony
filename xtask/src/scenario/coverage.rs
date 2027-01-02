@@ -187,6 +187,7 @@ mod tests {
                     "missing-color branch requires mod localisation referencing color codes absent from `textcolors`; the lock-free 256-bit deduplication set is unit-tested across all 256 bytes and concurrent threads, and the dependency points are verified by offline-check",
                 ),
             ),
+            ("leader_date_log", Target::Scenario("repairs")),
             (
                 "great_project_triggers",
                 Target::Exempt(
