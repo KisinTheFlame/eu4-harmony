@@ -21,6 +21,7 @@ static LANDLOCKED: CheckedCall<1> = CheckedCall::direct(0x120d25c, "e8 4f 00 20 
 static COST: CheckedCall<5> = CheckedCall::direct(0x11d2c42, "e8 f9 1a ba ff", "Template recruitment cost");
 static MANPOWER: CheckedCall<2> = CheckedCall::direct(0x11d2c72, "e8 49 20 ba ff", "Army template manpower in thousands");
 static DAYS: CheckedCall<3> = CheckedCall::direct(0x11d2c93, "e8 08 1d ba ff", "Template estimated recruitment days");
+static RECRUIT_DAYS: CheckedCall<3> = CheckedCall::direct(0x1330f44, "e8 57 3a a4 ff", "Template recruitment days in province");
 static PORTS: CheckedCall<5> = CheckedCall::direct(0x120d6cb, "e8 e0 2e 14 ff", "Closest owned coastal port for fleet template");
 static CANNONS: CheckedCall<1> = CheckedCall::direct(0x120d728, "e8 93 8d b6 ff", "Fleet template total cannons");
 pub(super) fn points() -> Vec<Point> {
@@ -30,10 +31,13 @@ pub(super) fn points() -> Vec<Point> {
         COST.point(),
         MANPOWER.point(),
         DAYS.point(),
+        RECRUIT_DAYS.point(),
         PORTS.point(),
         CANNONS.point(),
         Point::method(ARMY_CLASS, 0x58, 0xd75d00, "Army template monthly maintenance"),
         Point::method(NAVY_CLASS, 0x58, 0xd761f0, "Fleet template monthly maintenance"),
+        Point::method(ARMY_CLASS, 0x60, 0xd75e10, "Army template exceeds force limit"),
+        Point::method(NAVY_CLASS, 0x60, 0xd76400, "Fleet template exceeds force limit"),
         Point::keep(0x11d2c34, "4d 8b 8f b0 14 00 00", "Country owned province pool for template").uses(&[OWNED_POOL]),
         Point::keep(0x350a29, "8b 05 99 d6 fe 01", "Fleet template port distance filter define").uses(&[PORT_FILTER_DEFINE]),
         Point::keep(
@@ -258,6 +262,50 @@ pub(super) fn allowed(m: &Memory, plan: Composition, actor: Tag, p: Province, ou
         counts: plan.counts.map(u32::from),
     };
     Ok(CHECK.target().call(m, [std::ptr::from_mut(&mut native) as usize, actor.0 as usize, p.addr(), 0, out])? as u8 != 0)
+}
+
+pub(super) fn marker(m: &Memory, c: Country, actor: Tag, p: Province, plan: Composition, prov_name: &GameText, choice: &mut Choice) -> GResult<GameText> {
+    let methods = m.at(if plan.fleet { NAVY_CLASS } else { ARMY_CLASS });
+    let mut native = NativePlan {
+        methods,
+        kind: 0x165,
+        name: game_string::empty(),
+        provinces: u32::from(plan.provinces),
+        option: u32::from(plan.option),
+        counts: plan.counts.map(u32::from),
+    };
+    let native_ptr = std::ptr::from_mut(&mut native) as usize;
+    let mut cost = 0i32;
+    let cost_ptr = COST.target().call(m, [native_ptr, (&raw mut cost) as usize, actor.0 as usize, p.addr(), 0])?;
+    if cost_ptr != 0 {
+        cost = m.i32(cost_ptr)?;
+    }
+    choice.cost = cost;
+    let mut label = ledger::decimal(m, cost, 1)?;
+    label.push(0xa4);
+    let exceeds = m.call(m.vslot(native_ptr, 0x60)?, &[native_ptr, actor.0 as usize])? as u8 != 0;
+    if exceeds {
+        label = [b"\xa7R".as_slice(), &label, b"\xa7!"].concat();
+    }
+    choice.label = text(label)?;
+    if choice.order.is_some() {
+        if let Some(template) = all(m, c)?.into_iter().find(|t| t.plan == plan) {
+            choice.tooltip = crate::economy::localized(
+                m,
+                c"MACRO_CLICK_TO_BUILD_TEMPLATE",
+                [(c"NAME", crate::economy::Value::Text(template.name.as_bytes())), (c"PROVINCE", crate::economy::Value::Text(prov_name.as_bytes()))],
+            )?;
+        }
+        if exceeds {
+            choice.delayed = text(game_string::localized(m, c"MACRO_WILL_EXCEED_FORCE_LIMIT_WARNING".as_ptr() as usize)?)?;
+        }
+    }
+    let days = RECRUIT_DAYS.target().call(m, [native_ptr, actor.0 as usize, p.addr()])? as i32;
+    let mut duration = ledger::integer(m, days)?;
+    duration.push(b' ');
+    duration.extend(game_string::localized(m, c"DAYS".as_ptr() as usize)?);
+    duration.extend(b"\xa3time");
+    text(duration)
 }
 
 #[cfg(test)]

@@ -357,6 +357,9 @@ impl Dialogs for RenderPanelHost {
     fn window_has_action(&self, window: HostWindowId) -> bool {
         super::gui_queue::messages::window_has_action(window)
     }
+    fn trigger_window_action(&self, window: HostWindowId) -> bool {
+        super::gui_queue::stored::trigger_window(window)
+    }
     fn accept_country_message(&self, m: &Memory, at: usize) -> Result<(), String> {
         super::gui_queue::stored::accept_country_message(m, at)
     }

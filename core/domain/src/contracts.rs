@@ -51,6 +51,7 @@ pub enum DomainCommand {
 pub enum ConfirmDialog {
     #[default]
     DefaultConfirm,
+    ViewportHalfOrigin,
     CountryMessage,
 }
 
@@ -67,12 +68,20 @@ impl ConfirmPrompt {
         Self { title, body, dialog: ConfirmDialog::DefaultConfirm }
     }
 
+    pub const fn viewport_half_origin(title: GameText, body: GameText) -> Self {
+        Self { title, body, dialog: ConfirmDialog::ViewportHalfOrigin }
+    }
+
     pub const fn country_message(title: GameText, body: GameText) -> Self {
         Self { title, body, dialog: ConfirmDialog::CountryMessage }
     }
 
     pub const fn is_country_message(&self) -> bool {
         matches!(self.dialog, ConfirmDialog::CountryMessage)
+    }
+
+    pub const fn is_viewport_half_origin(&self) -> bool {
+        matches!(self.dialog, ConfirmDialog::ViewportHalfOrigin)
     }
 
     pub fn bytes(&self) -> usize {

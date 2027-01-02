@@ -2,7 +2,7 @@
 //! values read by that branch. No window, element or list is passed here.
 use super::*;
 use eu4_harmony_core_base::called_by_game;
-pub use eu4_harmony_core_domain::dialogs::formatting::tip_bytes;
+pub use eu4_harmony_core_domain::dialogs::formatting::{tip_bytes, trim_tooltip_whitespace};
 use eu4_harmony_core_native::points::GameFunction;
 use std::{cell::Cell, ffi::CStr};
 
@@ -69,15 +69,31 @@ pub(in crate::domain) fn native(m: &Memory, writer: GameFunction<3>, owner: usiz
     native_frame(m, writer, owner, key, 1)
 }
 pub(super) fn native_frame(m: &Memory, writer: GameFunction<3>, owner: usize, key: &CStr, value: i32) -> GResult<Tip> {
+    let (main, delayed) = write_raw(m, writer, owner, key, value)?;
+    Ok(Tip { main: text(main)?, delayed: text(delayed)? })
+}
+
+/// Formats a diplomacy-dialog tooltip routed through `0xb7caf0`, which trims
+/// leading and trailing ASCII whitespace on both strings at `0xb8141a`
+/// (`0x17043c0`) before handing the aggregate to `0x1415390` (unlike
+/// `0xb81870` map-manager views such as `CPeaceView` and `CWarOverview`).
+pub(in crate::domain) fn native_trimmed(m: &Memory, writer: GameFunction<3>, owner: usize, key: &CStr) -> GResult<Tip> {
+    native_frame_trimmed(m, writer, owner, key, 1)
+}
+pub(super) fn native_frame_trimmed(m: &Memory, writer: GameFunction<3>, owner: usize, key: &CStr, value: i32) -> GResult<Tip> {
+    let (main, delayed) = write_raw(m, writer, owner, key, value)?;
+    Ok(Tip { main: text(trim_tooltip_whitespace(&main).to_vec())?, delayed: text(trim_tooltip_whitespace(&delayed).to_vec())? })
+}
+
+fn write_raw(m: &Memory, writer: GameFunction<3>, owner: usize, key: &CStr, value: i32) -> GResult<(Vec<u8>, Vec<u8>)> {
     let mut methods = [0usize; 23];
     methods[22] = frame as *const () as usize;
     methods[20] = name as *const () as usize;
-    let (main, delayed) = game_string::with_string(m, key.to_bytes(), |at| {
+    Ok(game_string::with_string(m, key.to_bytes(), |at| {
         let selector = Selector { methods: methods.as_ptr(), name: at, frame: value };
         let input = std::ptr::from_ref(&selector) as usize;
         hover::topbar::with_tooltip_aggregate(m, |out| with_private_selector(owner, input, || writer.call(m, [owner, out, input]).map(|_| ())))
-    })?;
-    Ok(Tip { main: text(main)?, delayed: text(delayed)? })
+    })?)
 }
 
 // The native row writers borrow their preformatted values, and in-place native

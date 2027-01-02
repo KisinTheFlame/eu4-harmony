@@ -113,6 +113,7 @@ pub trait Dialogs {
     fn hosted_offer(&self, at: usize) -> Option<OfferId>;
     fn retire_offer(&self, key: OfferId);
     fn window_has_action(&self, window: HostWindowId) -> bool;
+    fn trigger_window_action(&self, window: HostWindowId) -> bool;
     fn accept_country_message(&self, m: &Memory, at: usize) -> Result<(), String>;
     fn follow_shield(&self, m: &Memory, button: usize) -> Result<(), String>;
     fn recording_effects(&self) -> bool;

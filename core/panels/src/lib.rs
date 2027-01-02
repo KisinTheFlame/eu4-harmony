@@ -494,7 +494,9 @@ fn reset_navigation() {
 fn clear_country_navigation() {
     clear_pending_country_transition();
     retire_country_demands();
-    PREVIOUS.lock().unwrap().take();
+    if let Some(old) = PREVIOUS.lock().unwrap().take() {
+        panel_bus().invalidate_binding(old.navigation.binding);
+    }
     LAST_VISIBILITY.set(None);
     INITIALIZED_PAGES.replace([0; TABS.len()]);
     clear_layout();
@@ -675,10 +677,15 @@ fn displayed_open(root: usize, native: bool) -> bool {
 }
 
 pub use builders::{close_builder_on_gui, ledger_button_on_gui, open_builder_on_gui, toggle_ledger_on_gui};
+pub use layout::is_callback_dialog_vtable;
 pub use provinces::{close_map_panels, close_province_panels};
 
 pub fn owns_passthrough_button(hit: DisplayedObjectId) -> bool {
-    outliner::owns_button(hit.addr()) || host().alert_owns_button(hit.addr()) || map_prompts::owns_button(hit.addr()) || units::owns_drag(hit)
+    outliner::owns_button(hit.addr())
+        || host().alert_owns_button(hit.addr())
+        || map_prompts::owns_button(hit.addr())
+        || dialogs::messages::owns_icon_button(hit.addr())
+        || units::owns_drag(hit)
 }
 
 pub fn in_exclusive_normal_pass() -> bool {

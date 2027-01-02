@@ -18,6 +18,7 @@ const DIALOG: GameFunction<7> = GameFunction::at(0xe42740);
 pub(super) const SIZE: usize = 0x1c0;
 const AGREE_STORAGE: usize = 0x138;
 const FUNCTION_TARGET: usize = 0x38;
+const DIALOG_SET_CENTER_POS: usize = 0x260;
 
 // Every confirmation, including colony release and envoy recall, copies
 // our agree function into the dialog before 0x10a06c0 builds its window.
@@ -95,6 +96,12 @@ pub(super) fn passive_background(pass: &widgets::WidgetPass, window: usize) -> R
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
+        Point::method(
+            classes::CALLBACK_DIALOG,
+            crate::layout::CALLBACK_DIALOG_EXCLUSIVE_SLOT,
+            crate::layout::CALLBACK_DIALOG_EXCLUSIVE_METHOD,
+            "base callback dialog exclusive confirmation check",
+        ),
         Point::method(classes::BACKGROUND, GuiButton::SET_LEFT_CLICK, 0x1593850, "Disable left clicks on a nonmovable dialog background"),
         Point::method(classes::BACKGROUND, GuiButton::SET_RIGHT_CLICK, 0x1593860, "Disable right clicks on a nonmovable dialog background"),
         Point::keep(DIALOG,"48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 48 89 4c","construct confirmation with title and description"),
@@ -104,6 +111,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10a0568,"48 8d bb 78 01 00 00 48 89 7c 24 48 48 89 6f 38 48 8b 44 24 60 48 8b 48 38 48 85 c9 74 0c 48 8b 01 48 8b d7 ff 10 48 89 47 38","optional decline function"),
         Point::keep(0x10a0f20,"48 83 ec 28 48 8b 49 38 48 85 c9 74 0b 48 8b 01 48 83 c4 28 48 ff 60 10","invoke callback").uses(&[0x10]),
         Point::keep(0x10a0661,"48 8d bb 38 01 00 00 48 8b 4f 38 48 85 c9 74 14 48 8b 01 48 3b cf 0f 95 c2 ff 50 20","destroy inline callback").uses(&[0x20]),
+        Point::keep(0x13bbebc, "4c 8b 5e 08 49 8b 0b 4c 8b 91 60 02 00 00", "state edict dialog places DefaultConfirm at half viewport").uses(&[GuiDialog::WINDOW, DIALOG_SET_CENTER_POS]),
     ];
     points.extend(colony::points());
     points.extend(subject::points());
@@ -334,7 +342,16 @@ fn show(m: &Memory, idler: usize, root: PublicationRoot, prompt: Prompt, text: &
                     canvas.attach(m, HostWindowId::from_addr(window), root);
                     let mut view = canvas.begin_pass(&widgets, IdlerId::from_addr(idler))?;
                     view.label(c"Title", &text.title)?;
-                    view.label(c"Description", &text.body)
+                    view.label(c"Description", &text.body)?;
+                    if text.is_viewport_half_origin() && m.base != 0 {
+                        let scene = m.ptr(m.at(eu4_harmony_core_native::objects::gui::globals::SCALE))?;
+                        if let Some(scene) = eu4_harmony_core_native::objects::GuiScene::from_addr(scene) {
+                            let [w, h] = scene.size().read_array(m)?;
+                            let packed = ((w / 2) as u32 as usize) | (((h / 2) as u32 as usize) << 32);
+                            widgets.set(window, DIALOG_SET_CENTER_POS, &[window, packed])?;
+                        }
+                    }
+                    Ok(())
                 },
             )
         })?;

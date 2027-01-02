@@ -2,7 +2,6 @@
 //! when an entire projection is missing. Registrations may also own detached
 //! pickers and rows. Only the caller dereferences verified GUI windows.
 use super::*;
-use eu4_harmony_core_native::objects::gui::classes::CALLBACK_DIALOG;
 use std::collections::BTreeSet;
 
 // ConfirmCreateClientState, CustomizeColony, ConfirmAndNameLeaderDialog and
@@ -14,7 +13,7 @@ fn dialog_roots(m: &Memory, idler: InGameIdler) -> Result<BTreeSet<HostWindowId>
     let mut dialogs = idler.open_dialogs().read(m, 4096)?;
     for popup in idler.popups().read(m, 4096)? {
         let vt = m.ptr(popup.addr())?;
-        if popup.is_class(m, CALLBACK_DIALOG)? || vt == m.at(crate::layout::TABLE) || vt == m.at(crate::layout::NOTICE_TABLE) {
+        if crate::layout::is_callback_dialog_vtable(m, vt) || vt == m.at(crate::layout::TABLE) || vt == m.at(crate::layout::NOTICE_TABLE) {
             if let Some(dialog) = GuiDialog::from_addr(popup.addr()) {
                 dialogs.push(dialog);
             }
@@ -133,7 +132,10 @@ pub fn has_right_click_binding(id: DisplayedObjectId) -> bool {
 
 #[test]
 fn queued_dialog_roots_do_not_depend_on_button_bindings() {
-    use eu4_harmony_core_native::{objects::GuiDialog, test_image::Object};
+    use eu4_harmony_core_native::{
+        objects::{gui::classes::CALLBACK_DIALOG, GuiDialog},
+        test_image::Object,
+    };
     let m = Memory { base: 0 };
     eu4_harmony_core_native::points::register_checked(&crate::testing::declared());
     let queued = Object::new(32).u64(0, CALLBACK_DIALOG as u64).u64(GuiDialog::WINDOW, 23);

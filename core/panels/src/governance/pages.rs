@@ -227,12 +227,13 @@ impl View<'_, '_> {
             let root = GuiWindow::from_addr(m.ptr(chooser + REFORM_ROOT)?);
             if let Some(mut window) = self.external_popup(root, state.menu.is_open(Menu::Reforms))? {
                 window.local(c"back_button", Local::Close, TipSpec::Empty)?;
-                window.label(c"government_type", &c.name)?;
+                window.label_tip(c"government_type", &c.name, &c.tips.reform_type)?;
                 window.icon(c"government_type_icon", Some(c.type_frame), &c.type_tip)?;
                 window.label(c"reform_progress_label", &c.progress)?;
-                window.label(c"reform_upgrades_available", &c.available)?;
-                window.label(c"reform_upgrades_next", &c.next_upgrade)?;
-                window.image(IconNode::new(c"reform_progress", &c.progress).progress(Some(c.progress_percent)))?;
+                window.label_tip(c"reform_upgrades_available", &c.available, &c.tips.upgrades_available)?;
+                window.label_tip(c"reform_upgrades_next", &c.next_upgrade, &c.tips.upgrades_next)?;
+                window.image(IconNode::new(c"reform_progress", &c.tips.reform_progress).progress(Some(c.progress_percent)))?;
+                window.image(IconNode::new(c"reform_progress_overlay", &c.tips.reform_progress))?;
                 window.action(c"expand_administration_button", Some(&c.expand))?;
                 window.reform_levels(&c.tiers)?;
             }

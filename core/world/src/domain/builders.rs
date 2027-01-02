@@ -15,7 +15,7 @@ mod companies;
 mod flagship;
 use catalog::TableSource;
 pub use catalog::{IdentifyTable, Table};
-pub use companies::{Company, CompanyId};
+pub use companies::{Company, CompanyId, CompanyMenu};
 pub use flagship::{Designer, FlagshipDesign, FlagshipModification, NavyMenu, NavyUnit};
 mod improve;
 pub use improve::{AutomatedDiplomat, ImproveRule};
@@ -133,9 +133,27 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
     if *query == Query::Estates {
         return governance::evaluate(m, ctx, &governance::Query::Estates).map(Snapshot::Estates);
     }
-    if matches!(query, Query::Tab(Tab::Land) | Query::SpecialLand { .. }) {
+    if matches!(query, Query::Companies | Query::Hire(_)) {
+        let country = crate::country(m, ctx, actor)?;
+        let (title, limit, production, _) = land::header_limits(m, country)?;
+        let items = companies::list(m, ctx, country)?;
+        let destinations = match *query {
+            Query::Hire(id) if items.iter().any(|c| c.id == id && c.available) => {
+                let Snapshot::Provinces(page) = province::capture(m, ctx, actor, *query)? else { return Ok(Snapshot::Empty) };
+                page.rows
+            }
+            _ => Box::default(),
+        };
+        return Ok(Snapshot::Companies(Box::new(CompanyMenu { title, limit, production, items, destinations })));
+    }
+    if matches!(query, Query::Tab(Tab::Land) | Query::Recruit(0..=2) | Query::SpecialLand { .. } | Query::Train(Composition { fleet: false, .. })) {
         let mut menu = land::capture(m, crate::country(m, ctx, actor)?)?;
-        if matches!(query, Query::SpecialLand { .. }) && menu.units.iter().any(|u| u.query() == *query) {
+        let active = match query {
+            Query::Recruit(0..=2) | Query::SpecialLand { .. } => menu.units.iter().any(|u| u.query() == *query),
+            Query::Train(plan) => !plan.fleet && menu.templates.iter().any(|t| t.plan == *plan),
+            _ => false,
+        };
+        if active {
             let Snapshot::Provinces(page) = province::capture(m, ctx, actor, *query)? else { return Ok(Snapshot::Empty) };
             menu.destinations = page.rows;
         }

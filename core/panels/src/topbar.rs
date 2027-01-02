@@ -2,6 +2,7 @@
 //! refreshes (including construction before the first publication) cannot
 //! fall through to the country manager while waiting for a pass.
 mod camera;
+pub(crate) use camera::focus_province;
 mod controls;
 mod display;
 mod format;

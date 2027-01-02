@@ -264,7 +264,18 @@ impl InGameIdler {
     pub const REFRESH_MASK: usize = 0x388;
     pub const REFRESH_LIST: usize = 0x390;
     pub const REFRESH_FLAG: usize = 0x50;
+    /// Window checked at `0x8153b2` before `CAlertManager::Update` (`0xdf5860`).
+    pub const ALERT_BLOCKER: usize = 0x12e0;
+    /// Byte on [`Self::ALERT_BLOCKER`] that suppresses `0xdf5860` while nonzero (`0x8153b9`).
+    pub const ALERT_BLOCKER_ACTIVE: usize = 0xbd;
     pub const CAMERA_LOCKED: usize = 0x1606;
+
+    /// Whether `0x8153b2..0x8153c0` suppresses `CAlertManager::Update` (`0xdf5860`).
+    #[inline]
+    pub fn alerts_blocked(self, m: &Memory) -> Result<bool> {
+        let blocker = m.ptr(self.addr() + Self::ALERT_BLOCKER)?;
+        Ok(blocker != 0 && m.u8(blocker + Self::ALERT_BLOCKER_ACTIVE)? != 0)
+    }
     /// Selection controller flag that blocks the map camera.
     pub const SELECTION_ACTIVE: usize = 0x18;
     /// Vtable offset of the refresh method.

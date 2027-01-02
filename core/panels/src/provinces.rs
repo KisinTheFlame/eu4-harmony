@@ -93,7 +93,14 @@ impl EdictsWindow {
     }
 }
 impl Host {
-    fn initial_settings(live: Live) -> Settings {
+    fn initial_settings(live: Live, context: PublicationRoot) -> Settings {
+        if live.query.view == View::Province {
+            if let Some((owner, incarnation, saved)) = PRESERVED_PROVINCE_LOCAL.get() {
+                if owner == live.owner && incarnation == context.incarnation {
+                    return saved;
+                }
+            }
+        }
         let mut local = Settings::default();
         if live.query.view == View::Province && BUILDINGS_BUTTON_SYNCED_OWNER.get() == Some(live.owner) {
             local.buildings_button_synced = true;
@@ -109,7 +116,7 @@ impl Host {
             context,
             canvas,
             right_clicks: BTreeMap::new(),
-            display: Display { local: Self::initial_settings(live), ..Display::default() },
+            display: Display { local: Self::initial_settings(live, context), ..Display::default() },
         }
     }
     fn freeze_bindings(&mut self) {
@@ -233,6 +240,7 @@ static DEMANDS: PageDemands<View> = PageDemands::new();
 thread_local! {
     static HOSTS: RefCell<BTreeMap<View, Host>> = const { RefCell::new(BTreeMap::new()) };
     static BUILDINGS_BUTTON_SYNCED_OWNER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static PRESERVED_PROVINCE_LOCAL: std::cell::Cell<Option<(usize, crate::publication::WorldIncarnation, Settings)>> = const { std::cell::Cell::new(None) };
 }
 pub(super) fn trade_cursor(m: &Memory, cursor: eu4_harmony_core_domain::input::GameCursor) {
     HOSTS.with(|hosts| {
@@ -247,6 +255,7 @@ pub(super) fn reset(known_idler: usize) {
     controllers::cancel_open();
     DEMANDS.reset();
     BUILDINGS_BUTTON_SYNCED_OWNER.set(None);
+    PRESERVED_PROVINCE_LOCAL.set(None);
     for mut host in HOSTS.take().into_values() {
         host.discard();
         if crate::host().on_main() {
@@ -320,12 +329,20 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                 let next_live = live.unwrap();
                 stale.retire_edicts_window(m)?;
                 stale.live = next_live;
-                stale.display.local = if view == View::Province { stale.display.local.preserved_across_selection() } else { Host::initial_settings(next_live) };
+                stale.display.local =
+                    if view == View::Province { stale.display.local.preserved_across_selection() } else { Host::initial_settings(next_live, lease.root()) };
+                if view == View::Province {
+                    PRESERVED_PROVINCE_LOCAL.set(Some((next_live.owner, lease.root().incarnation, stale.display.local)));
+                }
                 stale.freeze_bindings();
                 old = Some(stale);
             } else {
-                if view == View::Province && live.is_some() && stale.context.same_context(&lease.root()) {
-                    preserved_local = Some(stale.display.local.preserved_across_selection());
+                if view == View::Province {
+                    let saved = stale.display.local.preserved_across_close();
+                    PRESERVED_PROVINCE_LOCAL.set(Some((stale.live.owner, stale.context.incarnation, saved)));
+                    if live.is_some() && stale.context.same_context(&lease.root()) {
+                        preserved_local = Some(saved);
+                    }
                 }
                 DEMANDS.remove(&view);
                 stale.discard();
@@ -333,7 +350,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn
                     stale.retire_edicts_window(m)?;
                     stale.canvas.attach(m, stale.live.root, lease.root());
                     stale.context = lease.root();
-                    stale.display.local = Host::initial_settings(stale.live);
+                    stale.display.local = Host::initial_settings(stale.live, lease.root());
                     stale.display.garrison_cache = None;
                     stale.display.trade_income_cache = 0;
                     old = Some(stale);

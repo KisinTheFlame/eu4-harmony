@@ -247,7 +247,7 @@ fn project_offers(m: &Memory, idler: InGameIdler, lease: &PublicationLease<'_>, 
                 wars.push(k)
             }
         } else if let Some(key) = offer(m, dialog)? {
-            checks.push(key.check)
+            checks.push((key.to, key.check))
         }
     }
     if wars.is_empty() {

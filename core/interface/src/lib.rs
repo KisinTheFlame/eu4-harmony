@@ -6,6 +6,7 @@ extern crate eu4_harmony_core_base;
 
 pub(crate) mod bound_element;
 mod native_gui;
+pub use native_gui::has_active_subscription;
 pub mod tooltips;
 mod truncated_text;
 pub use truncated_text::text_local_position;
@@ -127,6 +128,11 @@ pub(crate) fn pointer_over_framework_ui() -> bool {
 
 pub(crate) fn edit_box_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     HOOKS.get().and_then(|h| (h.edit_box_tooltip)(m, target, existing))
+}
+
+/// Resolves tooltip text owned directly by a spliced or extension GUI control.
+pub fn managed_tooltip(hit: usize) -> Option<Vec<u8>> {
+    windows::managed_tooltip(hit).or_else(|| ui::managed_tooltip(hit)).or_else(|| multiplayer_tooltip(hit))
 }
 
 #[derive(Debug, PartialEq, Eq)]

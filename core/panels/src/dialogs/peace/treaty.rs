@@ -120,17 +120,21 @@ fn summary(view: &mut View, draft: &Draft, r: &Evaluation, ready: bool) -> Resul
         (c"peace_view_offer_bg", !draft.demand),
         (c"player_shield_AL", r.actor_leader),
         (c"opponent_shield_AL", r.target_leader),
-        (c"war_wargoal_icon", r.has_goal),
         (c"coalition_icon", r.coalition),
     ] {
         view.image(IconNode::new(name, hover(r, name)).show(Visibility::Scripted(show)))?;
     }
+    view.image(IconNode::new(c"war_wargoal_icon", hover(r, c"war_wargoal_icon")))?;
     for (key, show) in [(c"terms_accepted", r.accepts() && !r.better), (c"terms_declined", ready && !r.accepts()), (c"better_offer_icon", r.better)] {
         let tip = if show { TipSpec::Text(&r.reasons) } else { TipSpec::from(hover(r, key)) };
         view.image(IconNode::new(key, tip).show(Visibility::Scripted(show)))?;
     }
     let cb = r.cb.as_bytes();
-    view.image(IconNode::new(c"war_cb_icon", hover(r, c"war_cb_icon")).sprite(cb).show(Visibility::Scripted(!cb.is_empty())))?;
+    if cb.is_empty() {
+        view.image(IconNode::new(c"war_cb_icon", hover(r, c"war_cb_icon")))?;
+    } else {
+        view.image(IconNode::new(c"war_cb_icon", hover(r, c"war_cb_icon")).sprite(cb).show(Visibility::Scripted(true)))?;
+    }
     for (name, key) in [
         (c"prestige_icon", c"prestige_value"),
         (c"dip_icon", c"dip_value"),
@@ -189,7 +193,7 @@ fn term(row: &mut View, draft: &Draft, entry: &OptionRow, actor: Option<Tag>) ->
     } else {
         5
     };
-    let select = ButtonNode::new(c"select", click(Edit::Toggle(entry.term.clone()), entry.enabled || selected), &entry.tip);
+    let select = ButtonNode::new(c"select", click(Edit::Toggle(entry.term.clone(), entry.focus_province), entry.enabled || selected), &entry.tip);
     check(row, select, selected, frame)?;
 
     let w = row.widgets();

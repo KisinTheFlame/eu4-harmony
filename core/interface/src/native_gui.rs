@@ -108,6 +108,11 @@ pub(super) fn has_retired_callback(button: usize) -> bool {
     with_watchers(|buttons| buttons.get(&button).and_then(|w| w.claim.retired()).is_some())
 }
 
+/// Whether the framework currently holds an active click subscription on `button`.
+pub fn has_active_subscription(button: usize) -> bool {
+    button != 0 && with_watchers(|buttons| buttons.get(&button).is_some_and(|w| w.subscriptions > 0 && matches!(w.claim, Claim::Active)))
+}
+
 #[cfg(test)]
 pub(super) fn retired_callbacks() -> Vec<(usize, usize)> {
     with_watchers(|buttons| buttons.iter().filter_map(|(&button, w)| w.claim.retired().map(|wrapper| (button, wrapper[GuiCallback::CONTEXT / 8]))).collect())

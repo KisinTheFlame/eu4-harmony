@@ -91,6 +91,7 @@ pub fn open(m: &Memory, idler: IdlerId, root: PublicationRoot, outgoing: &Outgoi
             panels::map_prompts::SIZE,
             |at| crate::layout::MAKE.call(m, [at, idler, name, empty.as_ptr() as usize, empty.as_ptr() as usize]),
             |at| {
+                crate::layout::install_non_exclusive_dialog_vtable(m, at)?;
                 let dialog = GuiDialog::from_addr(at).ok_or("missing diplomacy confirmation")?;
                 let window = dialog.window(m)?.ok_or("missing diplomacy confirmation window")?;
                 let w = window.addr();

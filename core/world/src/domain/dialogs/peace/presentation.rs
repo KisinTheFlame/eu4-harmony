@@ -17,11 +17,39 @@ fn input<T>(v: &T) -> usize {
 }
 
 impl Settlement<'_> {
+    fn term_focus_province(&self, term: &Term, t: PeaceTerm) -> GResult<Option<eu4_harmony_core_domain::ProvinceId>> {
+        let m = self.m;
+        let prov_addr = m.call(t.vslot(m, PeaceTerm::FOCUS_PROVINCE)?, &[t.addr()])?;
+        if let Some(prov) = Province::from_addr(prov_addr) {
+            return Ok(u32::try_from(prov.id(m)?).ok().and_then(eu4_harmony_core_domain::ProvinceId::new));
+        }
+        let prov_id = m.call(t.vslot(m, PeaceTerm::FOCUS_PROVINCE_ID)?, &[t.addr()])? as i32;
+        if prov_id != 0 {
+            return Ok(u32::try_from(prov_id).ok().and_then(eu4_harmony_core_domain::ProvinceId::new));
+        }
+        let mut focus_tag = Tag(term.giver);
+        if !focus_tag.valid() {
+            let mut scratch = 0u64;
+            let tag_ptr = m.call(t.vslot(m, PeaceTerm::FOCUS_TAG)?, &[t.addr(), out(&mut scratch)])?;
+            if tag_ptr != 0 {
+                focus_tag = Tag(m.u64(tag_ptr)?);
+            }
+        }
+        if focus_tag.normal() {
+            if let Some(capital) = crate::country(m, self.ctx, focus_tag).ok().and_then(|c| c.capital(m).ok().flatten()) {
+                return Ok(u32::try_from(capital.id(m)?).ok().and_then(eu4_harmony_core_domain::ProvinceId::new));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn row(&self, term: Term, t: PeaceTerm, goal: i32) -> GResult<OptionRow> {
         let m = self.m;
         let at = self.treaty.addr();
         let name = t.vslot(m, PeaceTerm::NAME)?;
+        let focus_province = self.term_focus_province(&term, t)?;
         let mut row = OptionRow {
+            focus_province,
             category: term.category(m, t)?,
             name: text(game_string::written(m, |s| m.call(name, &[t.addr(), s, at]))?.1)?,
             enabled: t.chosen(m)? || can_allow(m, self.treaty, t)?,
@@ -335,7 +363,7 @@ impl Settlement<'_> {
                 c"war_name",
                 c"warscore",
             ] {
-                if (key == c"war_cb_icon" && len(&r.cb) == 0) || (key == c"war_wargoal_icon" && !r.has_goal) || (key == c"coalition_icon" && !r.coalition) {
+                if key == c"coalition_icon" && !r.coalition {
                     continue;
                 }
                 r.tips.push((key, native(m, layout::PEACE_HOVER, self.base, key)?));

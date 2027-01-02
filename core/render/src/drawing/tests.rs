@@ -251,6 +251,7 @@ fn prepare_scene_grows_font_pages_before_window_ordering() {
         prepare_scene_for_wheel: |_, _| Ok(()),
         hit_list_top_owner: |_| Ok(None),
         hit_list_any_owner_at: |_, _, _| Ok(false),
+        managed_tooltip: |_| None,
     };
     prepare_scene_with(|| ORDER.with(|o| o.borrow_mut().push("grow_font_pages")), None, &Memory { base: 0 }).unwrap();
     assert!(ORDER.with(|o| o.borrow().is_empty()), "unwired prepare_scene must be a no-op");

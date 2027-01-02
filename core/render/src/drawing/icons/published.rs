@@ -22,6 +22,10 @@ use std::{
 
 const POOLS: usize = 0x2358400;
 const CLEAR_POOLS: GameFunction<0> = GameFunction::at(0x132e190);
+const FIND_WINDOW_POSITION: GameFunction<2> = GameFunction::at(0x155e220);
+const WINDOW_DEFINITION: usize = 0x178;
+const POS_X: usize = 0xe0;
+const POS_Y: usize = 0xe4;
 const TEMPLATES: [&[u8]; 33] = [
     b"unit_mapicon",
     b"navy_mapicon",
@@ -82,6 +86,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x132e13e,"ff 90 c0 02 00 00 48 8b 03 48 8b cb ff 50 48 48 8b 54 2e 08 48 3b 54 2e 10 74 0a 48 89 1a 48 83 47 08 08 eb 15 4c 8d 44 24 40 48 8b cf e8 b0 e0 d9 fe eb 06 ff 90 30 01 00 00","return a window or destroy it"),
         Point::keep(0x154e2f0,"48 89 5c 24 08 57 48 83 ec 20 48 8b 81 50 06 00 00","prepare map controls"),
         Point::keep(0x154d950,"48 89 5c 24 10 57 48 83 ec 20 48 8b 81 20 05 00 00","enable map controls"),
+        Point::keep(FIND_WINDOW_POSITION, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 41", "find a named position in a window definition"),
+        Point::keep(0x122e995, "49 8b 8c 24 78 01 00 00 e8 7e f8 32 00", "cancel_construction looks up cancel_offset in big's window definition")
+            .uses(&[WINDOW_DEFINITION]),
+        Point::keep(0x122e9e5, "8b 83 e4 00 00 00 44 8b ab e0 00 00 00", "cancel_offset x and y coordinates").uses(&[POS_Y, POS_X]),
     ]
 }
 
@@ -148,6 +156,13 @@ fn acquire(m: &Memory, key: IconKey) -> Result<Window> {
     for rva in [0x154e2f0, 0x154d950] {
         GameFunction::at(rva).call(m, [w])?;
         pass.check()?;
+    }
+    if matches!(key.pool.0, 5..=9 | 16 | 17 | 27) {
+        let big = pass.subwindow(w, b"big")?;
+        if big != 0 {
+            let big_gui = big + GuiWindow::GUI;
+            game_string::with_string(m, b"mapicon_macrointerface", |name| pass.set(big_gui, 0x118, &[big_gui, name]))?;
+        }
     }
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).scrubbed.remove(&Window(w));
     Ok(Window(w))
@@ -232,8 +247,10 @@ struct ActiveIconWindow {
     hovered: bool,
     selected: Selection,
     size: Size,
+    cancel_offset: [i32; 2],
     anchor: Option<MapPoint>,
     bindings: HashMap<DisplayedObjectId, Binding>,
+    tooltips: HashMap<DisplayedObjectId, (Vec<u8>, Vec<u8>)>,
     fields: Vec<Field>,
 }
 #[derive(Default)]
@@ -351,13 +368,52 @@ pub(super) fn clear() {
     }
 }
 
+pub(in crate::drawing) fn icon_tooltip(hit: DisplayedObjectId) -> Option<panels::TooltipContent> {
+    if hit.is_null() {
+        return None;
+    }
+    let store = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let (main, delayed) = store.table.windows.values().find_map(|w| w.tooltips.get(&hit))?;
+    Some(panels::TooltipContent { main: main.clone(), delayed: delayed.clone(), flags: [1, 0, 0, 1], position: crate::input::GuiPos::new(0, 0) })
+}
+
+fn cancel_screen_offset(m: &Memory, root: usize, fallback_size: Size) -> Result<[i32; 2]> {
+    let valid = || live(m, root);
+    let pass = WidgetPass::new(m, &valid);
+    let big = pass.subwindow(root, b"big")?;
+    if big == 0 {
+        return Ok([0, fallback_size.height]);
+    }
+    let def = m.ptr(big + WINDOW_DEFINITION)?;
+    if def != 0 {
+        let pos = game_string::with_string(m, b"cancel_offset", |name| FIND_WINDOW_POSITION.call(m, [def, name]))?;
+        if pos != 0 {
+            return Ok([m.i32(pos + POS_X)?, m.i32(pos + POS_Y)?]);
+        }
+    }
+    let mut size = 0u64;
+    let output = m.call(m.vslot(big, 0x158)?, &[big, &raw mut size as usize])?;
+    Ok([0, m.i32(output + 4)?])
+}
+
 impl ActiveIconWindow {
     fn obtain(m: &Memory, key: IconKey) -> Result<Self> {
         let window = acquire(m, key)?;
         let mut size = 0u64;
         let output = m.call(m.vslot(window.0, 0x158)?, &[window.0, &raw mut size as usize])?;
         let size = Size { width: m.i32(output)?, height: m.i32(output + 4)? };
-        Ok(Self { window, hovered: false, selected: Selection::default(), size, anchor: None, bindings: HashMap::new(), fields: Vec::new() })
+        let cancel_offset = if key.pool.0 == 9 { cancel_screen_offset(m, window.0, size)? } else { [0, 0] };
+        Ok(Self {
+            window,
+            hovered: false,
+            selected: Selection::default(),
+            size,
+            cancel_offset,
+            anchor: None,
+            bindings: HashMap::new(),
+            tooltips: HashMap::new(),
+            fields: Vec::new(),
+        })
     }
     fn bind(&mut self, button: DisplayedObjectId, action: &Action) -> Result<()> {
         if self.bindings.get(&button).is_some_and(|b| b.action == *action) && drawing::actions::published(button).is_some() {
@@ -384,6 +440,7 @@ impl ActiveIconWindow {
         let valid = || GENERATION.load(Ordering::Acquire) == generation && live(m, root);
         let pass = WidgetPass::new(m, &valid);
         let mut keep = Vec::new();
+        let mut keep_tips = Vec::new();
         let w = if matches!(icon.key.pool.0, 5..=9 | 16 | 17 | 27) {
             let big = pass.subwindow(root, b"big")?;
             if big == 0 {
@@ -437,6 +494,11 @@ impl ActiveIconWindow {
                             _ => text,
                         };
                         pass.text(label, text)?;
+                    }
+                }
+                Field::LabelVisibility(name, show) => {
+                    if let Some(label) = pass.label(w, name)? {
+                        pass.visible(label.0, *show)?;
                     }
                 }
                 Field::SiegeProgress(chance) => {
@@ -534,6 +596,20 @@ impl ActiveIconWindow {
                         keep.push(button);
                     }
                 }
+                Field::Tooltip(name, main, delayed) => {
+                    let at = if name.to_bytes().is_empty() {
+                        root
+                    } else if let Some(b) = pass.button(w, name)? {
+                        b.0
+                    } else if let Some(i) = pass.icon(w, name)? {
+                        i.0
+                    } else {
+                        continue;
+                    };
+                    let target = DisplayedObjectId::from_addr(at);
+                    self.tooltips.insert(target, (main.clone(), delayed.clone()));
+                    keep_tips.push(target);
+                }
                 Field::Image(name, key) => {
                     if let Some(i) = pass.icon(w, name)? {
                         if *name == c"seige_icon" {
@@ -577,6 +653,7 @@ impl ActiveIconWindow {
             }
         }
         self.bindings.retain(|k, _| keep.contains(k));
+        self.tooltips.retain(|k, _| keep_tips.contains(k));
         self.selected = selected;
         self.fields.clone_from(&icon.fields);
         pass.check()
@@ -853,6 +930,7 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
         let placement = Placement {
             anchor,
             size: active.size,
+            screen_offset: [0, 0],
             #[cfg(feature = "dev")]
             pool: 19,
             depth_override: adjusted_depth(priority(key.pool, false), near, far),
@@ -918,9 +996,23 @@ pub(in crate::drawing) fn reconcile_published(m: &Memory, idler: usize, p: &Publ
             13 => scaling::Scale::Conversion,
             _ => scaling::Scale::Fixed,
         };
+        let screen_offset = {
+            use eu4_harmony_core_world::domain::builders::{Query, Tab};
+            if pool == 9
+                && matches!(icon.tab, Some(Tab::Land | Tab::Navy))
+                && builder.as_ref().is_some_and(|b| {
+                    matches!(b.query, Query::Recruit(_) | Query::SpecialLand { .. } | Query::SpecialNavy { .. } | Query::Flagship | Query::Train(_))
+                })
+            {
+                active.cancel_offset
+            } else {
+                [0, 0]
+            }
+        };
         let placement = Placement {
             anchor,
             size: active.size,
+            screen_offset,
             #[cfg(feature = "dev")]
             pool,
             depth_override: adjusted_depth(priority(key.pool, active.hovered), near, far),
@@ -1126,8 +1218,10 @@ mod tests {
             hovered: false,
             selected: Selection::default(),
             size: Size { width: 30, height: 15 },
+            cancel_offset: [0, 0],
             anchor: None,
             bindings: HashMap::new(),
+            tooltips: HashMap::new(),
             fields: vec![],
         };
         let mut icon = MapIcon::new(0, ProvinceId::new(1).unwrap(), MapPoint([0.; 3]));
@@ -1183,8 +1277,10 @@ mod tests {
             hovered: false,
             selected: Selection::default(),
             size: Size { width: 30, height: 15 },
+            cancel_offset: [0, 0],
             anchor: None,
             bindings: HashMap::new(),
+            tooltips: HashMap::new(),
             fields: vec![],
         };
         let mut table = Table { generation: GENERATION.load(Ordering::Acquire), ..Default::default() };
@@ -1277,8 +1373,10 @@ mod tests {
             hovered: false,
             selected: Selection::default(),
             size: Size { width: 30, height: 15 },
+            cancel_offset: [0, 0],
             anchor: None,
             bindings: HashMap::new(),
+            tooltips: HashMap::new(),
             fields: vec![],
         };
         {

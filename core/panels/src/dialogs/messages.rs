@@ -246,8 +246,36 @@ enum Role {
     CloseStartup,
     ToggleStartup,
     Dismiss { decline: bool },
+    Travel,
     Shield,
     Settings,
+}
+
+const ICON_ROW_WINDOW: usize = 0x40;
+
+fn owns_live_icon_button(m: &Memory, hit: usize) -> bool {
+    if hit == 0 {
+        return false;
+    }
+    let Some(idler) = InGameIdler::from_addr(panels::gui_idler_addr()) else { return false };
+    let Ok(icons) = idler.message_windows().read(m, 1024) else { return false };
+    for icon in icons {
+        if icon.closing(m).unwrap_or(true) {
+            continue;
+        }
+        let Ok(row_win) = m.ptr(icon.addr() + ICON_ROW_WINDOW) else { continue };
+        if row_win == 0 || m.u8(row_win + GuiWindow::DEAD) != Ok(0) {
+            continue;
+        }
+        if panels::find_button_direct(m, row_win, c"background") == Ok(hit) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn owns_icon_button(hit: usize) -> bool {
+    hit != 0 && eu4_harmony_core_native::memory::memory().is_some_and(|m| owns_live_icon_button(m, hit))
 }
 
 type Displays = BTreeMap<DisplayedObjectId, HostReconciler<Role>>;
@@ -302,6 +330,14 @@ pub(super) fn can_dismiss(m: &Memory, dialog: GuiDialog, decline: bool) -> Resul
     Ok(dialog.vslot(m, method_offset)? == m.at(method) && dismissible(decline, m.ptr(dialog.addr() + action)?, travel, HostWindowId::from_addr(dialog.addr())))
 }
 
+pub(super) fn can_travel(m: &Memory, dialog: GuiDialog) -> Result<bool> {
+    if super::is_non_dialog_popup(m, dialog)? || dialog.done(m)? || dialog.vslot(m, 0)? != m.at(POPUP_DELETE) {
+        return Ok(false);
+    }
+    let host = HostWindowId::from_addr(dialog.addr());
+    Ok(crate::host().window_has_action(host) || m.ptr(dialog.addr() + MESSAGE_ACTION)? != 0)
+}
+
 impl Role {
     fn apply(self, m: &Memory, dialog: GuiDialog, window: GuiWindow, sender: DisplayedObjectId) -> Result<ApplyOutcome> {
         match self {
@@ -329,6 +365,18 @@ impl Role {
                 if !decline && m.ptr(dialog.addr())? == m.at(crate::layout::TABLE) {
                     crate::host().accept_country_message(m, dialog.addr())?;
                 } else {
+                    dialog.set_done(m, true)?;
+                }
+            }
+            Self::Travel => {
+                if !can_travel(m, dialog)? {
+                    return Ok(ApplyOutcome::Handled);
+                }
+                let host = HostWindowId::from_addr(dialog.addr());
+                if !crate::host().trigger_window_action(host)
+                    && m.ptr(dialog.addr() + MESSAGE_ACTION)? != 0
+                    && !goto(m, panels::gui_idler_addr(), dialog.addr() + EMBEDDED_MESSAGE)?
+                {
                     dialog.set_done(m, true)?;
                 }
             }
@@ -370,6 +418,8 @@ impl Scope<'_, '_, Role> {
         for (name, decline) in [(c"CenterOK", false), (c"AgreeButton", false), (c"DeclineButton", true)] {
             if can_dismiss(self.memory(), dialog, decline)? {
                 self.button(ButtonNode::new(name, Click::Bound(Role::Dismiss { decline }), TipSpec::Empty))?;
+            } else if decline && can_travel(self.memory(), dialog)? {
+                self.button(ButtonNode::new(name, Click::Bound(Role::Travel), TipSpec::Empty))?;
             }
         }
         for name in [c"LeftShield", c"RightShield"] {
@@ -500,5 +550,17 @@ mod tests {
         assert_eq!(can_dismiss(m, dialog, true), Ok(false));
         super::customize::reset();
         assert_eq!(can_dismiss(m, dialog, false), Ok(true));
+
+        let popup_vt = Object::new(0x80)
+            .u64(0, m.at(POPUP_DELETE) as u64)
+            .u64(GuiDialog::ACCEPT, m.at(AGREE_METHOD) as u64)
+            .u64(GuiDialog::DECLINE, m.at(DECLINE_METHOD) as u64);
+        let popup_raw = Object::new(MESSAGE_ACTION + 8).u64(0, popup_vt.at() as u64);
+        let popup = GuiDialog::from_addr(popup_raw.at()).unwrap();
+        assert_eq!(can_dismiss(m, popup, true), Ok(true));
+        assert_eq!(can_travel(m, popup), Ok(false));
+        popup_raw.set(MESSAGE_ACTION, &1usize.to_le_bytes());
+        assert_eq!(can_dismiss(m, popup, true), Ok(false));
+        assert_eq!(can_travel(m, popup), Ok(true));
     }
 }

@@ -103,7 +103,7 @@ The in-game button registration at `0x803270` leads to several world reads.
 - Save (`0x824e50`) checks ironman at `world+0x24d0`. Ironman runs `0x5cc160` and toggles the menu. Other saves show the controller at `idler+0x1300` through slot `+0x18`. Serialization at `0x5cbde0` is synchronous.
 - AI preferences (`0x825160`) populate the window at `idler+0x1450` through `0x12d9330`. The source is the country's pointer at `+0x2458`, with 68 bytes beginning at `+0x10`. The window refresh at `0x12d9020` is separate from acceptance at `0x12d8e40`, which constructs a command through `0x2af6f0`.
 - Quit (`0x827290`) and resign (`0x827400`) construct a confirmation at `0x817260`. The two shield setters `0x10a21e0` and `0x10a24d0` read the idler from `world+0x1e00` before setting the flag. The [menu receivers](../../../core/interface/src/window_ordering/interaction/events/map/menu.rs) supply the current idler and published viewer for that operation.
-- The observe-mode button at `0x831730` clears the country in view through `0x763a20`. Escape takes the same path after closing higher priority windows.
+- The observe-mode button at `0x831730` clears the country in view through `0x763a20`. Escape takes the same path after closing higher priority windows. When `world+0x1e60` is already an observer tag (`kind == 7`) during `CInGameIdler` construction (`0x803270` at `0x80b1a7`), observer entry (`0x8101a0`, vtable `+0x328`), or `0x847c00`, `0x810250` initializes `world+0x1e68` via `0x763a20` to `"SWE"` (or the first non-observer player in `world+0xa50` when `0x6eaa10` holds).
 
 ## Loading a save in a game
 

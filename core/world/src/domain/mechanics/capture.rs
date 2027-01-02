@@ -103,6 +103,7 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[ABILITY_POTENTIAL + containers::ARRAY_DATA, ABILITY_POTENTIAL + containers::ARRAY_COUNT]),
         Point::keep(POSSESSIVE, "40 53 48 83 ec 20 48 8b 11 48 8b d9", "Country adjective for golden eras and parliament"),
         Point::keep(COUNT_TIERS, "48 83 ec 08 4c 8b 49 30 45 33 c0 4c 8b 51 38 4f", "Count reforms that advance the tier"),
+        Point::keep(0x14359f4, "41 80 7f 26 07", "Top bar reform progress observer country check").uses(&[Country::TAG + 6]),
         Point::keep(0x1435a08, "49 63 bf 68 9a 00 00 4c 8d 68 38", "Top bar reform progress and reform stack")
             .uses(&[reforms::REFORM_PROGRESS, reforms::STACK]),
         Point::keep(0x1435a73, "41 39 44 24 74", "Final government reform tier").uses(&[reforms::TIERS + containers::ARRAY_COUNT]),
@@ -271,6 +272,9 @@ pub(super) fn read(m: &Memory, ctx: &World, window: Window) -> GResult<Page> {
 }
 pub(in crate::domain) fn country_government_reforms(m: &Memory, c: Country) -> GResult<ReformStatus> {
     use crate::domain::governance::reforms;
+    if c.tag(m)?.kind() == crate::NativeWorld::OBSERVE {
+        return Ok(ReformStatus::default());
+    }
     let government = c.government(m)?;
     if government == 0 {
         return Ok(ReformStatus::default());
@@ -293,11 +297,10 @@ pub(in crate::domain) fn country_government_reforms(m: &Memory, c: Country) -> G
 }
 
 pub(super) fn government_reforms(m: &Memory, ctx: &World) -> GResult<ReformStatus> {
-    let tag = ctx.player.seen_as();
-    if tag.kind() == 7 || !tag.normal() {
+    let Some(c) = crate::viewer_country(m, ctx)? else {
         return Ok(ReformStatus::default());
-    }
-    country_government_reforms(m, country(m, ctx, tag)?)
+    };
+    country_government_reforms(m, c)
 }
 
 fn reform_frame(value: i32, cost: i32, full: bool) -> i32 {

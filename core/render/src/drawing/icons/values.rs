@@ -91,6 +91,7 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Field {
     Text(&'static CStr, Vec<u8>),
+    LabelVisibility(&'static CStr, bool),
     SiegeProgress(Option<i32>),
     OwnGroup(&'static CStr, usize),
     Sprite(&'static CStr, Option<i32>),
@@ -98,6 +99,7 @@ pub enum Field {
     BarFrame(&'static CStr, Option<i32>),
     Shield(&'static CStr, Option<Tag>),
     Button(&'static CStr, Option<Action>),
+    Tooltip(&'static CStr, Vec<u8>, Vec<u8>),
     Image(&'static CStr, Vec<u8>),
     Wind(i32),
     TradeModifiers { center: Option<Vec<u8>>, images: Vec<Vec<u8>> },
@@ -138,6 +140,9 @@ impl MapIcon {
     pub fn text(&mut self, name: &'static CStr, text: impl AsRef<[u8]>) {
         self.fields.push(Field::Text(name, text.as_ref().to_vec()));
     }
+    pub fn show_label(&mut self, name: &'static CStr, show: bool) {
+        self.fields.push(Field::LabelVisibility(name, show));
+    }
     pub fn sprite(&mut self, name: &'static CStr, frame: Option<i32>) {
         self.fields.push(Field::Sprite(name, frame));
     }
@@ -152,5 +157,10 @@ impl MapIcon {
     }
     pub fn button(&mut self, name: &'static CStr, action: Option<Action>) {
         self.fields.push(Field::Button(name, action));
+    }
+    pub fn tooltip(&mut self, name: &'static CStr, main: &[u8], delayed: &[u8]) {
+        if !main.is_empty() || !delayed.is_empty() {
+            self.fields.push(Field::Tooltip(name, main.to_vec(), delayed.to_vec()));
+        }
     }
 }

@@ -21,6 +21,7 @@ pub(super) struct Window(pub usize);
 pub(super) struct Placement {
     pub anchor: Anchor,
     pub size: Size,
+    pub screen_offset: [i32; 2],
     #[cfg(feature = "dev")]
     pub pool: usize,
     pub depth_override: Option<f32>,
@@ -29,7 +30,13 @@ pub(super) struct Placement {
 
 impl Placement {
     pub fn project(&self, camera: &Camera) -> Option<Projected> {
-        camera.project(self.anchor, self.size).filter(|p| p.position.intersects(self.size, camera.viewport))
+        let mut p = camera.project(self.anchor, self.size)?;
+        if !p.position.intersects(self.size, camera.viewport) {
+            return None;
+        }
+        p.position.x = p.position.x.wrapping_add(self.screen_offset[0]);
+        p.position.y = p.position.y.wrapping_add(self.screen_offset[1]);
+        Some(p)
     }
 }
 
@@ -182,6 +189,7 @@ mod tests {
     const UNIT: Placement = Placement {
         anchor: Anchor { point: [0., 0., 0.], near: 0., far: 0.995, province: None, route: None },
         size: Size { width: 31, height: 17 },
+        screen_offset: [0, 0],
         #[cfg(feature = "dev")]
         pool: 0,
         depth_override: None,

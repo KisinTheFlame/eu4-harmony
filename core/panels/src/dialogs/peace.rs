@@ -166,7 +166,7 @@ enum Edit {
     Tab(bool),
     Category(i32),
     Clear,
-    Toggle(Term),
+    Toggle(Term, Option<eu4_harmony_core_domain::ProvinceId>),
     Gold { increase: bool, amounts: Gold },
     Sort(usize),
     Cancel,
@@ -199,7 +199,7 @@ impl Selection {
             Edit::Tab(demand) => self.demand = *demand,
             Edit::Category(category) => self.category = *category,
             Edit::Clear => *draft = Draft::new(draft.target(), self.demand),
-            Edit::Toggle(term) => draft.toggle(term.clone()),
+            Edit::Toggle(term, _) => draft.toggle(term.clone()),
             Edit::Gold { increase, amounts } => amounts.apply(draft, *increase, right, shift),
             Edit::Sort(column) => {
                 let descending = self.sort.descending;
@@ -243,7 +243,8 @@ pub fn pick_province(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id:
             let action = PAGE.with_borrow(|p| {
                 let p = p.as_ref().filter(|p| p.matches(window, lease.root()) && p.selection.current().target() == target)?;
                 let row = eval.terms.iter().find(|e| e.term.kind == 3 && e.term.province_id() == Some(id))?;
-                (row.enabled || p.selection.current().selected(&row.term)).then(|| Edit::Toggle(row.term.clone()))
+                // Map clicks (`0x1308f80`) toggle province terms directly without jumping the camera (`0x1313e70`).
+                (row.enabled || p.selection.current().selected(&row.term)).then(|| Edit::Toggle(row.term.clone(), None))
             });
             if let Some(action) = action {
                 edit(m, window, &action, false)?;
@@ -343,6 +344,9 @@ fn apply(m: &Memory, host: HostWindowId, command: &Edit, right: bool, shift: boo
         p.selection.apply(command, right, shift);
         m.write(view + TARGET, &p.selection.current().target().0.to_le_bytes())?;
         m.write(view + DEMAND_TAB, &[u8::from(p.selection.demand)])?;
+        if let Edit::Toggle(_, Some(focus)) = command {
+            crate::topbar::focus_province(m, idler, *focus)?;
+        }
         Ok(false)
     })?;
     if finish {

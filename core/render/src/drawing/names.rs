@@ -318,10 +318,17 @@ pub(super) fn superseded() -> bool {
 }
 
 replace_hook! {
-    REBUILD(_ctx) => {
-        super::FORCE_MAP_NAMES_REBUILD.store(false, std::sync::atomic::Ordering::Release);
+    REBUILD(ctx) => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        let is_local = m
+            .ptr(m.at(super::APP))
+            .and_then(|app| if app == 0 { Ok(0) } else { m.ptr(app + eu4_harmony_core_native::objects::Application::MAP) })
+            .is_ok_and(|map| map != 0 && ctx.rcx == map + LOCAL);
+        if is_local {
+            super::FORCE_MAP_NAMES_REBUILD.store(false, std::sync::atomic::Ordering::Release);
+        }
         invalidate();
-        glyphs::before_rebuild(&eu4_harmony_core_native::hooked_memory());
+        glyphs::before_rebuild(&m);
         Replace::Original
     }
 }

@@ -23,9 +23,14 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
+const APP_ANIMATED_SPRITES_ENABLED: usize = 0x329;
+const STEP_ANIMATED_SPRITES: usize = 0x14bfb00;
 const GUI_UPDATE: usize = 0x14e9fa0;
-pub(super) fn points() -> [Point; 4] {
+pub(super) fn points() -> [Point; 6] {
     [
+        Point::keep(0x14c5b1d, "80 bb 29 03 00 00 00 74 08 0f 28 c6 e8 d2 9f ff ff", "Advance animated GUI sprites when enabled")
+            .uses(&[APP_ANIMATED_SPRITES_ENABLED]),
+        Point::keep(STEP_ANIMATED_SPRITES, "40 56 48 83 ec 40 48 8b 05 43 8f e9 00", "Advance active animated GUI sprites"),
         Point::keep(0x14c5b2e, "48 8b 0d bb 39 e8 00 0f 57 c9 f2 0f 5a cf e8 5f 44 02 00", "Update the GUI for the current frame").uses(&[super::GUI_MANAGER]),
         Point::keep(GUI_UPDATE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "Advance GUI widgets"),
         Point::keep(0x14ea001, "48 8b be 78 01 00 00 48 2b be 70 01 00 00", "Active GUI widgets")
@@ -33,6 +38,21 @@ pub(super) fn points() -> [Point; 4] {
         Point::keep(0x14ea07a, "48 8b ae 18 01 00 00 48 8b be 10 01 00 00", "Registered GUI widgets")
             .uses(&[GuiManager::REGISTERED_WIDGETS, GuiManager::REGISTERED_WIDGETS + 8]),
     ]
+}
+
+fn step_animated_sprites(m: &Memory, idler: usize) -> Result<()> {
+    if m.base == 0 {
+        return Ok(());
+    }
+    let dt = f32::from_bits(m.u32(idler + super::IDLER_FRAME_INTERVAL)?);
+    if dt.is_finite() && dt > 0.0 {
+        let app = m.ptr(m.at(super::APP))?;
+        if app != 0 && m.u8(app + APP_ANIMATED_SPRITES_ENABLED)? != 0 {
+            let step: unsafe extern "C" fn(f32) = unsafe { std::mem::transmute(m.at(STEP_ANIMATED_SPRITES)) };
+            unsafe { step(dt.min(0.1)) };
+        }
+    }
+    Ok(())
 }
 
 fn update_gui(m: &Memory, idler: usize) -> Result<bool> {
@@ -379,14 +399,22 @@ impl PresentationSubs for LiveSubs<'_> {
         };
         let mut changed = false;
         if panels::uses_ordered_inputs() && super::drawing_on() {
-            if let Ok(manager) = self.m.ptr(idler.addr() + super::InGameIdler::MESSAGE_ICON_HOLDER) {
-                if manager != 0 && self.m.ptr(idler.addr() + 0x12e0).is_ok_and(|p| p == 0 || self.m.u8(p + 0xbd) == Ok(0)) {
-                    if let Err(e) = super::alerts::STEP.call(self.m, [manager]) {
+            if let Ok(Some(holder)) = idler.message_icon_holder(self.m) {
+                if !idler.alerts_blocked(self.m).unwrap_or(false) {
+                    let before = holder.visual_motion_fingerprint(self.m).ok();
+                    if let Err(e) = super::alerts::STEP.call(self.m, [holder.addr()]) {
                         log_once!("drawing: offer animation failed: {e}");
+                    }
+                    let after = holder.visual_motion_fingerprint(self.m).ok();
+                    if before != after || !holder.animations_settled(self.m).unwrap_or(true) {
+                        changed = true;
                     }
                 }
             }
-            changed = panels::dialogs::reap_done_popups(self.m, idler).unwrap_or_else(|e| {
+            if let Err(e) = step_animated_sprites(self.m, idler.addr()) {
+                log_once!("drawing: animated GUI sprite update failed: {e}");
+            }
+            changed |= panels::dialogs::reap_done_popups(self.m, idler).unwrap_or_else(|e| {
                 log_once!("drawing: popup removal failed: {e}");
                 true
             });
@@ -447,6 +475,9 @@ impl PresentationSubs for LiveSubs<'_> {
         }
         if panels::uses_ordered_inputs() {
             if !is_display {
+                if let Err(e) = step_animated_sprites(self.m, idler) {
+                    log_once!("drawing: animated GUI sprite update failed: {e}");
+                }
                 if let Err(e) = super::idler_gui::step_on_main(self.m, idler) {
                     log_once!("drawing: idler GUI update failed: {e}");
                 }

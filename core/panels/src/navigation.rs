@@ -60,18 +60,25 @@ pub(super) fn controls(m: &Memory, idler: usize) -> Result<Controls> {
 pub(super) fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
     let controls = controls(m, idler)?;
     let roots = &controls.roots;
-    let prior = previous().filter(|p| p.navigation.same_binding(player, &controls));
-    let binding = prior.as_ref().filter(|p| p.scene.current()).map_or_else(|| panel_bus().next_binding_lifetime(), |p| p.navigation.binding);
+    let prev = previous();
+    let generation = actions::generation();
+    let prior = prev.as_ref().filter(|p| p.navigation.generation == generation && p.navigation.same_binding(player, &controls));
     let mut ready = [false; 14];
     for (i, &root) in roots.pages.iter().enumerate() {
         ready[i] = root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 && m.u8(root + PROHIBITED)? == 0;
     }
     let mut scene = scene::capture(m, roots, &ready)?;
-    if let Some(prior) = prior {
+    let binding = if let Some(prior) = prior {
         scene.inherit(&prior.scene);
-    }
+        prior.navigation.binding
+    } else {
+        if let Some(old) = &prev {
+            panel_bus().invalidate_binding(old.navigation.binding);
+        }
+        panel_bus().next_binding_lifetime()
+    };
     LAST_VISIBILITY.set(Some(scene.selection(controls.selection()).selected()));
-    let navigation = Arc::new(Navigation { controls, player, ready, binding, generation: actions::generation() });
+    let navigation = Arc::new(Navigation { controls, player, ready, binding, generation });
     Ok(Panels(Some(Arc::new(Prepared { navigation, scene, touched: AtomicU16::new(0) }))))
 }
 

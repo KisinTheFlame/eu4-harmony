@@ -532,6 +532,7 @@ fn exact_outcome(m: &Memory, owner: usize, hit: usize, pos: Option<GameCursor>) 
         super::routing::snapshot_hover(m, crate::drawing::panels::DisplayedObjectId::from_addr(hit))?
     };
     Ok(match hover {
+        super::SnapshotHover::Local(content) => ExactHover::Ready(TooltipRequest::local(hit, content)),
         super::SnapshotHover::Ready(content) => ExactHover::Ready(TooltipRequest::snapshot(hit, content)),
         super::SnapshotHover::Pending => {
             note_pending_fade(m, owner, hit);
@@ -587,6 +588,10 @@ mid_hook! {
                     super::demands::clear();
                     clear_pending_fade(ctx.rsi);
                 } else if let Some(existing) = exact_candidate(hit, REQUEST.take(), || None) {
+                    if existing.content.main.is_empty() && existing.content.delayed.is_empty() && !existing.append_shortcut {
+                        super::demands::clear();
+                        clear_pending_fade(ctx.rsi);
+                    }
                     REQUEST.set(Some(existing));
                 } else {
                     match exact_outcome(&m, ctx.rsi, hit, cursor) {
@@ -851,11 +856,11 @@ pub fn dismiss_tooltip_now(m: &Memory, idler: usize) -> Result<bool> {
     if owner == 0 {
         return Ok(false);
     }
+    clear_pending_fade(owner);
     let Some(holder) = readiness::holder(m, owner)? else { return Ok(false) };
     let visible = m.u8(holder + GuiElement::VISIBLE)? != 0;
     let has_target = m.ptr(owner + TARGET)? != 0;
     if !visible && !has_target {
-        clear_pending_fade(owner);
         super::clear();
         return Ok(false);
     }

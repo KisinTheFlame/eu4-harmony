@@ -200,7 +200,9 @@ pub fn topbar(m: &Memory, ctx: &World, c: Country, tags: &[Tag]) -> GResult<Publ
     // The game's DLC check can depend on the thread that loaded the save.
     bar.ages_enabled = crate::commands::movement::SETTING.call(m, [m.at(super::mechanics::ages::MANDATE_OF_HEAVEN)])? as u8 != 0;
     bar.government_reforms = super::mechanics::country_government_reforms(m, c)?;
-    let tag = c.tag(m)?;
+    // 0x1435530 formats PlayerNationText and checks shield glow against the
+    // viewer tag (O00 in observe mode), even when indexing slot 0 (REB).
+    let tag = if ctx.player.acting().is_none() && ctx.player.seen_as().valid() { ctx.player.seen_as() } else { c.tag(m)? };
     bar.player_nation_text = nation(m, ctx, tag)?;
     bar.player_shield_glow =
         GLOW_RULE.target().call(m, [])? & 255 != 0 && GLOW_TAG.target().call(m, [tag.0 as usize])? & 255 != 0 && m.u8(c.addr() + GLOW)? != 0;
@@ -367,5 +369,94 @@ mod tests {
         ] {
             assert!(checked.contains(target), "unchecked top bar function {target:#x}");
         }
+    }
+
+    #[test]
+    fn observe_mode_without_country_in_view_reads_the_indexed_country_slot_with_observer_identity() {
+        use crate::{player::Player, CountryTable, NativeWorld};
+        use eu4_harmony_core_native::{
+            objects::campaign::tag,
+            test_image::{Image, Object},
+        };
+        use std::cell::Cell;
+
+        thread_local! {
+            static LAST_NAME_TAG: Cell<u64> = const { Cell::new(0) };
+            static OBSERVER_NAME: Cell<usize> = const { Cell::new(0) };
+        }
+        extern "C" fn nation_name(tag_ptr: usize, _: usize, _: usize, _: usize) -> usize {
+            LAST_NAME_TAG.set(unsafe { *(tag_ptr as *const u64) });
+            OBSERVER_NAME.get()
+        }
+        extern "C" fn disabled() -> usize {
+            0
+        }
+        extern "C" fn no(_: usize) -> usize {
+            0
+        }
+        extern "C" fn yes(_: usize) -> usize {
+            1
+        }
+        extern "C" fn zero(_: usize, _: usize) -> usize {
+            0
+        }
+        extern "C" fn select_cost(_: usize, out: usize, _: usize) -> usize {
+            unsafe { *(out as *mut i32) = 100_000 };
+            out
+        }
+
+        let tag_of = |letters: &[u8; 3], index: u16, kind: u8| {
+            let mut bytes = [0u8; 8];
+            bytes[..3].copy_from_slice(letters);
+            Tag(u64::from_le_bytes(bytes) | u64::from(index) << tag::INDEX | u64::from(kind) << tag::KIND | 1u64 << tag::VALID)
+        };
+        let reb = tag_of(b"REB", 0, 0);
+        let observer = tag_of(b"O00", 0, NativeWorld::OBSERVE);
+        let image = Image::new();
+        let label = b"Observer";
+        let name = Object::new(game_string::OBJECT).u64(0, label.as_ptr() as u64).u64(game_string::SIZE, label.len() as u64).u64(game_string::CAPACITY, 16);
+        OBSERVER_NAME.set(name.at());
+
+        use crate::domain::governance::reforms;
+        let gov_type = Object::new(0x90).i32(reforms::TIERS + eu4_harmony_core_native::containers::ARRAY_COUNT, 5);
+        let gov = Object::new(0x60).u64(reforms::TYPE, gov_type.at() as u64);
+        let slot_zero = Object::new(0xa000)
+            .u64(Country::TAG, reb.0)
+            .u64(Country::GOVERNMENT, gov.at() as u64)
+            .i32(reforms::REFORM_PROGRESS, 96_000)
+            .points_to(envoys::POOLS, Object::new(32));
+        let table = Object::new(16).u64(0, slot_zero.at() as u64);
+        let world = Object::new(NativeWorld::AGE + 8);
+        let ctx = World {
+            world: NativeWorld::from_addr(world.at()).unwrap(),
+            countries: CountryTable::from_addr(table.at()).unwrap(),
+            date: 0,
+            player: Player::Observes { own: observer, in_view: None },
+        };
+        image
+            .function(crate::commands::movement::SETTING.rva(), yes as *const ())
+            .function(super::super::REFORMS.target().rva(), no as *const ())
+            .function(super::super::NOMAD.target().rva(), no as *const ())
+            .function(super::super::HAS_MERITOCRACY.target().rva(), no as *const ())
+            .function(super::super::DEVOTION_REFORM.target().rva(), no as *const ())
+            .function(super::super::REPUBLIC.target().rva(), no as *const ())
+            .function(super::super::MONARCHY.target().rva(), no as *const ())
+            .function(COUNTRY_NAME.rva(), nation_name as *const ())
+            .function(GLOW_RULE.target().rva(), disabled as *const ())
+            .function(INCOME.target().rva(), zero as *const ())
+            .function(EXPENSES.target().rva(), zero as *const ())
+            .function(POWER_CAP.target().rva(), zero as *const ())
+            .function(PROJECTION.target().rva(), yes as *const ())
+            .function(SCORE.target().rva(), zero as *const ())
+            .function(reforms::SELECT_COST.rva(), select_cost as *const ())
+            .function(0x7b1b50, no as *const ())
+            .i32(GREEN, 1);
+
+        let seen = crate::viewer_country(image.memory(), &ctx).unwrap().expect("observer slot");
+        assert_eq!(seen.addr(), slot_zero.at());
+        let bar = crate::domain::topbar(image.memory(), &ctx, seen, &[reb]).unwrap();
+        assert_eq!(LAST_NAME_TAG.get(), observer.0);
+        assert_eq!(bar.player_nation_text.as_bytes(), b"Observer");
+        assert_eq!(bar.government_reforms.progress, Some(96));
     }
 }

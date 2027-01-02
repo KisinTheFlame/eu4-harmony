@@ -1,7 +1,7 @@
 //! Only names handled before the native dispatch to live child lists are
 //! eligible here. An unknown name would enter a real window lookup.
 use super::{
-    formatting::{native, Tip, Values},
+    formatting::{native_trimmed, Tip, Values},
     header, Country, Ctx, GResult, Memory, Tab, Tag,
 };
 use crate::domain::internal::tooltip::trim;
@@ -75,7 +75,7 @@ pub(super) fn read(m: &Memory, ctx: &Ctx, c: Country, target: Tag, h: &mut heade
     let mut tips = Vec::new();
     let mut add = |at: usize, names: &[&'static CStr]| -> GResult<()> {
         for &name in names {
-            let tip = native(m, writer, at, name)?;
+            let tip = native_trimmed(m, writer, at, name)?;
             if !tip.main.is_empty() || !tip.delayed.is_empty() {
                 tips.push((name, tip));
             }

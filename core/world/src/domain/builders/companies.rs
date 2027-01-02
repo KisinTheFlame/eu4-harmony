@@ -3,7 +3,7 @@ use crate::economy::{localized, Value};
 use eu4_harmony_core_native::objects::{Leader, Technology};
 use std::ffi::CString;
 
-pub use eu4_harmony_core_domain::builders::companies::{Company, CompanyId, CompanyModifier};
+pub use eu4_harmony_core_domain::builders::companies::{Company, CompanyId, CompanyMenu, CompanyModifier};
 
 const OFFERS: usize = 0x23f0;
 const OFFER_COUNT: usize = 0x23fc;
@@ -153,7 +153,7 @@ fn ensure_newline(buf: &mut Vec<u8>) {
     }
 }
 
-pub(super) fn list(m: &Memory, ctx: &World, c: Country) -> GResult<Snapshot> {
+pub(super) fn list(m: &Memory, ctx: &World, c: Country) -> GResult<Box<[Company]>> {
     let provinces = crate::province_array(m, ctx.world)?;
     let mut entries = Vec::new();
     for entry in offers(m, c)? {
@@ -281,7 +281,7 @@ pub(super) fn list(m: &Memory, ctx: &World, c: Country) -> GResult<Snapshot> {
             delayed_tooltip: text(delayed)?,
         });
     }
-    Ok(Snapshot::Companies(items.into_boxed_slice()))
+    Ok(items.into_boxed_slice())
 }
 
 pub(super) fn may_hire(m: &Memory, c: Country, p: Province, id: CompanyId, out: usize) -> GResult<bool> {
@@ -297,10 +297,7 @@ pub(super) fn may_hire(m: &Memory, c: Country, p: Province, id: CompanyId, out: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eu4_harmony_core_native::{
-        points::register_checked,
-        test_image::{Image, Object},
-    };
+    use eu4_harmony_core_native::test_image::{Image, Object};
 
     #[test]
     fn company_modifiers_skip_placeholder_slots_and_manpower_recovery_respects_hired_scale() {
@@ -310,7 +307,6 @@ mod tests {
             out as usize
         }
         extern "C" fn destroy(_: usize) {}
-        register_checked(&crate::points());
         let image = Image::new();
         image
             .function(MODIFIER_ICON.target().rva(), icon as *const ())

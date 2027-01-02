@@ -335,6 +335,12 @@ impl PeaceTerm {
     /// Offset of the [`ScriptedTreaty`] pointer for [`Self::KIND_SCRIPTED`].
     pub const SCRIPTED: usize = Self::PAYLOAD;
 
+    /// Vtable offset of `(term, out_tag) -> *const Tag` returning a fallback focus country tag (`0x131402b`).
+    pub const FOCUS_TAG: usize = 0x40;
+    /// Vtable offset of `(term) -> i32` returning a focus province ID (`0x1313f9e`).
+    pub const FOCUS_PROVINCE_ID: usize = 0x48;
+    /// Vtable offset of `(term) -> *const Province` returning a focus province pointer (`0x1313f44`).
+    pub const FOCUS_PROVINCE: usize = 0x58;
     /// Vtable offset of `(term, out)` returning kind metadata (starts with `i32` kind).
     pub const KIND: usize = 0x78;
     /// Vtable offset of `(term) -> u32` returning the save token.

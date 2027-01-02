@@ -91,6 +91,8 @@ pub(super) struct DispatchedMessage {
     data: PreResolvedMessage,
     presentation: Option<Presentation>,
     log: OwnedEntry,
+    sync_date: i32,
+    batch_seq: u64,
 }
 
 // The idler takes a pointer to a unique owner, clearing it on transfer.
@@ -155,8 +157,12 @@ pub(super) fn dispatch(handler: usize, msg: usize, action: usize) {
     let ready = CAPTURE.take().and_then(|c| c.ready);
     drop(scope);
     if let Some(item) = ready {
-        let rejected = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(context, Item::Dispatch(item));
-        drop(rejected);
+        if let Err((context, mut item)) = super::try_stage_sim_dispatch(context, item) {
+            let sync_date = item.sync_date();
+            item.set_batch(super::next_sim_dispatch_batch_seq(), sync_date);
+            let rejected = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(context, Item::Dispatch(item));
+            drop(rejected);
+        }
     }
 }
 
@@ -222,7 +228,8 @@ fn capture(m: &Memory, world: usize, msg: usize, action: usize, settings: usize)
     } else {
         None
     };
-    let item = Box::new(DispatchedMessage { data, presentation, log: OwnedEntry::default() });
+    let sync_date = data.date;
+    let item = Box::new(DispatchedMessage { data, presentation, log: OwnedEntry::default(), sync_date, batch_seq: 0 });
     CAPTURE.with_borrow_mut(|s| s.as_mut().unwrap().ready = Some(item));
     Ok(window && pause && !hold)
 }
@@ -291,6 +298,21 @@ mid_hook! {
 }
 
 impl DispatchedMessage {
+    /// Post-`CSession::Update` world date at which vanilla `0x8148c5` expires
+    /// and rebuilds `message_list` for this message's simulation batch.
+    pub(super) fn sync_date(&self) -> i32 {
+        self.sync_date
+    }
+
+    pub(super) fn batch_seq(&self) -> u64 {
+        self.batch_seq
+    }
+
+    pub(super) fn set_batch(&mut self, seq: u64, sync_date: i32) {
+        self.batch_seq = seq;
+        self.sync_date = sync_date.max(self.data.date);
+    }
+
     pub(super) fn show(mut self, m: &Memory, idler: usize) -> Result<()> {
         let _scope = Scope::enter(&ACTIVE_QUEUED_MESSAGE, Active { idler, data: self.data });
         let result = self.presentation.map_or(Ok(()), |p| p.show(m, idler));
@@ -423,7 +445,20 @@ fn open_icon(m: &Memory, icon: usize, idler: usize) -> Result<()> {
     }
     QUEUE_POPUP.call(m, [idler, m.ptr(icon + ICON_WINDOW)?])?;
     m.write(icon + ICON_WINDOW, &0usize.to_le_bytes())?;
-    m.write(icon + ICON_DONE, &[1])
+    m.write(icon + ICON_DONE, &[1])?;
+    panels::scene_changed();
+    Ok(())
+}
+
+fn dismiss_icon(m: &Memory, icon: usize) -> Result<()> {
+    let window = m.ptr(icon + ICON_WINDOW)?;
+    if window != 0 {
+        stored::forget_window(HostWindowId::from_addr(window));
+        m.call(m.vslot(window, GuiDialog::DECLINE)?, &[window])?;
+    }
+    m.write(icon + ICON_DONE, &[1])?;
+    panels::scene_changed();
+    Ok(())
 }
 
 replace_hook! {
@@ -433,6 +468,18 @@ replace_hook! {
         }
         if let Err(e) = open_icon(&hooked_memory(), ctx.rcx, panels::gui_idler_addr()) {
             log_once!("drawing: message icon unavailable: {e}");
+        }
+        Replace::Return
+    }
+}
+
+replace_hook! {
+    DISMISS_ICON(ctx) => {
+        if !panels::uses_ordered_inputs() || !panels::on_gui_thread() {
+            return Replace::Original;
+        }
+        if let Err(e) = dismiss_icon(&hooked_memory(), ctx.rcx) {
+            log_once!("drawing: message icon dismissal unavailable: {e}");
         }
         Replace::Return
     }
@@ -511,6 +558,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x123fee9, "89 86 c8 01 00 00", "Set the icon date"),
         Point::replace_hook(0x123ffb0, "40 53 48 83 ec 20", "Open the message stored by an icon", &OPEN_ICON),
         Point::keep(0x123ffb9, "48 8b 89 30 01 00 00 48 85 c9 74 48 48 8b 01 ff 50 68 48 8b 93 30 01 00 00 48 8b 4a 08 48 85 c9 74 0d 48 8b 01 ff 50 60 48 8b 93 30 01 00 00 48 8b 0d 89 fe 0f 01 48 8b 89 00 1e 00 00 e8 e5 ca 4a ff 48 c7 83 30 01 00 00 00 00 00 00 c6 83 d0 01 00 00 01", "Display and release the icon's message window").uses(&[ICON_WINDOW, SHOW, GuiDialog::WINDOW, FRONT, WORLD, World::MAP_MANAGER, ICON_DONE]),
+        Point::replace_hook(0x1240020, "40 53 48 83 ec 20 48 8b d9 48 8b 89 30 01 00 00", "Dismiss the message stored by an icon", &DISMISS_ICON)
+            .uses(&[ICON_WINDOW]),
         Point::method(MAP_MANAGER, ADD_LOG, 0x80e670, "Send the message to the log"),
         Point::keep(0x80e670, "48 83 b9 78 11 00 00 00 74 10 48 8b 89 d0 12 00 00 48 85 c9 0f 85 66 34 a3 00", "Transfer to the current message log").uses(&[INTERFACE, 0x12d0]),
         Point::mid_hook(0x8c5a0f,"48 83 be 00 03 00 00 00","Bind the stored action to Go to",&WIRE).uses(&[0x300]),
@@ -564,4 +613,28 @@ fn log_filters_preserve_overlapping_participant_groups() {
             assert!(!audience.accepts(false, false, false));
         }
     }
+}
+
+#[test]
+fn atomic_batch_stamps_post_update_sync_date_without_altering_icon_creation_date() {
+    let mut pre_tick = DispatchedMessage {
+        data: PreResolvedMessage {
+            viewer: Tag(0),
+            date: 100 * 24,
+            kind: 0,
+            foreign_colony: false,
+            has_action: false,
+            audience: Audience::default(),
+            names: edits::Names::default(),
+            combat: None,
+        },
+        presentation: None,
+        log: OwnedEntry::default(),
+        sync_date: 100 * 24,
+        batch_seq: 0,
+    };
+    pre_tick.set_batch(7, 101 * 24);
+    assert_eq!(pre_tick.batch_seq(), 7);
+    assert_eq!(pre_tick.sync_date(), 101 * 24);
+    assert_eq!(pre_tick.data.date, 100 * 24);
 }

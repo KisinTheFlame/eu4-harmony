@@ -54,6 +54,7 @@ impl View<'_, '_> {
         c: &data::Estates,
         menu: Subpanel<Menu>,
         scrollbars: &mut privileges::PrivilegeScrollbars,
+        picker_populated: &mut Option<(HostWindowId, usize, Vec<usize>)>,
     ) -> Result<()> {
         self.effects("crown_land_", &c.effects, &c.modifier_tip, c.has_crown_range)?;
         self.field(LabelNode::new(c"agenda_title", None, &c.agenda_title))?;
@@ -94,7 +95,7 @@ impl View<'_, '_> {
             row.granted(item, &c.manage, scrollbars)
         })?;
         scrollbars.retain_active(self.memory(), &active_rows);
-        self.picker(idler, c, menu)
+        self.picker(idler, c, menu, picker_populated)
     }
 }
 

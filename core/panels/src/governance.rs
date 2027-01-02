@@ -111,6 +111,7 @@ struct Display {
     canvas: HostReconciler<Intent>,
     interaction_bases: BTreeMap<(DisplayedObjectId, Vec<u8>), i32>,
     scrollbars: privileges::PrivilegeScrollbars,
+    picker_populated: Option<(HostWindowId, usize, Vec<usize>)>,
     pie: Option<pie::Chart>,
 }
 impl Display {
@@ -121,6 +122,7 @@ impl Display {
                 self.interaction_bases.clear();
                 self.scrollbars.retire(m, false);
             }
+            self.picker_populated = None;
             self.clear_pie();
             DEMANDS.remove(&old);
             self.visible = false;
@@ -129,6 +131,7 @@ impl Display {
     }
     fn hide(&mut self, m: &Memory, live: bool) {
         self.clear_pie();
+        self.picker_populated = None;
         if self.visible {
             self.visible = false;
             self.state.menu.close();
@@ -138,6 +141,7 @@ impl Display {
     fn retire(&mut self, m: &Memory, live: bool) {
         self.interaction_bases.clear();
         self.scrollbars.retire(m, live);
+        self.picker_populated = None;
         self.clear_pie();
         self.visible = false;
         if let Some((host, _)) = self.canvas.owner() {
@@ -264,12 +268,15 @@ fn project(
     let w = WidgetPass::new(m, &live);
     let mut view = display.canvas.begin_pass(&w, IdlerId::from_addr(idler))?;
     let state = display.state;
+    if !matches!(state.menu, Subpanel::Open(Menu::Privileges(_))) {
+        display.picker_populated = None;
+    }
     match snapshot.as_ref() {
         Snapshot::Court(c) => view.court(c, state.menu)?,
         Snapshot::Government(c) => view.government(page, c, state, &mut display.interaction_bases)?,
         Snapshot::Estates(c) => {
             display.pie = pie::project(&w, page, c, lease.sequence())?;
-            view.estates(idler, page, c, state.menu, &mut display.scrollbars)?;
+            view.estates(idler, page, c, state.menu, &mut display.scrollbars, &mut display.picker_populated)?;
         }
         Snapshot::Empty => return Err("missing page data".into()),
     }

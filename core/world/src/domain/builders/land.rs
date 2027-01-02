@@ -148,9 +148,22 @@ pub(super) fn map_allowed(m: &Memory, c: Country, p: Province, u: UnitType, cate
     Ok(MAP_CHECK.target().call(m, [c.addr(), p.addr(), u.addr(), category.into(), 0, 1, 0, 0, 0, 0])? as u8 != 0)
 }
 
-pub(super) fn marker(m: &Memory, c: Country, p: Province, kind: u8, category: u8, choice: &mut Choice) -> GResult<GameText> {
+pub(super) fn marker(m: &Memory, c: Country, p: Province, kind: u8, category: u8, prov_name: &GameText, choice: &mut Choice) -> GResult<GameText> {
     let timed = TIMED.target().call(m, [category.into()])? as u8 != 0;
     choice.label = if timed { price(m, c, kind, category, Some(p))? } else { special_cost(m, c, kind, category)? };
+    if let Some(u) = province::selected(m, c, kind)? {
+        let display_name = unit_text(m, u, UnitType::DISPLAY_NAME)?;
+        let unit_label = if category == 0 {
+            display_name
+        } else {
+            let category_name = game_string::written(m, |out| CATEGORY_NAME.target().call(m, [out, category.into()]))?.1;
+            localized(m, c"BUILD_SPECIAL_UNIT_TOOLTIP", [(c"CATEGORY", Text(&category_name)), (c"TYPE", Text(display_name.as_bytes()))])?
+        };
+        if choice.order.is_some() {
+            choice.tooltip = localized(m, c"MACRO_CLICK_TO_BUILD_UNIT", [(c"UNIT", Text(unit_label.as_bytes())), (c"PROVINCE", Text(prov_name.as_bytes()))])?;
+        }
+        choice.delayed = localized(m, c"MACRO_MASS_BUILD_UNITS", [(c"TYPE", Text(unit_label.as_bytes()))])?;
+    }
     let days = if timed { TRAINING_TIME.target().call(m, [c.addr(), kind.into(), p.addr(), 0, 0])? as i32 } else { 0 };
     let mut duration = ledger::integer(m, days)?;
     duration.push(b' ');
@@ -242,7 +255,7 @@ fn unit(m: &Memory, c: Country, u: UnitType, kind: u8, category: u8, queued: i32
     })
 }
 
-pub(super) fn capture(m: &Memory, c: Country) -> GResult<LandMenu> {
+pub(super) fn header_limits(m: &Memory, c: Country) -> GResult<(GameText, GameText, GameText, i32)> {
     let mut infantry = 0i32;
     let mut cavalry = 0i32;
     let mut artillery = 0i32;
@@ -260,6 +273,11 @@ pub(super) fn capture(m: &Memory, c: Country) -> GResult<LandMenu> {
     let limit = game_string::written(m, |out| FORCE_LIMIT.call(m, [c.addr(), out, 1]))?.1;
     let count = |kind| ledger::integer(m, COUNT.target().call(m, [c.addr() + Country::UNITS, kind])? as i32);
     let limit = with_composition(limit, [count(0)?, count(1)?, count(2)?])?;
+    Ok((lookup(m, c"MACRO_LAND_UNITS")?, limit, production, queued))
+}
+
+pub(super) fn capture(m: &Memory, c: Country) -> GResult<LandMenu> {
+    let (title, limit, production, queued) = header_limits(m, c)?;
     let mut units = Vec::new();
     for kind in 0..3 {
         let Some(u) = province::selected(m, c, kind)? else { continue };
@@ -274,7 +292,7 @@ pub(super) fn capture(m: &Memory, c: Country) -> GResult<LandMenu> {
     let templates: Box<[Template]> = templates::all(m, c)?.into_iter().filter(|t| !t.plan.fleet).collect();
     let template_deletes = templates.iter().map(|t| templates::delete_prompt(m, t)).collect::<GResult<Box<[_]>>>()?;
     Ok(LandMenu {
-        title: lookup(m, c"MACRO_LAND_UNITS")?,
+        title,
         limit,
         production,
         template_title: lookup(m, c"MACRO_LAND_TEMPLATE")?,

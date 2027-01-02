@@ -43,10 +43,31 @@ fn create(pass: &WidgetPass, list: usize, manager: usize, identity: Identity) ->
         button,
         text: None,
         value: None,
+        unit_initialized: false,
         frame: None,
         lifetime: panel_bus().next_binding_lifetime(),
         action: None,
     })
+}
+
+/// Vanilla unit-row constructors (`0x12b1580` for armies, `0x12b3bb0` for
+/// navies) write the bare numeric strength/ship count before calling their
+/// respective update methods (`0x12b30c0`, `0x12b5870`), which skip rewriting
+/// `info_text` until a status flag is active or the row's cached numbers or
+/// flags change in place on a subsequent update.
+fn initial_unit_display(category: OutlinerCategory, info: &[u8]) -> Option<&[u8]> {
+    match category {
+        Armies => {
+            let base = info.strip_suffix(b"\xa3building_to_unit ").unwrap_or(info);
+            let bare = base.strip_suffix(b" ")?;
+            (!bare.contains(&0xa7) && !bare.contains(&0xa3)).then_some(bare)
+        }
+        Navies => {
+            let bare = info.strip_suffix(b"\xa7! ")?;
+            (!bare.is_empty() && bare.iter().all(u8::is_ascii_digit)).then_some(bare)
+        }
+        _ => None,
+    }
 }
 
 impl Entry {
@@ -54,6 +75,9 @@ impl Entry {
         let m = pass.m;
         self.position = want.position;
         let action = want.row.map(|r| r.left);
+        if self.identity != want.identity {
+            self.unit_initialized = false;
+        }
         if self.identity != want.identity || self.action != action {
             self.lifetime = panel_bus().next_binding_lifetime();
             self.action = action;
@@ -67,11 +91,19 @@ impl Entry {
         )?;
         if let Some(row) = want.row {
             let province = matches!(row.key.category, Provinces | Colonies);
+            let shown = if !self.unit_initialized {
+                initial_unit_display(row.key.category, row.info.as_bytes()).unwrap_or(row.info.as_bytes())
+            } else {
+                row.info.as_bytes()
+            };
             pass.update_text(
-                self.value.as_ref() == Some(&row.info),
-                row.info.as_bytes(),
+                self.unit_initialized && self.value.as_ref() == Some(&row.info),
+                shown,
                 || pass.row_label(self.root, if province { c"occupied" } else { c"info_text" }),
-                || self.value = Some(row.info.clone()),
+                || {
+                    self.value = Some(row.info.clone());
+                    self.unit_initialized = true;
+                },
             )?;
             if self.frame != Some(row.frame) {
                 let icon = match row.key.category {
@@ -299,6 +331,7 @@ mod tests {
                     button: 0,
                     text: None,
                     value: None,
+                    unit_initialized: false,
                     frame: None,
                     lifetime: panel_bus().next_binding_lifetime(),
                     action: None,
@@ -335,5 +368,17 @@ mod tests {
         }
         OWNED.store(0, Ordering::Release);
         reset();
+    }
+
+    #[test]
+    fn initial_unit_display_matches_constructor_until_status_icons_appear() {
+        assert_eq!(initial_unit_display(Armies, b"15,000 "), Some(&b"15,000"[..]));
+        assert_eq!(initial_unit_display(Armies, b"15,000 \xa3building_to_unit "), Some(&b"15,000"[..]));
+        assert_eq!(initial_unit_display(Armies, b"15,000 \xa3general_16 "), None);
+        assert_eq!(initial_unit_display(Armies, b"\xa7R15,000 \xa7!\xa3attrition "), None);
+        assert_eq!(initial_unit_display(Navies, b"19\xa7! "), Some(&b"19"[..]));
+        assert_eq!(initial_unit_display(Navies, b"19\xa7! \xa3flagship_16 "), None);
+        assert_eq!(initial_unit_display(Navies, b"19\xa7! \xa3building_to_unit "), None);
+        assert_eq!(initial_unit_display(Navies, b"\xa7R19\xa7! \xa3attrition "), None);
     }
 }

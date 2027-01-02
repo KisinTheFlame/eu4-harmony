@@ -39,6 +39,27 @@ pub struct Company {
     pub delayed_tooltip: GameText,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompanyMenu {
+    pub title: GameText,
+    pub limit: GameText,
+    pub production: GameText,
+    pub items: Box<[Company]>,
+    pub destinations: Box<[Row]>,
+}
+
+impl CompanyMenu {
+    pub fn variable_bytes(&self) -> usize {
+        size_of_val(self)
+            + self.title.byte_len()
+            + self.limit.byte_len()
+            + self.production.byte_len()
+            + size_of_val(&*self.items)
+            + self.items.iter().map(Company::bytes).sum::<usize>()
+            + rows_bytes(&self.destinations)
+    }
+}
+
 impl Company {
     pub fn bytes(&self) -> usize {
         self.name.byte_len()

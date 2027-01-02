@@ -6,7 +6,7 @@ mod builder;
 mod presentation;
 mod published;
 pub(super) mod values;
-pub(super) use published::{drain_retired, reconcile_published};
+pub(super) use published::{drain_retired, icon_tooltip, reconcile_published};
 mod projection;
 pub(super) mod province;
 mod scaling;
@@ -266,6 +266,7 @@ fn record(ctx: &MidContext, priority: i32) {
     let placement = Placement {
         anchor,
         size: Size { width: ctx.edi() as i32, height: ctx.ebx() as i32 },
+        screen_offset: [0, 0],
         #[cfg(feature = "dev")]
         pool: unsafe { *(ctx.stack_addr(POOL as isize) as *const u32) } as usize,
         depth_override: adjusted_depth(priority, anchor.near, anchor.far),

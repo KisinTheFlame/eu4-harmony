@@ -82,6 +82,10 @@ pub fn evaluate(m: &Memory, ctx: &World, query: &Query) -> GResult<Snapshot> {
 }
 
 pub fn build_command<'m>(m: &'m Memory, ctx: &World, _session: GameSession, actor: Option<Tag>, command: &Command) -> Option<NativeCommand<'m>> {
+    if let Command::Answer { offer, accept, automatic } = command {
+        let recipient = actor.filter(|a| *a == offer.to && a.normal())?;
+        return offers::answer(m, ctx, recipient, *offer, *accept, *automatic).ok().flatten();
+    }
     let actor = actor.filter(|a| Some(*a) == ctx.player.acting())?;
     match command {
         Command::Customize(change) => customize::build(m, ctx, actor, change),

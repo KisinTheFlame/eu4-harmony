@@ -61,9 +61,9 @@ pub(in super::super) fn dispatch(m: &Memory, idler: usize, progress: &mut Progre
     let has_events = pending(m, idler)?;
     let focused = || m.ptr(manager + GuiManager::FOCUSED_LISTENER).map(|at| at != 0);
     let editing = focused()?;
-    let dragging = m.ptr(manager + 0x248)? != 0;
+    let captured = !buttons::available(m, manager)? || m.ptr(m.at(CAPTURED))? != 0;
     let last_hover = m.ptr(manager + 0x130)?;
-    let active = editing || dragging || m.ptr(manager + 0x140)? != 0 || last_hover != 0;
+    let active = editing || captured || m.ptr(manager + 0x140)? != 0 || last_hover != 0;
     if has_events || active {
         super::super::super::flush(m)?;
         alive()?;
@@ -89,7 +89,7 @@ pub(in super::super) fn dispatch(m: &Memory, idler: usize, progress: &mut Progre
         alive()?;
         progress.button = has_events;
         progress.caret = editing || focused()?;
-        progress.pointer = dragging || m.ptr(manager + 0x130)? != last_hover;
+        progress.pointer = captured || m.ptr(manager + 0x130)? != last_hover;
     }
     drag::sync_ordered();
     buttons::sync_ordered();
@@ -151,7 +151,7 @@ pub(in super::super) fn dispatch(m: &Memory, idler: usize, progress: &mut Progre
         node = next;
     }
     progress.remaining = if pending(m, idler)? { Remaining::Camera } else { Remaining::Empty };
-    Ok(!focused()? && !interaction::map_held(1))
+    Ok(buttons::available(m, manager)? && m.ptr(m.at(CAPTURED))? == 0 && !drag::captured() && !buttons::held() && !interaction::map_held(1))
 }
 
 fn contains_touch(m: &Memory, queue: usize) -> Result<bool> {

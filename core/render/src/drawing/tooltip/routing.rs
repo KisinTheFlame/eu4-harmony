@@ -379,6 +379,7 @@ pub enum SnapshotHover {
     Unmanaged,
     Pending,
     Dismiss,
+    Local(TooltipContent),
     Ready(TooltipContent),
 }
 
@@ -422,12 +423,23 @@ fn resolve_snapshot(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHover>
         return crate::input::game_cursor(m).map_or(Ok(SnapshotHover::Dismiss), |pos| super::demands::map(m, pos));
     }
     let _changed = coordinator::leave_unless(hit);
+    if let Some(text) = crate::drawing::managed_tooltip(hit.addr()) {
+        super::demands::clear();
+        coordinator::leave_hover();
+        if m.ptr(hit.addr())? != m.at(eu4_harmony_core_native::objects::gui::classes::BUTTON) || m.ptr(hit.addr() + GuiButton::PROVIDER)? != 0 {
+            return Ok(SnapshotHover::Unmanaged);
+        }
+        if text.is_empty() {
+            return Ok(SnapshotHover::Dismiss);
+        }
+        return Ok(SnapshotHover::Local(TooltipContent { main: text, delayed: Vec::new(), flags: [1, 0, 0, 1], position: crate::input::GuiPos::new(0, 0) }));
+    }
     if let Some(content) = crate::drawing::gui_queue::events::destination_tip(hit) {
         super::demands::clear();
         coordinator::leave_hover();
         return Ok(SnapshotHover::Ready(content.into()));
     }
-    if let Some(content) = panels::tooltips::lookup(hit) {
+    if let Some(content) = panels::tooltips::lookup(hit).or_else(|| crate::drawing::icons::icon_tooltip(hit)) {
         super::demands::clear();
         coordinator::leave_hover();
         return Ok(SnapshotHover::Ready(content));

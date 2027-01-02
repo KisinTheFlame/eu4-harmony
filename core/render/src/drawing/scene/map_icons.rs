@@ -244,9 +244,11 @@ fn construction(src: &Source, p: Province, id: ProvinceId, value: &PublishedProv
         ] {
             icon.sprite(name, show.then_some(item.frame));
         }
-        icon.text(c"construction_info", format!("{}%", item.percent));
-        let count = items.iter().filter(|v| v.tab == item.tab).count();
-        icon.text(c"queue_info", if count > 1 { count.to_string() } else { String::new() });
+        icon.text(c"construction_info", format!(" {}%", item.percent));
+        let is_unit = matches!(item.tab, Land | Navy);
+        icon.show_label(c"queue_info", is_unit);
+        let unit_count = if is_unit { items.iter().filter(|v| matches!(v.tab, Land | Navy)).count() } else { 0 };
+        icon.text(c"queue_info", unit_count.to_string());
         icon.button(c"cancel_button", item.cancel.clone().map(|c| Action::Order(src.viewer, Box::new(DomainCommand::Provinces(c)))));
         out.push(icon);
     }

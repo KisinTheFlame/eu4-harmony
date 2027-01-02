@@ -110,20 +110,42 @@ fn concentrate(m: &Memory, ctx: &Ctx, p: Province, page: &mut Page) -> GResult<(
 }
 fn pasha(m: &Memory, ctx: &Ctx, p: Province, at: usize, page: &mut Page) -> GResult<()> {
     let reforms = REFORMS.target().call(m, [ctx.country.addr()])?;
-    if reforms == 0 || MAY_APPOINT.target().call(m, [reforms])? as u8 == 0 {
+    let may_appoint = reforms != 0 && MAY_APPOINT.target().call(m, [reforms])? as u8 != 0;
+    if !may_appoint && !page.state_views.contains(&StateView::Pasha) {
         return Ok(());
     }
     let appointed = m.u8(at + PASHA)? != 0;
-    let key = if appointed { c"REMOVE_PASHA_TOOLTIP" } else { c"ADD_PASHA_TOOLTIP" };
-    let order = crate::commands::type_name(m, 0x2d52).map(|field| {
-        write(
-            "add_pasha_command",
-            Block::new().tag("country", page.actor.letters()).word("province", page.province.get()).word(&field, if appointed { "no" } else { "yes" }),
-        )
-    });
+    let (key, desc_key) = if appointed { (c"REMOVE_PASHA_TOOLTIP", c"REMOVE_PASHA_TOOLTIP_DESC") } else { (c"ADD_PASHA_TOOLTIP", c"ADD_PASHA_TOOLTIP_DESC") };
+    let mut main = game_string::localized(m, key.as_ptr() as usize)?;
+    let mut delayed = if may_appoint {
+        game_string::localized(m, c"PASHA_CORRECT_GOVERNMENT".as_ptr() as usize)?
+    } else {
+        main.extend(game_string::localized(m, c"PASHA_WRONG_GOVERNMENT".as_ptr() as usize)?);
+        Vec::new()
+    };
     let (_, area_name) = prompts::area_and_name(m, p)?;
+    let state_of = crate::economy::localized(m, c"STATE_OF", [(c"NAME", crate::economy::Value::Text(&area_name))])?;
+    let (_, effect) = game_string::written(m, |out| prompts::PASHA_STATE_EFFECT.call(m, [at, out, usize::from(!appointed)]))?;
+    delayed.extend(
+        crate::economy::localized(
+            m,
+            desc_key,
+            [(c"STATE", crate::economy::Value::Text(state_of.as_bytes())), (c"EFFECT", crate::economy::Value::Text(&effect))],
+        )?
+        .as_bytes(),
+    );
+    let order = (may_appoint && page.owner == page.actor)
+        .then(|| {
+            crate::commands::type_name(m, 0x2d52).map(|field| {
+                write(
+                    "add_pasha_command",
+                    Block::new().tag("country", page.actor.letters()).word("province", page.province.get()).word(&field, if appointed { "no" } else { "yes" }),
+                )
+            })
+        })
+        .flatten();
     let confirm = order.is_some().then(|| prompts::pasha(m, at, &area_name, appointed)).transpose()?;
-    page.offer(Action::Pasha(appointed), Tip::from(text(game_string::localized(m, key.as_ptr() as usize)?)?), order, confirm)
+    page.offer(Action::Pasha(appointed), Tip::new(text(main)?, text(delayed)?), order, confirm)
 }
 fn country_order(page: &Page, verb: &str) -> String {
     write(verb, Block::new().tag("country", page.actor.letters()).word("province", page.province.get()))

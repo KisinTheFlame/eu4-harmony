@@ -66,6 +66,10 @@ pub(super) fn cycle(m: &Memory, idler: usize, top: usize, button: usize) -> Resu
     )
     .flatten();
     let Some(id) = target else { return Ok(()) };
+    focus_province(m, idler, id)
+}
+
+pub(crate) fn focus_province(m: &Memory, idler: usize, id: ProvinceId) -> Result<()> {
     // 0x80fe20 uses only the stable ID and map geometry. Resolve the
     // index against CMap's own bounded vector, never the world mirror.
     let Some(map) = Map::current(m)? else { return Ok(()) };

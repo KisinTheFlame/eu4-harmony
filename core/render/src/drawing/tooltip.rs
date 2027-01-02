@@ -443,6 +443,7 @@ pub fn display_tooltip(
 
 pub fn leave_hover() -> bool {
     let cleared = if panels::on_gui_thread() {
+        demands::clear();
         drain_pending_main_invalidation();
         clear_highlight()
     } else {

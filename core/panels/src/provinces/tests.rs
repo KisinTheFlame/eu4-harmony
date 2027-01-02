@@ -63,7 +63,7 @@ fn objectives_and_recruitment_belong_to_one_selection() {
     assert!(ui.cultures && ui.recruit.is_closed());
 }
 #[test]
-fn tabs_preserve_the_province_subwindow_until_close() {
+fn tabs_and_subwindows_persist_across_close_while_transient_pickers_reset() {
     let mut ui = Settings::default();
     assert_eq!(ui.detail(), Detail::Buildings);
     ui.apply(Local::Buildings);
@@ -74,6 +74,9 @@ fn tabs_preserve_the_province_subwindow_until_close() {
     assert_eq!(ui.detail(), Detail::State);
     ui.apply(Local::Edicts);
     assert_eq!(ui.detail(), Detail::Edicts);
+    ui.apply(Local::Close);
+    assert_eq!(ui.detail(), Detail::State);
+    assert!(!ui.edicts);
     ui.apply(Local::ToggleState);
     assert_eq!(ui.detail(), Detail::Buildings);
     ui.apply(Local::Institutions);
@@ -84,8 +87,11 @@ fn tabs_preserve_the_province_subwindow_until_close() {
     ui.apply(Local::Institutions);
     assert_eq!(ui.detail(), Detail::Institutions);
     assert!(!ui.buildings);
+    ui.apply(Local::History(true));
+    ui.apply(Local::Goods);
     ui.apply(Local::Close);
-    assert_eq!(ui, Settings::default());
+    assert_eq!(ui.detail(), Detail::Institutions);
+    assert!(!ui.buildings && !ui.history && !ui.goods);
 }
 #[test]
 fn buildings_button_stays_visible_until_state_tab_or_buildings_toggle_and_persists_per_owner() {
@@ -94,6 +100,7 @@ fn buildings_button_stays_visible_until_state_tab_or_buildings_toggle_and_persis
     let _guard = panels::test_publication_lock();
     let m = &Memory { base: 0 };
     BUILDINGS_BUTTON_SYNCED_OWNER.set(None);
+    PRESERVED_PROVINCE_LOCAL.set(None);
     let context = panels::panel_bus().install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap().root();
     let live = Live { owner: 500, root: HostWindowId::from_addr(501), query: Query::selected(View::Province, 502).unwrap() };
     let initial = Host::new(m, live, context);

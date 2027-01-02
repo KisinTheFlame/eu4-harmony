@@ -439,9 +439,8 @@ pub(super) fn populate_publication(
     builder.set_panels(crate::drawing::alerts::evaluate(m, ctx.world, viewer.acting_country().is_some()), outliner)?;
     // In observe mode the sender still supplies the top bar when no country is in view.
     let displayed = match viewer.acting_country() {
-        Some(actor) => Some(game::country(m, ctx, actor).map_err(|_| DemandWriteError::WorldRead)?),
-        None if viewer.seen_as().valid() => game::country(m, ctx, viewer.seen_as()).ok(),
-        None => None,
+        Some(_) => game::viewer_country(m, ctx).map_err(|_| DemandWriteError::WorldRead)?,
+        None => game::viewer_country(m, ctx).ok().flatten(),
     };
     let ai_preferences = if let Some(actor) = displayed.filter(|_| viewer.acting_country().is_some()) {
         let prefs = m.ptr(actor.addr() + 0x2458).map_err(|_| DemandWriteError::WorldRead)?;
@@ -473,7 +472,11 @@ pub(super) fn populate_publication(
         session_sender: viewer.sender_tag(),
         actor_country: viewer.acting_country(),
         topbar: displayed.map(|country| domain::topbar(m, ctx, country, &tags)).transpose().map_err(|_| DemandWriteError::WorldRead)?,
-        country_tabs: displayed.map(|c| domain::foreign::tabs(m, c)).transpose().map_err(|_| DemandWriteError::WorldRead)?,
+        country_tabs: displayed
+            .filter(|_| viewer.acting_country().is_some())
+            .map(|c| domain::foreign::tabs(m, c))
+            .transpose()
+            .map_err(|_| DemandWriteError::WorldRead)?,
         economy_sliders: sliders(m, ctx).unwrap_or_default(),
     })?;
     let active_order = active_countries(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;

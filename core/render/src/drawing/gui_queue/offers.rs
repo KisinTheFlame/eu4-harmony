@@ -220,24 +220,61 @@ fn accept(m: &Memory, session: usize, action: DiplomaticAction) -> Result<()> {
     result
 }
 
+fn unanswered_ids_for(m: &Memory, table: usize, to: Tag) -> Result<Vec<u32>> {
+    let Ok(idx) = usize::try_from(to.index()) else { return Ok(Vec::new()) };
+    if !to.normal() {
+        return Ok(Vec::new());
+    }
+    let Some(country) = Country::from_addr(m.ptr(table + idx * 8)?) else { return Ok(Vec::new()) };
+    let mut ids = Vec::new();
+    for a in incoming(m, country)? {
+        if a.state(m)? == DiplomaticAction::UNANSWERED {
+            ids.push(a.id(m)?);
+        }
+    }
+    Ok(ids)
+}
+
 fn poll(m: &Memory, world: usize, session: usize) -> Result<()> {
     let idler = m.ptr(world + World::MAP_MANAGER)?;
     if idler == 0 || m.u8(world + 0x7484)? == 0 {
         return Ok(());
     }
-    let viewed = m.u8(world + World::PLAYER_KIND)? == 7 && m.u8(world + World::IN_VIEW_VALID)? != 0;
+    let cm = m.ptr(m.at(COUNTRY_MANAGER))?;
+    let table = m.ptr(cm + 0x118)?;
+    let current = owner();
+    {
+        let mut active_recipients = Vec::new();
+        {
+            let entries = ACTIVE.lock().unwrap();
+            for e in entries.iter().filter(|e| Some(e.owner) == current) {
+                if !active_recipients.iter().any(|&(t, _)| t == e.shown.key.to) {
+                    active_recipients.push((e.shown.key.to, Vec::new()));
+                }
+            }
+        }
+        for (to, ids) in &mut active_recipients {
+            *ids = unanswered_ids_for(m, table, *to)?;
+        }
+        ACTIVE.lock().unwrap().retain(|e| {
+            Some(e.owner) == current
+                && active_recipients.iter().find(|&&(t, _)| t == e.shown.key.to).is_some_and(|(_, ids)| ids.contains(&e.shown.key.check.id()))
+        });
+    }
+    let player_kind = m.u8(world + World::PLAYER_KIND)?;
+    let viewed = player_kind == 7 && m.u8(world + World::IN_VIEW_VALID)? != 0;
+    if player_kind == 7 && !viewed {
+        return Ok(());
+    }
     let actor = Tag(m.u64(world + if viewed { World::IN_VIEW } else { World::PLAYER })?);
     let Ok(actor_idx) = usize::try_from(actor.index()) else {
         return Ok(());
     };
-    if !actor.valid() {
+    if !actor.normal() {
         return Ok(());
     }
-    let cm = m.ptr(m.at(COUNTRY_MANAGER))?;
-    let table = m.ptr(cm + 0x118)?;
     let country = Country::from_addr(m.ptr(table + actor_idx * 8)?).ok_or("missing offer recipient")?;
     let live = incoming(m, country)?;
-    let current = owner();
     let todo = {
         let mut seen = HANDLED.lock().unwrap();
         if seen.owner != current || seen.actor != actor {
@@ -246,13 +283,6 @@ fn poll(m: &Memory, world: usize, session: usize) -> Result<()> {
         seen.ptrs.retain(|p| live.iter().any(|a| a.addr() == *p));
         live.iter().copied().filter(|a| !seen.ptrs.contains(&a.addr())).collect::<Vec<_>>()
     };
-    let mut ids = Vec::new();
-    for a in live {
-        if a.state(m)? == DiplomaticAction::UNANSWERED {
-            ids.push(a.id(m)?)
-        }
-    }
-    ACTIVE.lock().unwrap().retain(|e| Some(e.owner) == current && e.shown.key.to.index() == actor.index() && ids.contains(&e.shown.key.check.id()));
     for a in todo {
         if !incoming(m, country)?.iter().any(|p| p.addr() == a.addr()) || !a.needs_answer(m)? {
             continue;

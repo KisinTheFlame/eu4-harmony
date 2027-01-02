@@ -30,7 +30,7 @@ fn without_provider_or_shortcut(m: &Memory, target: usize) -> Result<bool> {
 }
 
 pub(super) fn managed(hit: usize) -> Option<Vec<u8>> {
-    crate::windows::managed_tooltip(hit).or_else(|| crate::ui::managed_tooltip(hit)).or_else(|| super::super::multiplayer_tooltip(hit))
+    crate::managed_tooltip(hit)
 }
 
 pub(super) fn unmodified() -> bool {
@@ -62,11 +62,15 @@ fn candidate(m: &Memory, idler: usize, hit: usize, input: &SceneInput) -> Result
         if m.ptr(hit)? != m.at(classes::BUTTON) || m.ptr(hit + PROVIDER)? != 0 {
             return Ok(None);
         }
+        if text.is_empty() {
+            return Ok(Some(SelectedCandidate::DismissNow));
+        }
         return Ok(Some(SelectedCandidate::Local(TooltipContent { main: text, delayed: Vec::new(), flags: [1, 0, 0, 1], position: GuiPos::new(0, 0) })));
     }
 
     if !speed_up::game_path(&SPEED_UP) {
         match panels::snapshot_hover(m, DisplayedObjectId::from_addr(hit))? {
+            SnapshotHover::Local(content) => return Ok(Some(SelectedCandidate::Local(content))),
             SnapshotHover::Ready(content) => return Ok(Some(SelectedCandidate::Snapshot(content))),
             SnapshotHover::Dismiss => return Ok(Some(SelectedCandidate::DismissNow)),
             SnapshotHover::Pending => return Ok(None),

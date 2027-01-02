@@ -1,6 +1,16 @@
 //! Native frame operations used by the main-thread scheduler.
 use crate::drawing::*;
 
+fn peek_gui_clock_dt(clock: &Cell<Option<Instant>>, now: Instant) -> f32 {
+    clock.get().map_or(staged::DEFAULT_FIRST_CAMERA_DT, |last| now.saturating_duration_since(last).as_secs_f32().min(0.1))
+}
+
+fn advance_gui_clock(clock: &Cell<Option<Instant>>, draw_started: Instant) -> (Option<Instant>, f32) {
+    let previous = clock.replace(Some(draw_started));
+    let dt = previous.map_or(staged::DEFAULT_FIRST_CAMERA_DT, |last| draw_started.saturating_duration_since(last).as_secs_f32().min(0.1));
+    (previous, dt)
+}
+
 impl LiveHost<'_> {
     fn main_autosave_requested(&self, idler: usize) -> bool {
         if panels::ordered_mode() {
@@ -12,8 +22,7 @@ impl LiveHost<'_> {
     fn step_gui_clock_and_camera(&self, idler: usize) -> eu4_harmony_core_base::Result<()> {
         use eu4_harmony_core_native::objects::Camera;
         let m = self.m;
-        let now = Instant::now();
-        let dt = GUI_CLOCK.replace(Some(now)).map_or(staged::DEFAULT_FIRST_CAMERA_DT, |last| now.saturating_duration_since(last).as_secs_f32().min(0.1));
+        let dt = GUI_CLOCK.with(|c| peek_gui_clock_dt(c, Instant::now()));
         m.write(idler + IDLER_FRAME_INTERVAL, &dt.to_le_bytes())?;
         m.write(idler + IDLER_FRAME_LENGTH, &dt.to_le_bytes())?;
         let graphics = m.ptr(idler + IDLER_MAP)?;
@@ -274,6 +283,12 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn draw_staged_frame(&mut self, current: usize, draw_started: Instant, advance_input: bool) -> bool {
+        let (prev_gui_clock, gui_dt) = GUI_CLOCK.with(|c| advance_gui_clock(c, draw_started));
+        if let Err(e) =
+            self.m.write(current + IDLER_FRAME_INTERVAL, &gui_dt.to_le_bytes()).and_then(|()| self.m.write(current + IDLER_FRAME_LENGTH, &gui_dt.to_le_bytes()))
+        {
+            log_once!("drawing: frame clock unavailable: {e}");
+        }
         camera_sync::sync_from_main(self.m, current);
         let length = take_main_draw_dt(draw_started);
         let prepare_frame = || {
@@ -300,10 +315,12 @@ impl FrameHost for LiveHost<'_> {
         };
         #[cfg(feature = "dev")]
         let Some(frame) = display_test::observe(self.m, prepare_frame, draw_frame) else {
+            GUI_CLOCK.set(prev_gui_clock);
             return false;
         };
         #[cfg(not(feature = "dev"))]
         if !prepare_frame().is_some_and(|frame| draw_frame(&frame)) {
+            GUI_CLOCK.set(prev_gui_clock);
             return false;
         }
         #[cfg(feature = "dev")]
@@ -627,5 +644,34 @@ mod finish_input_tests {
         assert_eq!(m.ptr(queue + list::HEAD), Ok(0));
         assert_eq!(m.ptr(queue + list::TAIL), Ok(0));
         assert_eq!(m.i32(queue + list::COUNT), Ok(0));
+    }
+
+    #[test]
+    fn gui_clock_preserves_elapsed_dt_across_skipped_iterations_and_aborted_draws() {
+        let clock = Cell::new(None);
+        let t0 = Instant::now();
+
+        // Peeking during pre-draw synchronization never consumes the baseline.
+        assert_eq!(peek_gui_clock_dt(&clock, t0), staged::DEFAULT_FIRST_CAMERA_DT);
+        assert!(clock.get().is_none());
+
+        // First committed draw establishes `t0`.
+        let (prev0, dt0) = advance_gui_clock(&clock, t0);
+        assert!(prev0.is_none());
+        assert_eq!(dt0, staged::DEFAULT_FIRST_CAMERA_DT);
+        assert_eq!(clock.get(), Some(t0));
+
+        // Two early-woken / skipped loop iterations at +4 ms and +10 ms do not discard elapsed time.
+        let _ = peek_gui_clock_dt(&clock, t0 + Duration::from_millis(4));
+        let _ = peek_gui_clock_dt(&clock, t0 + Duration::from_millis(10));
+        assert_eq!(clock.get(), Some(t0));
+
+        // Aborted draw at +12 ms restores `t0` so the next committed draw receives the full 16 ms.
+        let (prev1, _) = advance_gui_clock(&clock, t0 + Duration::from_millis(12));
+        clock.set(prev1);
+        assert_eq!(clock.get(), Some(t0));
+
+        let (_, dt1) = advance_gui_clock(&clock, t0 + Duration::from_millis(16));
+        assert!((dt1 - 0.016).abs() < 1e-6, "expected 0.016s dt, got {dt1}");
     }
 }

@@ -539,16 +539,77 @@ fn expire_events(m: &Memory, session: Session) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AutosaveStageDecision {
+    ArmShowing,
+    WaitPendingBatch,
+    ReadyToSave,
+}
+
+fn autosave_stage_decision(showing: bool, pending_commands: bool, from_session_batch: bool) -> AutosaveStageDecision {
+    if !pending_commands {
+        return AutosaveStageDecision::ReadyToSave;
+    }
+    match (showing, from_session_batch) {
+        (false, true) => AutosaveStageDecision::ArmShowing,
+        (_, false) => AutosaveStageDecision::WaitPendingBatch,
+        (true, true) => AutosaveStageDecision::ReadyToSave,
+    }
+}
+
+fn has_dispatchable_pending_commands(m: &Memory, session: Session, idler: usize) -> bool {
+    if idler == 0 || !GameSession::from_addr(session.session).is_some_and(|s| native_commands::session_has_pending_commands(m, s)) {
+        return false;
+    }
+    (game_paused(m, idler) == Some(false) && !WORLD_EXECUTOR.pause_snapshot().is_paused())
+        || (super::owns_paused_session(m, idler, session) && super::can_dispatch_paused(m, session.session))
+}
+
+fn step_sim_autosave(m: &Memory, session: Session, from_session_batch: bool) {
+    let Some(h) = super::HOOKS.get() else { return };
+    let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
+    if idler == 0 || m.u8(idler + super::IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) == 0 || WORLD_EXECUTOR.has_pending_save() {
+        return;
+    }
+    let showing = m.u8(idler + super::IDLER_AUTOSAVE_SHOWING).unwrap_or(0) != 0;
+    let pending = has_dispatchable_pending_commands(m, session, idler);
+    match autosave_stage_decision(showing, pending, from_session_batch) {
+        AutosaveStageDecision::ArmShowing => {
+            // Match `0x826bc0` frame 1 + `0x757ad0` (`0x8024e0`): keep
+            // `IDLER_AUTOSAVE_REQUESTED` (`+0x588`) set across one intervening
+            // `TIME_STEP` -> `CSession::Update` pass so `0x757ad0` suppresses
+            // the next `DailyTick` until the autosave day's AI commands execute
+            // and queue their diplomatic replies, exactly as in vanilla.
+            let _ = m.write(idler + super::IDLER_AUTOSAVE_SHOWING, &[1]);
+        }
+        AutosaveStageDecision::WaitPendingBatch => {}
+        AutosaveStageDecision::ReadyToSave => {
+            let local = super::can_sim_run_local_autosave(m, idler);
+            super::MAIN_SAVE.store(!local, Ordering::Release);
+            if local {
+                let _ = m.write(idler + super::IDLER_AUTOSAVE_REQUESTED, &[0]);
+                let _ = m.write(idler + super::IDLER_AUTOSAVE_SHOWING, &[0]);
+                let save = eu4_harmony_core_base::guarded("poll save data", || (h.prepare_autosave)(super::native_autosave));
+                let _ = WORLD_EXECUTOR.enqueue_autosave(save);
+            } else {
+                super::wake_main_loop();
+            }
+        }
+    }
+}
+
 fn commands_batch(m: &Memory, session: Session, demands: &[DemandKey], build: Option<CheckedOutBuild>) -> SimulationCompletion {
     let _ = flush_native_pause_removals(m, build.is_some());
     #[cfg(feature = "dev")]
     super::display_test::hold();
     expire_events(m, session);
     run_session_update(m, session);
+    step_sim_autosave(m, session, true);
     let mut completion =
         SimulationCompletion { ran_session: true, posted_updates: collect_posted_ticket_updates(session_speed(m, session)), ..Default::default() };
     capture(m, build, demands, &mut completion);
     sync_pause_and_deadline(m);
+    arm_pending_commands(m, session);
     completion
 }
 
@@ -582,6 +643,7 @@ fn deferred_batch(m: &Memory, task: CommandsTask, step: Option<f32>, check_sessi
     {
         return commands_batch(m, session, &demands, build);
     }
+    step_sim_autosave(m, session, true);
     if WORLD_EXECUTOR.needs_capture() {
         capture(m, build, &demands, &mut completion);
     }
@@ -614,19 +676,7 @@ fn sim_safe_point(m: &Memory) {
         return;
     }
     if let Some(session) = current_sp_session() {
-        let idler = m.ptr(session.world + World::MAP_MANAGER).unwrap_or(0);
-        if idler != 0 && m.u8(idler + super::IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) != 0 && !WORLD_EXECUTOR.has_pending_save() {
-            let local = super::can_sim_run_local_autosave(m, idler);
-            super::MAIN_SAVE.store(!local, Ordering::Release);
-            if local {
-                let _ = m.write(idler + super::IDLER_AUTOSAVE_REQUESTED, &[0]);
-                let _ = m.write(idler + super::IDLER_AUTOSAVE_SHOWING, &[0]);
-                let save = eu4_harmony_core_base::guarded("poll save data", || (h.prepare_autosave)(super::native_autosave));
-                let _ = WORLD_EXECUTOR.enqueue_autosave(save);
-            } else {
-                super::wake_main_loop();
-            }
-        }
+        step_sim_autosave(m, session, false);
     }
     if own() != before_player {
         WORLD_EXECUTOR.trigger_safe_point();

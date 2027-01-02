@@ -794,3 +794,23 @@ fn country_page_selection_checks_visibility_and_bounds_the_page_vector() {
     idler.set(IDLER_SELECTED_COUNTRY_PAGE, &(-1i32).to_le_bytes());
     assert_eq!(sample_country_page_selection(m, idler.at()), CountryPageSelection { any_country_page_open: true, selected_page: None });
 }
+
+#[test]
+fn autosave_stage_decision_matches_vanilla_two_frame_drain_before_saving() {
+    // Frame 1 (`DailyTick` raised `+0x588 = 1` with same-day AI commands queued):
+    // arm `+0x59c = 1` while keeping `+0x588 = 1` so `0x757ad0` suppresses the next
+    // `DailyTick` across one intervening command-drain batch.
+    assert_eq!(autosave_stage_decision(false, true, true), AutosaveStageDecision::ArmShowing);
+    // An intervening `SimSafePoint` before or after `+0x59c = 1` must not pre-empt
+    // that pending command-drain batch.
+    assert_eq!(autosave_stage_decision(false, true, false), AutosaveStageDecision::WaitPendingBatch);
+    assert_eq!(autosave_stage_decision(true, true, false), AutosaveStageDecision::WaitPendingBatch);
+    // Frame 2 (`commands_batch` finished draining the autosave day's AI commands,
+    // even if their replies are now queued): clear `+0x588/+0x59c` and save now.
+    assert_eq!(autosave_stage_decision(true, true, true), AutosaveStageDecision::ReadyToSave);
+    // When no dispatchable commands remain, save immediately from either entry.
+    assert_eq!(autosave_stage_decision(false, false, true), AutosaveStageDecision::ReadyToSave);
+    assert_eq!(autosave_stage_decision(false, false, false), AutosaveStageDecision::ReadyToSave);
+    assert_eq!(autosave_stage_decision(true, false, true), AutosaveStageDecision::ReadyToSave);
+    assert_eq!(autosave_stage_decision(true, false, false), AutosaveStageDecision::ReadyToSave);
+}

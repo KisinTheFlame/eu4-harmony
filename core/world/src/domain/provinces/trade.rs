@@ -27,7 +27,7 @@ static OTHER: CheckedCall<5> = CheckedCall::direct(0x13c8060, "e8 bb 7c 79 ff", 
 static ARRIVAL_DAYS: CheckedCall<2> = CheckedCall::direct(0x13d0ce2, "e8 19 ad e8 fe", "merchant travel days remaining");
 static RECALL_DAYS: CheckedCall<3> = CheckedCall::direct(0x13cb44c, "e8 0f 11 e9 fe", "merchant recall travel days");
 static POLICY_TIP: CheckedCall<5> = CheckedCall::direct(0x13cc717, "e8 24 b5 96 ff", "trading policy tooltip");
-static POLICY_EFFECT: CheckedCall<3> = CheckedCall::direct(0x13cbdd9, "e8 92 a8 96 ff", "trading policy confirmation summary");
+static POLICY_EFFECT: CheckedCall<4> = CheckedCall::direct(0x13cbdd9, "e8 92 a8 96 ff", "trading policy confirmation summary");
 static DEFAULT_POLICY: CheckedCall<2> = CheckedCall::direct(0x13cc00b, "e8 20 d7 96 ff", "default trading policy for country");
 static CHILD_CONDITIONS: CheckedCall<6> = CheckedCall::direct(0x13cc193, "e8 c8 c0 7c ff", "trading policy child conditions");
 const POLICY_KEY: usize = 0x10;
@@ -398,6 +398,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, n: &merchants::Node, p
     let definition = m.i32(n.definition + t::INDEX)?;
     let node_name = game_string::read(m, n.definition + t::NAME)?;
     let node_location = m.u32(n.definition + merchants::LOCATION)?;
+    let confirm_ctx = PolicyConfirmContext { db, node, actor, who, node_name: &node_name, node_location };
     for i in 0..len as usize {
         let policy = m.ptr(list + 8 * i)?;
         if policy == 0 {
@@ -414,7 +415,7 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, n: &merchants::Node, p
         let tip = tooltip(m, |out| POLICY_TIP.target().call(m, [policy, ctx.country.addr(), node, usize::from(active), out]))?;
         page.trade_details.policies.push(TradePolicy { index, sprite, active, enabled });
         let can_select = has_merchant && !active && allowed;
-        let prompt = if can_select { Some(policy_confirmation(m, db, policy, actor, who, &node_name, node_location)?) } else { None };
+        let prompt = if can_select { Some(policy_confirmation(m, &confirm_ctx, policy)?) } else { None };
         page.offer(
             Action::Policy(index),
             tip,
@@ -428,10 +429,20 @@ pub(super) fn capture(m: &Memory, ctx: &Ctx, p: Province, n: &merchants::Node, p
     Ok(())
 }
 
-fn policy_confirmation(m: &Memory, db: usize, policy: usize, actor: Tag, who: usize, node_name: &[u8], node_location: u32) -> GResult<ConfirmPrompt> {
+struct PolicyConfirmContext<'a> {
+    db: usize,
+    node: usize,
+    actor: Tag,
+    who: usize,
+    node_name: &'a [u8],
+    node_location: u32,
+}
+
+fn policy_confirmation(m: &Memory, ctx: &PolicyConfirmContext<'_>, policy: usize) -> GResult<ConfirmPrompt> {
+    let PolicyConfirmContext { db, node, actor, who, node_name, node_location } = *ctx;
     let policy_key = std::ffi::CString::new(game_string::key(m, policy + POLICY_KEY)?).map_err(|e| e.to_string())?;
     let title = localized(m, &policy_key, [])?;
-    let (_, mut body) = game_string::written(m, |out| POLICY_EFFECT.target().call(m, [policy, out, who]))?;
+    let (_, mut body) = game_string::written(m, |out| POLICY_EFFECT.target().call(m, [policy, out, who, node]))?;
     let desc = if m.u8(policy + POLICY_COOLDOWN)? == 0 {
         localized(m, c"CONFIRM_SELECT_TRADING_POLICY_DESC_NO_COOLDOWN", [(c"NAME", Text(title.as_bytes())), (c"NODE", Text(node_name))])?
     } else {

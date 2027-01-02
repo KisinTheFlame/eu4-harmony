@@ -229,6 +229,10 @@ pub struct DrawingHooks {
     /// the prepared `DRAW_LIST` without mutating scene state, returning whether
     /// any visible, live GUI owner under the cursor satisfies `matches`.
     pub hit_list_any_owner_at: HitListAnyOwnerAt,
+    /// Resolves tooltip text owned directly by a spliced or extension GUI
+    /// element (`Some(b"")` when explicitly suppressed), or `None` when native
+    /// or snapshot hover owns the element.
+    pub managed_tooltip: fn(usize) -> Option<Vec<u8>>,
 }
 
 static HOOKS: OnceLock<DrawingHooks> = OnceLock::new();
@@ -239,6 +243,10 @@ pub(crate) fn set_hooks(hooks: DrawingHooks) {
 
 pub(crate) fn is_wired() -> bool {
     HOOKS.get().is_some()
+}
+
+pub(in crate::drawing) fn managed_tooltip(hit: usize) -> Option<Vec<u8>> {
+    HOOKS.get().and_then(|h| (h.managed_tooltip)(hit))
 }
 
 fn prepare_scene_with(grow_font_pages: fn(), hooks: Option<&DrawingHooks>, m: &Memory) -> eu4_harmony_core_base::Result<()> {

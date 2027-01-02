@@ -1,9 +1,9 @@
 //! The non-scripted branches of the government page's hover handler.
 //! Each pair of authority widgets shares a branch. The two culture
 //! widgets have separate lists and even use different tooltip strings.
-use super::{cultures as cu, government as gov, reforms, *};
+use super::{cultures as cu, government as gov, reform_tips, reforms, *};
 use crate::{
-    domain::{development, internal::missionaries::PROGRESS_SEPARATOR, mechanics, CheckedCall},
+    domain::{development, dialogs::hover::topbar::REFORM_PROGRESS, internal::missionaries::PROGRESS_SEPARATOR, mechanics, CheckedCall},
     economy::{
         localized,
         Value::{Fixed, Integer, Text},
@@ -47,7 +47,7 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-fn name(m: &Memory, c: &Ctx, rank: i32, union: usize, separator: &[u8]) -> GResult<Tip> {
+fn name(m: &Memory, c: &Ctx, rank: i32, union: usize, separator: &[u8]) -> GResult<(Tip, Tip)> {
     let government = c.country.government(m)?;
     let kind = m.ptr(government + reforms::TYPE)?;
     let name = gov::government_title(m, c.country)?;
@@ -57,6 +57,7 @@ fn name(m: &Memory, c: &Ctx, rank: i32, union: usize, separator: &[u8]) -> GResu
     // The seventh argument is forwarded to both rank and reform modifier descriptions.
     let (_, mut delayed) =
         game_string::written(m, |out| BENEFITS.target().call(m, [government + reforms::STACK, out, rank as usize, 0, 0, 0, c.player.0 as usize]))?;
+    let reform_type = Tip::new(main.clone(), text(&delayed)?);
     if crate::commands::movement::SETTING.call(m, [m.at(development::DLC_RANK)])? as u8 != 0
         && m.i32(m.at(development::UNION_RANK))? >= 0
         && union != 0
@@ -66,7 +67,7 @@ fn name(m: &Memory, c: &Ctx, rank: i32, union: usize, separator: &[u8]) -> GResu
         delayed.push(b'\n');
         delayed.extend(loc(m, c"CULTURAL_UNION_EXPLAIN", &[(c"NAME", &group), (c"GOV", &name)])?.as_bytes());
     }
-    Ok(Tip::new(main, text(delayed)?))
+    Ok((Tip::new(main, text(delayed)?), reform_type))
 }
 
 fn rank_tips(m: &Memory, rank: i32) -> GResult<[Tip; 3]> {
@@ -287,8 +288,17 @@ pub(super) fn capture(m: &Memory, c: &Ctx) -> GResult<GovernmentTips> {
     let sets = modifiers::of_country(m, c.country.addr())?;
     let absolutism = absolutism(m, c, sets, &separator)?;
     let zeal = zeal(m, c, sets, &separator)?;
+    let (name, reform_type) = name(m, c, rank, union, &separator)?;
+    let (_, progress_tip) = game_string::written(m, |out| REFORM_PROGRESS.call(m, [c.country.addr(), out]))?;
+    let upgrades = gov::AVAILABLE.target().call(m, [c.country.addr()])? as i32;
+    let upgrades_available = Tip::from(localized(m, c"N_REFORM_UPGRADES_AVAILABLE_TOOLTIP", [(c"UPGRADES", Integer(upgrades))])?);
+    let upgrades_next = reform_tips::next_upgrade_tip(m, c.country.addr())?;
     Ok(GovernmentTips {
-        name: name(m, c, rank, union, &separator)?,
+        name,
+        reform_type,
+        reform_progress: Tip::from(text(progress_tip)?),
+        upgrades_available,
+        upgrades_next,
         rank: rank_tips(m, rank)?,
         cultures: cultures_tip,
         cultures_icon: icon,

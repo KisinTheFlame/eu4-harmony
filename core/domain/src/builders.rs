@@ -9,6 +9,7 @@ pub use buildings::BuildingSlot;
 pub use catalog::Table;
 pub use companies::Company;
 pub use companies::CompanyId;
+pub use companies::CompanyMenu;
 pub use companies::CompanyModifier;
 pub use diplomacy::ActionId;
 pub use diplomacy::ActionMenu;
@@ -116,7 +117,7 @@ pub enum Snapshot {
     Estates(governance::Snapshot),
     Provinces(ProvincePage),
     Menu(Box<[Selection]>),
-    Companies(Box<[Company]>),
+    Companies(Box<CompanyMenu>),
     Templates(Box<TemplateSummary>),
     Diplomacy(ActionMenu),
 }
@@ -264,6 +265,7 @@ impl Snapshot {
             Self::Navy(menu) => Some(&menu.rows),
             Self::Buildings(menu) => Some(&menu.rows),
             Self::Land(menu) => Some(&menu.destinations),
+            Self::Companies(menu) => Some(&menu.destinations),
             _ => None,
         }
     }
@@ -276,7 +278,7 @@ impl Snapshot {
             Self::Estates(s) => s.variable_bytes(),
             Self::Templates(summary) => size_of::<TemplateSummary>() + summary.bytes(),
             Self::Diplomacy(menu) => menu.variable_bytes(),
-            Self::Companies(items) => size_of_val(&**items) + items.iter().map(Company::bytes).sum::<usize>(),
+            Self::Companies(menu) => menu.variable_bytes(),
             Self::Land(menu) => menu.variable_bytes(),
             Self::Designer(designer) => designer.bytes(),
             Self::Navy(menu) => menu.bytes(),

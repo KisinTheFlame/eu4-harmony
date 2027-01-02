@@ -184,9 +184,6 @@ impl Capture {
         };
         let target = Target::Unit(id);
         let label = text(game_string::written(m, |out| m.call(m.vslot(at, 0x48)?, &[at, out, 0x15]))?.1)?;
-        if !info.contains(&0xa3) {
-            info.truncate(info.len().saturating_sub(if army { 1 } else { 3 }));
-        }
         self.push(category, target, label, text(info)?, None, Open::Unit(id))?;
         let key = OutlinerRowKey { category, target };
         self.sort_values.insert(key, strength);

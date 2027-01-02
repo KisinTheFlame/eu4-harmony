@@ -661,4 +661,139 @@ fn country_pages_defer_reveal_until_demand_ready_retain_within_session_and_retir
     }
 }
 
+#[test]
+fn unpaused_scene_invalidation_preserves_country_tab_press_while_real_changes_reject_it() {
+    use eu4_harmony_core_native::{
+        objects::GuiButton,
+        test_image::{Image, Object},
+    };
+    const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
+    extern "C" fn find(root: usize, name: *const std::ffi::c_char, out: &mut usize) -> usize {
+        let name = unsafe { CStr::from_ptr(name) };
+        let offset = match name {
+            n if n == c"player_shield" => 8,
+            n if n == c"tab_economy" => 16,
+            n if n == c"tab_court" => 24,
+            n if n == c"close_button" => 32,
+            _ => return 0,
+        };
+        *out = Memory { base: 0 }.ptr(root + offset).unwrap();
+        1
+    }
+    extern "C" fn visit(_: usize, _: usize) {}
+    extern "C" fn show(root: usize) {
+        Memory { base: 0 }.write(root + GuiWindow::OPEN, &[1]).unwrap();
+    }
+    extern "C" fn hide(root: usize) {
+        Memory { base: 0 }.write(root + GuiWindow::OPEN, &[0]).unwrap();
+    }
+    extern "C" fn show_gui(gui: usize) {
+        show(gui - GuiWindow::GUI);
+    }
+    extern "C" fn hide_gui(gui: usize) {
+        hide(gui - GuiWindow::GUI);
+    }
+    extern "C" fn noop(_: usize) {}
+
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    image.u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64).function(BUTTON.rva(), find as *const ()).function(scene::VISIT.rva(), visit as *const ());
+    image.u64(classes::BUTTON + eu4_harmony_core_native::objects::gui::GuiElement::FRAME, 0);
+    for slot in [GuiWindow::SHOW_ROOT, GuiWindow::SLIDE_SHOW, GuiWindow::SLIDE_SHOW_ROOT] {
+        image.u64(classes::WINDOW + slot, show as *const () as usize as u64);
+    }
+    for slot in [GuiWindow::HIDE_ROOT, GuiWindow::SLIDE_HIDE_ROOT] {
+        image.u64(classes::WINDOW + slot, hide as *const () as usize as u64);
+    }
+    image
+        .u64(classes::WINDOW + GuiWindow::RAISE_NODE, noop as *const () as usize as u64)
+        .u64(classes::WINDOW_GUI + window_gui::SHOW, show_gui as *const () as usize as u64)
+        .u64(classes::WINDOW_GUI + window_gui::HIDE, hide_gui as *const () as usize as u64);
+    let button = || Object::new(0x330).u64(0, m.at(classes::BUTTON) as u64).i32(GuiButton::FRAME, 1);
+    let root = || {
+        let node = Object::new(0x200);
+        let w = Object::new(0xb00).u64(0, m.at(classes::WINDOW) as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64);
+        node.set(OWNER, &(w.at() + GuiWindow::GUI).to_le_bytes());
+        w.points_to(GuiWindow::NODE, node)
+    };
+    let close_0 = button();
+    let close_2 = button();
+    let mut pages: Vec<_> = (0..14).map(|_| Object::new(0x700).points_to(ROOT, root())).collect();
+    pages[0] = Object::new(0x700).u64(0, m.at(economy::CLASS) as u64).points_to(ROOT, root().u64(32, close_0.at() as u64));
+    pages[2] = Object::new(0x700).points_to(ROOT, root().u64(32, close_2.at() as u64));
+    let shield = button();
+    let tab_econ = button();
+    let tab_court = button();
+    let idler = Object::new(eu4_harmony_core_native::objects::InGameIdler::SELECTION + 8)
+        .points_to(COMMON, root().u64(16, tab_econ.at() as u64).u64(24, tab_court.at() as u64))
+        .points_to(scene::FRONT, root())
+        .points_to(TOP, Object::new(TOP_WINDOW + 8).points_to(TOP_WINDOW, root().u64(8, shield.at() as u64)))
+        .vector(FIRST, &pages.iter().map(|p| p.at() as u64).collect::<Vec<_>>());
+    let id = idler.at();
+
+    let bus = panel_bus();
+    let ctx = bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    development::ensure_demand(m, id, 0, ctx.root()).unwrap();
+    let econ_key = publication::DemandKey::new(
+        publication::DemandScope::Viewer,
+        publication::PureOperation::Development(eu4_harmony_core_domain::development::Query::Economy { preview: None }),
+    );
+    let econ_val = ResolvedDemand::Development(Box::new(eu4_harmony_core_domain::development::Snapshot::Empty));
+    bus.publish_initial(Revision::new(1), |b| {
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
+        b.insert_demand(econ_key.clone(), econ_val.clone())?;
+        Ok(())
+    })
+    .unwrap();
+
+    // Open page 0 (`tab_econ`), then capture a press on `tab_court` (page 2).
+    let panels_1 = prepare(m, id, 1).unwrap();
+    let (held_action, held_cred) = {
+        let _guard = enter(m, id, &panels_1).unwrap();
+        let open = Action::resolve(id, shield.at()).unwrap();
+        let open_cred = open.credential(m, DisplayedObjectId::from_addr(shield.at())).unwrap();
+        open.apply(m, id, open_cred.press_stamp).unwrap();
+        assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(0));
+
+        let switch = Action::resolve(id, tab_court.at()).unwrap();
+        let switch_cred = switch.credential(m, DisplayedObjectId::from_addr(tab_court.at())).unwrap();
+        (switch, switch_cred)
+    };
+
+    // Simulate an unpaused daily publication superseding the staged frame (`reset()`)
+    // and an intervening GUI frame (`prepare`) before mouse release.
+    bus.publish_initial(Revision::new(2), |b| {
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), ..Default::default() })?;
+        b.insert_demand(econ_key, econ_val)?;
+        Ok(())
+    })
+    .unwrap();
+    reset();
+    let panels_2 = prepare(m, id, 2).unwrap();
+    {
+        let _guard = enter(m, id, &panels_2).unwrap();
+        assert_eq!(held_action.still_bound(m, tab_court.at(), &held_cred), Ok(true));
+        held_action.apply(m, id, held_cred.press_stamp).unwrap();
+        assert_eq!(displayed_selection(m, id).unwrap().selected(), Some(2));
+    }
+
+    // Conversely, if another navigation changes the active page before release,
+    // or if viewer reset invalidates the binding, the held press is rejected.
+    let panels_3 = prepare(m, id, 3).unwrap();
+    let (stale_action, stale_cred) = {
+        let _guard = enter(m, id, &panels_3).unwrap();
+        let back = Action::resolve(id, tab_econ.at()).unwrap();
+        let back_cred = back.credential(m, DisplayedObjectId::from_addr(tab_econ.at())).unwrap();
+        (back, back_cred)
+    };
+    close_country_pages(m, id).unwrap();
+    let panels_4 = prepare(m, id, 4).unwrap();
+    {
+        let _guard = enter(m, id, &panels_4).unwrap();
+        assert_eq!(stale_action.still_bound(m, tab_econ.at(), &stale_cred), Ok(false));
+        assert!(stale_action.apply(m, id, stale_cred.press_stamp).is_err());
+    }
+}
+
 // The selected game paths and native trampolines are process-wide.

@@ -512,7 +512,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xdf5860, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56", "Evaluate all standard alerts"),
         Point::mid_hook(0xdf5966, "49 8b 81 00 1e 00 00 f3 0f 10 b0 10 03 00 00", "Skip animation and offers during simulation", &ANIMATION).uses(&[World::MAP_MANAGER]),
         Point::keep(0xdf596d, "f3 0f 10 b0 10 03 00 00", "Read animation time"),
-        Point::keep(0xdf5975, "4d 8d 54 24 28 4c 89 95 90 02 00 00", "Slot array saved for condition evaluation").uses(&[0x28, 0x290]),
         Point::mid_hook(0xdf5ec3, "49 8d 7c 24 28", "Evaluate every private alert", &FILTER).uses(&[0x28]),
         Point::keep(0xdf5f0a, "83 fb 71 0f 87 32 0f 00 00 48 63 c3 48 8d 15 e3 a0 20 ff 8b 8c 82 b4 f7 df 00 48 03 ca ff e1", "Alert switch"),
         Point::keep(0xdf6e60, "ff c3 89 5d 00 49 ff c7 4c 89 bd a8 01 00 00 83 fb 72", "End of the alert slot array").uses(&[COUNT]),

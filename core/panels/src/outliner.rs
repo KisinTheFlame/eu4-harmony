@@ -61,6 +61,7 @@ struct Entry {
     lifetime: BindingLifetime,
     text: Option<GameText>,
     value: Option<GameText>,
+    unit_initialized: bool,
     frame: Option<u8>,
     action: Option<Open>,
 }

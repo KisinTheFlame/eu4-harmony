@@ -69,12 +69,7 @@ pub struct TooltipContent {
     pub position: GuiPos,
 }
 
-pub fn trim_tooltip_whitespace(bytes: &[u8]) -> &[u8] {
-    let is_ws = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
-    let start = bytes.iter().position(|&b| !is_ws(b)).unwrap_or(bytes.len());
-    let end = bytes[start..].iter().rposition(|&b| !is_ws(b)).map_or(start, |i| start + i + 1);
-    &bytes[start..end]
-}
+pub use eu4_harmony_core_domain::dialogs::formatting::trim_tooltip_whitespace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostedDialog {

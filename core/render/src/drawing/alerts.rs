@@ -520,18 +520,14 @@ mid_hook! {
         if PRIORITIES.lock().unwrap().is_none() {
             seed(&m, idler);
         }
-        let active = panels::with_interface_session(
+        let _ = panels::with_interface_session(
             |p| {
                 if let Err(e) = project(&m, manager, p.root(), p.alerts.as_ref().unwrap_or(&PublishedAlerts::default())) {
                     log_once!("drawing: alert projection failed: {e}");
                 }
-                p.player().actor_country.is_some()
             },
-            || false,
+            || {},
         );
-        if active == Some(false) {
-            return Exit::Done;
-        }
         ctx.r13 = 0;
         ctx.rax = idler;
         Exit::Animate

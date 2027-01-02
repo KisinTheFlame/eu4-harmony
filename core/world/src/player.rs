@@ -33,10 +33,18 @@ fn after_set_in_view(call: &mut Call) {
     }
 }
 
+pub fn same_player_tag(a: Tag, b: Tag) -> bool {
+    a.valid() == b.valid() && (!a.valid() || (a.index() == b.index() && a.kind() == b.kind() && a.letters() == b.letters()))
+}
+
 fn before_set_player(call: &mut Call) {
     let world = call.arg(0);
+    let next = Tag(call.arg(1) as u64);
     if world != 0 {
-        let _ = clear_in_view_tag(&call.memory(), world);
+        let m = call.memory();
+        if !m.u64(world + NativeWorld::PLAYER).ok().map(Tag).is_some_and(|prev| same_player_tag(prev, next)) {
+            let _ = clear_in_view_tag(&m, world);
+        }
     }
 }
 
@@ -270,14 +278,22 @@ mod tests {
     fn setting_the_world_player_clears_any_stale_country_in_view() {
         use eu4_harmony_core_native::test_image::{Image, Object};
 
-        let (observer, fra, tim, hab) =
-            (tag_of(b"O00", 900, NativeWorld::OBSERVE, true), tag_of(b"FRA", 42, 0, true), tag_of(b"TIM", 77, 0, true), tag_of(b"HAB", 12, 0, true));
+        let (observer, swe, fra, tim, hab) = (
+            tag_of(b"O00", 900, NativeWorld::OBSERVE, true),
+            tag_of(b"SWE", 8, 0, true),
+            tag_of(b"FRA", 42, 0, true),
+            tag_of(b"TIM", 77, 0, true),
+            tag_of(b"HAB", 12, 0, true),
+        );
         let image = Image::new();
         let m = image.memory();
         let raw = Object::new(NativeWorld::IN_VIEW + 8).u64(NativeWorld::PLAYER, fra.0).u64(NativeWorld::IN_VIEW, NO_COUNTRY);
         let world = NativeWorld::from_addr(raw.at()).unwrap();
         let set_player = |next: Tag| {
-            clear_in_view_tag(m, raw.at()).unwrap();
+            let prev = Tag(m.u64(raw.at() + NativeWorld::PLAYER).unwrap());
+            if !same_player_tag(prev, next) {
+                clear_in_view_tag(m, raw.at()).unwrap();
+            }
             m.write(raw.at() + NativeWorld::PLAYER, &next.0.to_le_bytes()).unwrap();
         };
         let set_in_view = |target: Tag| {
@@ -288,6 +304,12 @@ mod tests {
 
         set_player(observer);
         assert_eq!(read(m, world).unwrap(), Player::Observes { own: observer, in_view: None });
+
+        // Re-applying the same observer tag (as `0x277570` does on frame 1 after
+        // `0x803270` -> `0x810250` initializes `in_view` to `SWE`) preserves it.
+        set_in_view(swe);
+        set_player(observer);
+        assert_eq!(read(m, world).unwrap(), Player::Observes { own: observer, in_view: Some(swe) });
 
         set_in_view(tim);
         assert_eq!(read(m, world).unwrap(), Player::Observes { own: observer, in_view: Some(tim) });

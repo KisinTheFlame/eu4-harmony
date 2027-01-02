@@ -191,6 +191,9 @@ impl Dialogs for TestPanelHost {
     fn window_has_action(&self, _window: HostWindowId) -> bool {
         false
     }
+    fn trigger_window_action(&self, _window: HostWindowId) -> bool {
+        false
+    }
     fn accept_country_message(&self, _m: &Memory, _at: usize) -> Result<(), String> {
         Ok(())
     }

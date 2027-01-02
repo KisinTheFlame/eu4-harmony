@@ -11,7 +11,7 @@ pub(super) fn icons(page: &MapRows, p: &Publication, icons: &PublishedMapIcons) 
     }
     let pool = match page.query {
         Query::Building(_) | Query::BuildingWithSubjects(_) | Query::Manufactory | Query::ManufactoryWithSubjects => 5,
-        Query::Recruit(_) | Query::SpecialLand { .. } | Query::Hire(_) | Query::Flagship => 6,
+        Query::Recruit(_) | Query::SpecialLand { .. } | Query::SpecialNavy { .. } | Query::Flagship => 6,
         Query::Train(_) => 7,
         Query::Tab(Tab::Cores | Tab::Missionaries | Tab::Culture) | Query::MissionariesWithSubjects | Query::Culture(_) => 8,
         Query::Tab(Tab::Autonomy) => 16,
@@ -38,11 +38,18 @@ pub(super) fn icons(page: &MapRows, p: &Publication, icons: &PublishedMapIcons) 
             let cost = first.map_or(0, |c| c.cost);
             let gain = first.map_or(0, |c| c.gain);
             let label = first.map_or(&[][..], |c| c.label.as_bytes());
+            let attach_tip = |icon: &mut MapIcon, control: &'static std::ffi::CStr, i: usize| {
+                if let Some(c) = r.choices.get(i) {
+                    let (main, delayed) = if c.tooltip.is_empty() { (c.delayed.as_bytes(), &[][..]) } else { (c.tooltip.as_bytes(), c.delayed.as_bytes()) };
+                    icon.tooltip(control, main, delayed);
+                }
+            };
             if matches!(pool, 5 | 17 | 27) {
                 icon.shield(c"country_shield", p.provinces().get(id)?.owner.filter(|t| *t != page.actor));
             }
             if pool <= 8 {
                 icon.button(c"build_button", choice(0));
+                attach_tip(&mut icon, c"build_button", 0);
             }
             match pool {
                 5 => {
@@ -53,7 +60,12 @@ pub(super) fn icons(page: &MapRows, p: &Publication, icons: &PublishedMapIcons) 
                     icon.show(c"bg_simple", gain == 0);
                 }
                 6 | 7 => {
-                    icon.text(c"unit_info", if label.is_empty() { amount(cost).into_bytes() } else { label.to_vec() });
+                    let mut info = if label.is_empty() { amount(cost).into_bytes() } else { label.to_vec() };
+                    if !r.detail.is_empty() {
+                        info.extend_from_slice(b"   ");
+                        info.extend_from_slice(r.detail.as_bytes());
+                    }
+                    icon.text(c"unit_info", info);
                     icon.text(c"duration", r.detail.as_bytes());
                 }
                 8 => {
@@ -75,7 +87,9 @@ pub(super) fn icons(page: &MapRows, p: &Publication, icons: &PublishedMapIcons) 
                 }
                 16 => {
                     icon.button(c"increase_button", choice(0));
+                    attach_tip(&mut icon, c"increase_button", 0);
                     icon.button(c"decrease_button", choice(1));
+                    attach_tip(&mut icon, c"decrease_button", 1);
                     icon.text(c"autonomy", format!("{}%", r.autonomy / 1000));
                     icon.text(c"unrest", r.unrest_text.as_bytes());
                 }
@@ -86,6 +100,7 @@ pub(super) fn icons(page: &MapRows, p: &Publication, icons: &PublishedMapIcons) 
                         if exploit { [c"tax_button", c"sailor_button", c"manpower_button"] } else { [c"tax_button", c"production_button", c"manpower_button"] };
                     for i in 0..3 {
                         icon.button(buttons[i], choice(i));
+                        attach_tip(&mut icon, buttons[i], i);
                         icon.text(
                             names[i],
                             r.choices

@@ -13,6 +13,7 @@ static FOG: domain::CheckedCall<0> = domain::CheckedCall::direct(0x763af0, "e8 e
 #[derive(Clone, Copy)]
 struct Change {
     pair: Session,
+    previous_player: Option<Tag>,
     colony: bool,
 }
 
@@ -70,7 +71,7 @@ fn controller(world: usize, command: usize) -> Controller {
         let Some(group) = &order.group else { return Controller::Refused };
         let mut outcome = group.lock().unwrap();
         if let Some(session) = session.filter(|_| released(native_commands::ticket_status(release), !tracked.contains_key(&release), *outcome)) {
-            return Controller::Ordered(Change { pair: session, colony: true });
+            return Controller::Ordered(Change { pair: session, previous_player: None, colony: true });
         }
         *outcome = TicketOutcome::Rejected;
         return Controller::Refused;
@@ -78,7 +79,7 @@ fn controller(world: usize, command: usize) -> Controller {
     // Other single-player controller commands share the same native
     // execution path. They have no colony dialog or follow-up country page.
     match session {
-        Some(pair) => Controller::Ordered(Change { pair, colony: false }),
+        Some(pair) => Controller::Ordered(Change { pair, previous_player: None, colony: false }),
         None => Controller::Refused,
     }
 }
@@ -106,7 +107,8 @@ mid_hook! {
                 ctx.rsi = hooked_memory().ptr(ctx.rax + World::MAP_MANAGER).unwrap_or(0);
                 Exit::Native
             }
-            Controller::Ordered(change) => {
+            Controller::Ordered(mut change) => {
+                change.previous_player = hooked_memory().u64(change.pair.world + World::PLAYER).ok().map(Tag);
                 SWITCH.set(Some(change));
                 ctx.rsi = change.pair.session;
                 ctx.rax = change.pair.session;
@@ -145,11 +147,13 @@ mid_hook! {
     }
 }
 
-fn refresh_after_controller_change(m: &Memory, world: usize) {
+fn refresh_after_controller_change(m: &Memory, world: usize, player_changed: bool) {
     if world == 0 {
         return;
     }
-    let _ = game::player::clear_in_view_tag(m, world);
+    if player_changed {
+        let _ = game::player::clear_in_view_tag(m, world);
+    }
     if let Err(error) = FOG.target().call(m, []) {
         log_once!("drawing: controller visibility unavailable: {error}");
     }
@@ -187,7 +191,12 @@ mid_hook! {
     TABS(ctx) -> Native = 0x278a9a, Local = 0x278bc3 => {
         if local(ctx.rsi) {
             if let Some(change) = SWITCH.replace(None) {
-                refresh_after_controller_change(&hooked_memory(), change.pair.world);
+                let m = hooked_memory();
+                let player_changed = match (change.previous_player, m.u64(change.pair.world + World::PLAYER).ok().map(Tag)) {
+                    (Some(prev), Some(next)) => !game::player::same_player_tag(prev, next),
+                    _ => true,
+                };
+                refresh_after_controller_change(&m, change.pair.world, player_changed);
             }
             return Exit::Local;
         }
@@ -303,8 +312,13 @@ mod tests {
         }
 
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
-        let (observer, fra, tim, hab) =
-            (tag_of(b"O00", 900, World::OBSERVE, true), tag_of(b"FRA", 42, 0, true), tag_of(b"TIM", 77, 0, true), tag_of(b"HAB", 12, 0, true));
+        let (observer, swe, fra, tim, hab) = (
+            tag_of(b"O00", 900, World::OBSERVE, true),
+            tag_of(b"SWE", 8, 0, true),
+            tag_of(b"FRA", 42, 0, true),
+            tag_of(b"TIM", 77, 0, true),
+            tag_of(b"HAB", 12, 0, true),
+        );
         let image = Image::new();
         let m = image.memory();
         IMAGE_BASE.set(m.base);
@@ -324,6 +338,8 @@ mod tests {
         let native_world = World::from_addr(world.at()).unwrap();
 
         let switch_controller = |next: Tag| {
+            let prev = Tag(m.u64(world.at() + World::PLAYER).unwrap());
+            let player_changed = !game::player::same_player_tag(prev, next);
             m.write(world.at() + World::PLAYER, &next.0.to_le_bytes()).unwrap();
             m.write(idler.at() + InGameIdler::REFRESH_LIST + 8, &0x1234_0040usize.to_le_bytes()).unwrap();
             m.write(idler.at() + crate::drawing::prepare::IDLER_PASSES, &[0, 0, 0, 0]).unwrap();
@@ -332,7 +348,7 @@ mod tests {
             m.write(map.at() + GraphicalMap::NAMES_DUE, &[0]).unwrap();
             crate::drawing::FORCE_MAP_NAMES_REBUILD.store(false, Ordering::Release);
 
-            refresh_after_controller_change(m, world.at());
+            refresh_after_controller_change(m, world.at(), player_changed);
 
             assert_eq!(m.ptr(idler.at() + InGameIdler::REFRESH_LIST + 8), Ok(0x1234_0000));
             assert_eq!(m.u8(idler.at() + crate::drawing::prepare::IDLER_PASSES), Ok(1));
@@ -345,9 +361,13 @@ mod tests {
             assert!(crate::drawing::FORCE_MAP_NAMES_REBUILD.swap(false, Ordering::AcqRel));
         };
 
-        // FRA -> observe (None) -> put TIM in view -> tag HAB -> observe (None)
+        // FRA -> observe (None) -> initial SWE in view preserved across redundant O00 -> put TIM in view -> tag HAB -> observe (None)
         switch_controller(observer);
         assert_eq!(game::player::read(m, native_world).unwrap(), game::player::Player::Observes { own: observer, in_view: None });
+
+        m.write(world.at() + World::IN_VIEW, &swe.0.to_le_bytes()).unwrap();
+        switch_controller(observer);
+        assert_eq!(game::player::read(m, native_world).unwrap(), game::player::Player::Observes { own: observer, in_view: Some(swe) });
 
         m.write(world.at() + World::IN_VIEW, &tim.0.to_le_bytes()).unwrap();
         assert_eq!(game::player::read(m, native_world).unwrap(), game::player::Player::Observes { own: observer, in_view: Some(tim) });
@@ -364,6 +384,7 @@ mod tests {
             FOG_SEEN.take(),
             vec![
                 game::player::Player::Observes { own: observer, in_view: None },
+                game::player::Player::Observes { own: observer, in_view: Some(swe) },
                 game::player::Player::Plays(hab),
                 game::player::Player::Observes { own: observer, in_view: None },
             ]

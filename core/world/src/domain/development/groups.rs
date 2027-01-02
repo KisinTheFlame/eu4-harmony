@@ -542,12 +542,7 @@ impl Capture<'_> {
     }
 }
 
-fn trim_tooltip_whitespace(bytes: &[u8]) -> &[u8] {
-    const TRIM: &[u8] = b"\n\t\r ";
-    let start = bytes.iter().position(|b| !TRIM.contains(b)).unwrap_or(bytes.len());
-    let end = bytes[start..].iter().rposition(|b| !TRIM.contains(b)).map_or(start, |i| start + i + 1);
-    &bytes[start..end]
-}
+use eu4_harmony_core_domain::dialogs::formatting::trim_tooltip_whitespace;
 
 fn progress(purchased: usize, per_idea: usize, count: usize) -> i32 {
     let required = per_idea.saturating_mul(count);

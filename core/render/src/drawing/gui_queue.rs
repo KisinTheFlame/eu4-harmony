@@ -19,7 +19,7 @@ use panels::{SessionId, WorldIncarnation};
 use std::{
     collections::VecDeque,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
 };
@@ -60,6 +60,80 @@ pub(super) fn sound(item: super::audio::QueuedSound) {
 }
 
 static QUEUE: Mutex<Queue<Item>> = Mutex::new(Queue(VecDeque::new()));
+static NEXT_SIM_DISPATCH_BATCH_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn next_sim_dispatch_batch_seq() -> u64 {
+    NEXT_SIM_DISPATCH_BATCH_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+type StagedSimDispatch = Vec<(Owner, Box<messages::DispatchedMessage>)>;
+
+thread_local! {
+    static SIM_DISPATCH_BATCH: std::cell::RefCell<Option<StagedSimDispatch>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn try_stage_sim_dispatch(
+    context: Option<Owner>,
+    item: Box<messages::DispatchedMessage>,
+) -> std::result::Result<(), (Option<Owner>, Box<messages::DispatchedMessage>)> {
+    if !super::on_sim() {
+        return Err((context, item));
+    }
+    SIM_DISPATCH_BATCH.with_borrow_mut(|slot| match (slot.as_mut(), context) {
+        (Some(batch), Some(key)) => {
+            batch.push((key, item));
+            Ok(())
+        }
+        (Some(_), None) => Ok(()),
+        (None, _) => Err((context, item)),
+    })
+}
+
+/// Commits all messages dispatched during one `CSession::Update` tick
+/// atomically so a concurrent 60 Hz GUI pass never drains half a day's
+/// `message_list` mid-tick.
+pub(super) fn with_atomic_sim_batch<R>(run: impl FnOnce() -> R) -> R {
+    if !super::on_sim() || SIM_DISPATCH_BATCH.with_borrow(Option::is_some) {
+        return run();
+    }
+    struct FlushGuard;
+    impl Drop for FlushGuard {
+        fn drop(&mut self) {
+            let Some(staged) = SIM_DISPATCH_BATCH.with_borrow_mut(Option::take) else { return };
+            if staged.is_empty() {
+                return;
+            }
+            let active = owner();
+            let batch_seq = next_sim_dispatch_batch_seq();
+            let m = hooked_memory();
+            let post_batch_date = (m.base != 0).then(|| World::current(&m).ok().flatten().and_then(|w| w.date(&m).ok())).flatten();
+            let mut rejected = Vec::new();
+            let mut pushed = false;
+            {
+                let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                for (key, mut msg) in staged {
+                    let sync_date = post_batch_date.unwrap_or_else(|| msg.sync_date());
+                    msg.set_batch(batch_seq, sync_date);
+                    if active != Some(key) {
+                        rejected.push(Item::Dispatch(msg));
+                    } else if let Some(item) = queue.push(Some(key), Item::Dispatch(msg)) {
+                        rejected.push(item);
+                    } else {
+                        pushed = true;
+                    }
+                }
+            }
+            drop(rejected);
+            if pushed {
+                super::wake_main_loop();
+            }
+        }
+    }
+    SIM_DISPATCH_BATCH.with_borrow_mut(|slot| *slot = Some(Vec::new()));
+    let _guard = FlushGuard;
+    run()
+}
 
 use super::publication::ActionOwner as Owner;
 fn owner() -> Option<Owner> {
@@ -79,10 +153,20 @@ impl<T> Queue<T> {
     fn take(&mut self) -> Self {
         Self(std::mem::take(&mut self.0))
     }
-    fn deliver(self, mut current: impl FnMut() -> Option<Owner>, mut show: impl FnMut(Owner, T)) {
+    fn deliver(self, current: impl FnMut() -> Option<Owner>, show: impl FnMut(Owner, T)) {
+        self.deliver_matching(current, |now, key, _| now == key, show);
+    }
+    fn deliver_matching(
+        self,
+        mut current: impl FnMut() -> Option<Owner>,
+        mut matches_owner: impl FnMut(Owner, Owner, &T) -> bool,
+        mut show: impl FnMut(Owner, T),
+    ) {
         for (key, item) in self.0 {
-            if current() == Some(key) {
-                show(key, item);
+            if let Some(now) = current() {
+                if matches_owner(now, key, &item) {
+                    show(key, item);
+                }
             }
         }
     }
@@ -100,6 +184,14 @@ enum Item {
     Loan(repayment::Window),
     CustomizeCountry(customize::Request),
     RefreshCountry,
+}
+impl Item {
+    /// Teardown and world-wide invalidations queued right before a controller
+    /// or country-tag switch (`0x779330`, `0x2b91b0`) must still execute on the
+    /// GUI thread after `SessionId` advances within the same `WorldIncarnation`.
+    fn crosses_session_within_incarnation(&self) -> bool {
+        matches!(self, Self::ClearOffers | Self::RetireOffer(_) | Self::RefreshCountry)
+    }
 }
 impl Queue<Item> {
     fn pressured(&self) -> bool {
@@ -142,9 +234,27 @@ pub(super) fn needs_gui_pass() -> bool {
         || !SOUNDS.lock().unwrap().0.is_empty()
         || !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty()
 }
+/// Earliest simulation date among pending `Item::Dispatch` messages still
+/// waiting in the GUI queue for the active world owner, if any.
+pub(super) fn earliest_pending_dispatch_date() -> Option<i32> {
+    let current = owner()?;
+    QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .iter()
+        .filter(|(key, _)| *key == current)
+        .filter_map(|(_, item)| match item {
+            Item::Dispatch(msg) => Some(msg.sync_date()),
+            _ => None,
+        })
+        .min()
+}
+
 pub(super) fn clear() {
     SOUNDS.lock().unwrap().0.clear();
     super::audio::reset();
+    super::idler_gui::reset_message_icon_sync();
     CACHE_TRIM_REQUESTED.store(false, Ordering::Release);
     PANEL_PASS_REQUESTED.store(false, Ordering::Release);
     let retired = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -195,36 +305,45 @@ pub(super) fn drain(m: &Memory, idler: usize) {
         WORLD_EXECUTOR.capacity_released();
     }
     let mut changed = false;
-    batch.deliver(owner, |key, item| {
-        if idler == 0 || m.u8(idler + InGameIdler::RETURN) != Ok(0) {
-            return;
-        }
-        let result = match item {
-            Item::DiplomacyOffer(offer) => offer.show(m, idler),
-            Item::ClearOffers => offers::clear_icons(m, idler),
-            Item::RetireOffer(id) => offers::dismiss(m, idler, id),
-            Item::PostSave(interface) => {
-                if interface == idler {
-                    native::finish_save(m, idler, || owner() == Some(key));
+    batch.deliver_matching(
+        owner,
+        |now, key, item| now == key || (item.crosses_session_within_incarnation() && now.incarnation == key.incarnation),
+        |key, item| {
+            if idler == 0 || m.u8(idler + InGameIdler::RETURN) != Ok(0) {
+                return;
+            }
+            let result = match item {
+                Item::DiplomacyOffer(offer) => offer.show(m, idler),
+                Item::ClearOffers => offers::clear_icons(m, idler),
+                Item::RetireOffer(id) => offers::dismiss(m, idler, id),
+                Item::PostSave(interface) => {
+                    if interface == idler {
+                        native::finish_save(m, idler, || owner() == Some(key));
+                    }
+                    Ok(())
                 }
-                Ok(())
+                Item::Event(window) => window.show(m, idler),
+                Item::Dispatch(message) => {
+                    if let Ok(true) = super::idler_gui::advance_message_icons_before_dispatch(m, idler, message.sync_date(), message.batch_seq()) {
+                        changed = true;
+                    }
+                    message.show(m, idler)
+                }
+                Item::SaveError(code) => notice(m, idler, code),
+                Item::Message { title, description, flag, action } => message(m, idler, &title, &description, flag, action),
+                Item::Age(age) => age.show(m, idler),
+                Item::Loan(loan) => loan.show(m, idler),
+                Item::CustomizeCountry(request) => request.show(),
+                Item::RefreshCountry => refresh::refresh(m, idler),
+            };
+            match result {
+                Ok(()) => changed = true,
+                Err(e) => {
+                    log_once!("drawing: window unavailable: {e}");
+                }
             }
-            Item::Event(window) => window.show(m, idler),
-            Item::Dispatch(message) => message.show(m, idler),
-            Item::SaveError(code) => notice(m, idler, code),
-            Item::Message { title, description, flag, action } => message(m, idler, &title, &description, flag, action),
-            Item::Age(age) => age.show(m, idler),
-            Item::Loan(loan) => loan.show(m, idler),
-            Item::CustomizeCountry(request) => request.show(),
-            Item::RefreshCountry => refresh::refresh(m, idler),
-        };
-        match result {
-            Ok(()) => changed = true,
-            Err(e) => {
-                log_once!("drawing: window unavailable: {e}");
-            }
-        }
-    });
+        },
+    );
     if changed || panel_pass_requested {
         panels::scene_changed();
         panels::pass::invalidate_projection();
@@ -480,5 +599,44 @@ mod tests {
         q.push(Some(a), (1, count.clone()));
         drop(q.take());
         assert_eq!(Arc::strong_count(&count), 1);
+    }
+
+    #[test]
+    fn incarnation_scoped_items_survive_player_session_switches_but_not_world_resets() {
+        let before_switch = Owner { session: SessionId::FIRST, incarnation: WorldIncarnation::new(1) };
+        let after_tag_switch = Owner { session: before_switch.session.next(), incarnation: before_switch.incarnation };
+        let after_world_reset = Owner { session: after_tag_switch.session.next(), incarnation: before_switch.incarnation.next() };
+        let offer_id = eu4_harmony_core_world::domain::dialogs::OfferId::new(
+            7,
+            eu4_harmony_core_world::Tag(3),
+            eu4_harmony_core_world::Tag(4),
+            1000,
+            0x294d,
+            eu4_harmony_core_world::domain::dialogs::Rule::Ordinary,
+        );
+        let sample = || {
+            let mut q = Queue(VecDeque::new());
+            q.mandatory(before_switch, Item::ClearOffers);
+            q.mandatory(before_switch, Item::RetireOffer(offer_id));
+            q.mandatory(before_switch, Item::RefreshCountry);
+            q.mandatory(before_switch, Item::SaveError(1));
+            q
+        };
+
+        let mut delivered_after_tag = Vec::new();
+        sample().take().deliver_matching(
+            || Some(after_tag_switch),
+            |now, key, item| now == key || (item.crosses_session_within_incarnation() && now.incarnation == key.incarnation),
+            |_, item| delivered_after_tag.push(matches!(item, Item::ClearOffers | Item::RetireOffer(_) | Item::RefreshCountry)),
+        );
+        assert_eq!(delivered_after_tag, vec![true, true, true]);
+
+        let mut delivered_after_reset = 0usize;
+        sample().take().deliver_matching(
+            || Some(after_world_reset),
+            |now, key, item| now == key || (item.crosses_session_within_incarnation() && now.incarnation == key.incarnation),
+            |_, _| delivered_after_reset += 1,
+        );
+        assert_eq!(delivered_after_reset, 0);
     }
 }

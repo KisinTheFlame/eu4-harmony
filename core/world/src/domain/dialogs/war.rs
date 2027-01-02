@@ -620,10 +620,14 @@ pub(super) fn goal_info(m: &Memory, war: War) -> GResult<Goal> {
     let mut info = Goal::default();
     if at != 0 {
         let cb = m.call(m.vslot(at, 0x108)?, &[at])?;
-        if cb != 0 && cb != m.ptr(m.at(NO_CB))? {
+        if cb != 0 {
             let mut sprite = b"GFX_".to_vec();
             sprite.extend(game_string::read(m, cb + 0x18)?);
-            info.cb = text(sprite)?;
+            let sprite = text(sprite)?;
+            if cb != m.ptr(m.at(NO_CB))? {
+                info.cb = sprite.clone();
+            }
+            info.peace_cb = sprite;
         }
         if m.call(m.vslot(at, GOAL_ACTIVE)?, &[at])? as u8 != 0 {
             info.active = Some(at);
@@ -636,6 +640,7 @@ pub(super) fn goal_info(m: &Memory, war: War) -> GResult<Goal> {
 pub(super) struct Goal {
     pub active: Option<usize>,
     pub cb: GameText,
+    pub peace_cb: GameText,
     pub province: i32,
 }
 

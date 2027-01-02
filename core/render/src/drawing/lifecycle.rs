@@ -147,7 +147,7 @@ pub(super) fn run_session_update(m: &Memory, batch: Session) {
     let _ = m.write(session + SESSION_CALLBACK_CTX, &world.to_le_bytes());
     let _ = m.write(session + SESSION_CALLBACK_FN, &callback.to_le_bytes());
 
-    execute_session(m, session);
+    super::gui_queue::with_atomic_sim_batch(|| execute_session(m, session));
 
     if m.ptr(m.at(WORLD)).unwrap_or(0) != 0 {
         let zero = 0usize.to_le_bytes();

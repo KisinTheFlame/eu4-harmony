@@ -330,6 +330,11 @@ fn menu(p: &mut Pass, host: &Host, active: Tab, items: &[Selection]) -> Result<(
 pub(super) fn amount(value: i32) -> String {
     format!("{:.2}", f64::from(value) / 1000.)
 }
+fn fixed_2(value: i32) -> String {
+    let sign = if value < 0 { "-" } else { "" };
+    let abs = value.unsigned_abs();
+    format!("{sign}{}.{:02}", abs / 1000, (abs % 1000) / 10)
+}
 pub fn exploit_tax(gain: i32) -> String {
     let sign = if gain < 0 { "-" } else { "" };
     let abs = gain.unsigned_abs();
@@ -651,7 +656,7 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) ->
     let improve = diplomatic && host.query == Some(Query::Tab(Tab::Diplomacy));
     let action_types = p.panel(b"select_diplo_action_type_window", diplomatic && !improve)?;
     let targets = p.panel(b"diplomacy_target_list_window", diplomatic && matches!(host.query, Some(Query::Diplomacy(_, _))))?;
-    let companies = host.query == Some(Query::Companies);
+    let companies = matches!(host.query, Some(Query::Companies | Query::Hire(_)));
     let panel = p.panel(b"hire_mercenary_company_window", companies)?;
     let rules = p.panel(b"improve_relations_window", improve)?;
 
@@ -777,7 +782,15 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) ->
     if let Some(panel) = panel.filter(|_| companies) {
         p.clear_list(ListSpec::auto(CONTENT))?;
         let items = match data {
-            Some(Snapshot::Companies(items)) => items.as_ref(),
+            Some(Snapshot::Companies(menu)) => {
+                land::limits(p, &menu.title, &menu.limit, &menu.production)?;
+                if matches!(host.query, Some(Query::Hire(_))) {
+                    for (index, destination) in menu.destinations.iter().enumerate() {
+                        host.province_rows.insert(destination.province.get(), index);
+                    }
+                }
+                menu.items.as_ref()
+            }
             _ => &[],
         };
 
@@ -808,10 +821,10 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, data: Option<&Snapshot>) ->
             }
             p.field(LabelNode::new(c"manpower", Some(c.manpower_text.as_bytes()), &c.manpower_tooltip).row())?;
             p.image(IconNode::new(c"manpower_icon", &c.manpower_tooltip))?;
-            let upkeep = amount(c.upkeep);
+            let upkeep = fixed_2(c.upkeep);
             p.field(LabelNode::new(c"maintenance_cost", Some(upkeep.as_bytes()), &c.upkeep_tooltip).row())?;
             p.image(IconNode::new(c"maintenance_cost_icon", &c.upkeep_tooltip))?;
-            let price = amount(c.price);
+            let price = fixed_2(c.price);
             p.field(LabelNode::new(c"hiring_cost", Some(price.as_bytes()), &c.price_tooltip).row())?;
             p.image(IconNode::new(c"hiring_cost_icon", &c.price_tooltip))?;
             for (name, active) in [(c"list_button1", !is_odd), (c"list_button2", is_odd)] {

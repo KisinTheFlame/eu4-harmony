@@ -294,29 +294,43 @@ impl View<'_, '_> {
         }
         Ok(())
     }
-    fn impact(&mut self, key: &str, impact: &data::Impact) -> Result<()> {
+    fn impact(&mut self, key: &str, impact: &data::Impact, write_static_text: bool) -> Result<()> {
         let Some(mut entry) = self.subwindow(format!("{key}_entry").as_bytes(), None)? else { return Ok(()) };
         let tip = &impact.tooltip;
         entry.window_tip(tip);
-        entry.label_tip(&field(key)?, &impact.value, tip)?;
+        entry.field(LabelNode::new(&field(key)?, write_static_text.then_some(impact.value.as_bytes()), tip))?;
         entry.image(IconNode::new(&field(&format!("{key}_entry_background"))?, tip))?;
         let texture = (!impact.texture.is_empty()).then_some(impact.texture.as_bytes());
         entry.image(IconNode::new(&field(&format!("{key}_icon"))?, tip).texture(texture))?;
         Ok(())
     }
-    pub(super) fn picker(&mut self, idler: usize, c: &data::Estates, menu: Subpanel<Menu>) -> Result<()> {
+    pub(super) fn picker(
+        &mut self,
+        idler: usize,
+        c: &data::Estates,
+        menu: Subpanel<Menu>,
+        picker_populated: &mut Option<(HostWindowId, usize, Vec<usize>)>,
+    ) -> Result<()> {
         let picker = self.memory().ptr(idler + PICKER)?;
         if picker == 0 {
+            *picker_populated = None;
             return Ok(());
         }
         let window = GuiWindow::from_addr(self.memory().ptr(picker + PICKER_ROOT)?);
         let selected = c.estates.iter().find(|e| menu.is_open(Menu::Privileges(e.id)));
-        let Some((mut window, estate)) = self.external_popup(window, selected.is_some())?.zip(selected) else { return Ok(()) };
+        let Some((mut window, estate)) = self.external_popup(window, selected.is_some())?.zip(selected) else {
+            *picker_populated = None;
+            return Ok(());
+        };
+        let picker_host = HostWindowId::from_addr(window.window().addr());
         window.label(c"header_label", &c.picker_title)?;
         window.label(c"label", &estate.picker_subtitle)?;
         window.local(c"close_button", Local::Close, TipSpec::Empty)?;
         let available: Vec<_> = estate.privileges.iter().filter_map(|p| Some((p, p.picker.as_ref()?))).collect();
-        window.list(b"privileges_listbox", b"estate_privilege_entry", available.iter().map(|(p, _)| p.id), |row, i| {
+        let current_ids: Vec<usize> = available.iter().map(|(p, _)| p.id).collect();
+        let write_static_text =
+            !picker_populated.as_ref().is_some_and(|(host, est_id, ids)| *host == picker_host && *est_id == estate.id && *ids == current_ids);
+        window.list(b"privileges_listbox", b"estate_privilege_entry", current_ids.iter().copied(), |row, i| {
             let (p, item) = available[i];
             row.window_tip(&item.description);
             row.image(IconNode::new(c"title_banner", &item.description))?;
@@ -326,7 +340,7 @@ impl View<'_, '_> {
                 (c"modifiers", &item.modifiers, &item.modifiers),
                 (c"effects", &item.effects, &item.effects),
             ] {
-                row.label_tip(key, value, (&item.description, delayed))?;
+                row.field(LabelNode::new(key, write_static_text.then_some(value.as_bytes()), (&item.description, delayed)))?;
             }
             for name in BUTTONS {
                 let mut button = ButtonNode::action(name, Some(&item.action)).show(Visibility::Keep);
@@ -336,10 +350,12 @@ impl View<'_, '_> {
                 row.button(button)?;
             }
             for (key, impact) in ["loyalty", "influence", "landshare", "max_absolutism"].into_iter().zip(&item.impacts) {
-                row.impact(key, impact)?;
+                row.impact(key, impact, write_static_text)?;
             }
             Ok(())
-        })
+        })?;
+        *picker_populated = Some((picker_host, estate.id, current_ids));
+        Ok(())
     }
 }
 

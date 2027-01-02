@@ -231,12 +231,13 @@ fn append_selected_unit_map_hover(
             if allowed as u8 == 0 {
                 let mut denied = b"\xa7R- ".to_vec();
                 denied.extend_from_slice(&game_string::unformatted(m, "ARMY_NO_ACCESS")?);
-                denied.extend_from_slice(b"\xa7!");
+                denied.extend_from_slice(b"\xa7!\n");
                 line(main, &denied);
             } else {
                 line(main, &game_string::unformatted(m, "ARMY_ACCESS")?);
             }
             main.extend_from_slice(&reason);
+            main.push(b'\n');
         }
     }
     let mut supply_raw = 0i32;
@@ -449,7 +450,10 @@ fn map(m: &Memory, ctx: &World, target: MapTarget, mode: i32, selected: Option<M
     }
     let Some(g) = p.geometry(m)? else { return answer(vec![], vec![]) };
     if g.climate(m)? & ProvinceGeometry::IMPASSABLE != 0 {
-        return answer(game_string::unformatted(m, "IMPASSABLE")?, vec![]);
+        let mut main = b"\n\xa7Y".to_vec();
+        main.extend_from_slice(&game_string::unformatted(m, "WASTELAND")?);
+        main.extend_from_slice(b"\xa7W");
+        return answer(main, game_string::unformatted(m, "WASTELAND_DESC")?);
     }
     let mut main = g.name().read(m)?;
     let mut delayed = Vec::new();

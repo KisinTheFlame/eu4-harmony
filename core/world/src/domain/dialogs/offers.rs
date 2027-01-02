@@ -149,18 +149,25 @@ fn deadline(key: OfferId, date: i32, forced: bool) -> Decision {
     }
 }
 
-pub(super) fn read(m: &Memory, ctx: &World, checks: &[Check]) -> GResult<Box<[Offer]>> {
-    let Some(actor) = ctx.player.acting() else { return Ok(Box::default()) };
+pub(super) fn read(m: &Memory, ctx: &World, checks: &[(Tag, Check)]) -> GResult<Box<[Offer]>> {
     if checks.len() > 2 * LIMIT {
         return Err("too many dialog checks".to_owned().into());
     }
-    pending(m, ctx, actor, checks)?
-        .into_iter()
-        .map(|(key, a)| {
+    let mut recipients = Vec::new();
+    for &(to, _) in checks {
+        if to.normal() && !recipients.contains(&to) {
+            recipients.push(to);
+        }
+    }
+    let mut out = Vec::new();
+    for to in recipients {
+        let to_checks: Vec<Check> = checks.iter().filter(|&&(t, _)| t == to).map(|&(_, c)| c).collect();
+        for (key, a) in pending(m, ctx, to, &to_checks)? {
             let Evaluation { decision, tribute_truce_blocks_decline, forced_peace_blocks_decline } = evaluate_single_offer(m, ctx, key, a)?;
-            Ok(Offer { key, sender: country_name(m, ctx, key.from)?, decision, tribute_truce_blocks_decline, forced_peace_blocks_decline })
-        })
-        .collect()
+            out.push(Offer { key, sender: country_name(m, ctx, key.from)?, decision, tribute_truce_blocks_decline, forced_peace_blocks_decline });
+        }
+    }
+    Ok(out.into_boxed_slice())
 }
 
 fn permits(decision: Decision, accept: bool, automatic: bool) -> bool {
@@ -235,7 +242,7 @@ mod tests {
     #[test]
     fn answer_cannot_cross_a_viewer_or_expiration() {
         let id = OfferId { check: Check { id: 5, from: 7, made: 1000, kind: 1, rule: Rule::Alliance }, from: Tag(7), to: Tag(2), made: 1000 };
-        assert_eq!(Query::Offers(Box::new([id.check])).variable_bytes(), size_of::<Check>());
+        assert_eq!(Query::Offers(Box::new([(id.to, id.check)])).variable_bytes(), size_of::<(Tag, Check)>());
         assert!(id.current(Tag(2), 1000));
         assert!(!id.current(Tag(7), 1000));
         let end = Date(id.made).months_later(2).unwrap().0;

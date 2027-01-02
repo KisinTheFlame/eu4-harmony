@@ -142,6 +142,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x130abb5, "03 1d f5 31 03 01", "additional prestige in peace view").uses(&[BONUS_PRESTIGE]),
         Point::keep(0x99b5c8, "48 8d 5f 22", "peace term giver").uses(&[TERM_GIVER]),
         Point::keep(0x1306c1f, "8b 80 30 02 00 00", "scripted peace category").uses(&[SCRIPT_CATEGORY]),
+        Point::keep(0x1313f41, "48 8b 01 ff 50 58", "peace term focus province").uses(&[PeaceTerm::FOCUS_PROVINCE]),
+        Point::keep(0x1313f9b, "48 8b 01 ff 50 48", "peace term focus province id").uses(&[PeaceTerm::FOCUS_PROVINCE_ID]),
+        Point::keep(0x1314020, "49 8b 00 48 8d 54 24 60 49 8b c8 ff 50 40", "peace term fallback focus tag").uses(&[PeaceTerm::FOCUS_TAG]),
     ]);
     points
 }
@@ -426,7 +429,7 @@ fn compose(m: &Memory, ctx: &World, draft: &Draft, post: bool) -> GResult<(Evalu
         actor_leader: war.allies.first() == Some(&actor),
         target_leader: war.opponents.first() == Some(&target),
         has_goal: goal.active.is_some(),
-        cb: goal.cb,
+        cb: goal.peace_cb,
         war_name: war.name,
         war_score: war.score,
         ..Default::default()

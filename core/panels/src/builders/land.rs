@@ -3,7 +3,7 @@ use super::*;
 use eu4_harmony_core_domain::builders::LandMenu;
 
 pub(super) fn header(p: &mut Pass, host: &Host, data: Option<&Snapshot>) -> Result<()> {
-    let selected = if host.query == Some(Query::Companies) {
+    let selected = if matches!(host.query, Some(Query::Companies | Query::Hire(_))) {
         1
     } else if host.templates {
         2
@@ -81,8 +81,14 @@ pub(super) fn project(p: &mut Pass, host: &mut Host, menu: &LandMenu) -> Result<
                     .and_then(|(t, prompt)| t.delete(p.actor()).map(|cmd| Intent::Prompt(p.actor(), cmd, Box::new(prompt.clone()))));
                 p.button(ButtonNode::new(c"delete_button", click(delete), TipSpec::Empty).show(Scripted(item.is_some())))?;
                 let query = item.map_or(Query::Tab(Tab::ArmyTemplate), |t| Query::Train(t.plan));
-
-                p.toggle_build(false, Local::Select(query), TipSpec::Empty, false, None)?;
+                let selected = item.is_some() && host.query == Some(query);
+                let action = if selected { Local::LandTemplates(true) } else { Local::Select(query) };
+                if let Some(key) = p.toggle_build(selected, action, TipSpec::Empty, false, None)?.filter(|_| selected) {
+                    for (index, destination) in menu.destinations.iter().enumerate() {
+                        host.province_rows.insert(destination.province.get(), index);
+                        host.targets.insert(destination.province.get(), key);
+                    }
+                }
                 Ok(())
             })
         } else {

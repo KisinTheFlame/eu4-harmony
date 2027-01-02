@@ -262,7 +262,7 @@ impl Host {
             self.query = q;
             self.chart.clear();
             self.sort = construction::initial_sort(q);
-            self.templates = false;
+            self.templates = matches!(q, Some(Query::Train(Composition { fleet: false, .. })));
             self.targets.clear();
             self.province_rows.clear();
         }

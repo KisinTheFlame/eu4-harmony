@@ -264,7 +264,75 @@ fn find_message_list(m: &Memory, hud: usize) -> Result<usize> {
     game_string::with_string(m, b"message_list", |s| m.call(slot, &[window.addr(), s]))
 }
 
+thread_local! {
+    static LAST_SYNCED_MESSAGE_BATCH: Cell<Option<(usize, i32, u64)>> = const { Cell::new(None) };
+}
+
+pub(in crate::drawing) fn reset_message_icon_sync() {
+    LAST_SYNCED_MESSAGE_BATCH.set(None);
+}
+
 fn sync_message_icons(m: &Memory, idler: usize) -> Result<bool> {
+    let today = panels::with_interface_session(|p| p.time().date.raw(), || i32::MIN);
+    let effective_today = match (today, super::gui_queue::earliest_pending_dispatch_date()) {
+        (Some(d), Some(pending)) if d >= pending => LAST_SYNCED_MESSAGE_BATCH.get().filter(|(i, _, _)| *i == idler).map(|(_, prev, _)| prev.min(d)),
+        (d, _) => d,
+    };
+    let mut changed = false;
+    if let Some(target_date) = effective_today {
+        let keep_seq = LAST_SYNCED_MESSAGE_BATCH.get().filter(|(i, d, _)| *i == idler && *d == target_date).map_or(0, |(_, _, seq)| seq);
+        changed |= advance_message_icons_before_dispatch(m, idler, target_date, keep_seq)?;
+    }
+    changed |= sync_message_icons_at(m, idler, effective_today)?;
+    Ok(changed)
+}
+
+fn any_icon_expires_before(m: &Memory, idler: usize, next_date: i32) -> Result<bool> {
+    let mut node = m.ptr(idler + MESSAGE_ICONS_HEAD)?;
+    let mut steps = 0usize;
+    while node != 0 && steps < MAX_MESSAGE_ICONS {
+        steps += 1;
+        let icon = m.ptr(node)?;
+        node = m.ptr(node + 0x10)?;
+        if icon != 0 && m.i32(icon + ICON_DATE).is_ok_and(|d| d < next_date) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Steps the right-side message icon list across `CSession::Update` batch
+/// boundaries and elapsed simulation days up to `(target_date, batch_seq)`,
+/// preserving vanilla `0x8148c5`'s per-frame layout and expiry sequence.
+pub(in crate::drawing) fn advance_message_icons_before_dispatch(m: &Memory, idler: usize, target_date: i32, batch_seq: u64) -> Result<bool> {
+    let mut changed = false;
+    match LAST_SYNCED_MESSAGE_BATCH.get() {
+        Some((prev_idler, prev_date, prev_seq)) if prev_idler == idler => {
+            if target_date > prev_date {
+                changed |= sync_message_icons_at(m, idler, Some(prev_date))?;
+                if target_date > prev_date.saturating_add(24) && any_icon_expires_before(m, idler, target_date)? {
+                    let mut day = prev_date.saturating_add(24);
+                    while day < target_date {
+                        if any_icon_expires_before(m, idler, day)? {
+                            changed |= sync_message_icons_at(m, idler, Some(day))?;
+                        }
+                        day = day.saturating_add(24);
+                    }
+                }
+                LAST_SYNCED_MESSAGE_BATCH.set(Some((idler, target_date, batch_seq)));
+            } else if target_date == prev_date && batch_seq != prev_seq {
+                changed |= sync_message_icons_at(m, idler, Some(prev_date))?;
+                LAST_SYNCED_MESSAGE_BATCH.set(Some((idler, target_date, batch_seq)));
+            }
+        }
+        _ => {
+            LAST_SYNCED_MESSAGE_BATCH.set(Some((idler, target_date, batch_seq)));
+        }
+    }
+    Ok(changed)
+}
+
+fn sync_message_icons_at(m: &Memory, idler: usize, today: Option<i32>) -> Result<bool> {
     let hud = m.ptr(idler + HUD_ROOT)?;
     if hud == 0 || m.u8(hud + GuiWindow::DEAD)? != 0 {
         return Ok(false);
@@ -274,7 +342,6 @@ fn sync_message_icons(m: &Memory, idler: usize) -> Result<bool> {
     let dirty = m.u8(idler + MESSAGE_ICONS_DIRTY)? != 0;
     if head != 0 || dirty {
         let list = find_message_list(m, hud)?;
-        let today = panels::with_interface_session(|p| p.time().date.raw(), || i32::MIN);
         let mut node = head;
         let mut steps = 0usize;
         while node != 0 && steps < MAX_MESSAGE_ICONS {
@@ -291,7 +358,11 @@ fn sync_message_icons(m: &Memory, idler: usize) -> Result<bool> {
                 if flash != 0 {
                     let anim = m.call(m.vslot(flash, ICON_ANIM_SLOT)?, &[flash])?;
                     if anim != 0 && m.u8(anim + ANIM_ACTIVE)? == 0 {
+                        let was_shown = icon_shown(m, flash);
                         m.call(m.vslot(flash, ICON_STOP_ANIM_SLOT)?, &[flash])?;
+                        if was_shown {
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -782,5 +853,34 @@ mod tests {
                 assert!((floor..=1.0).contains(&alpha));
             }
         }
+    }
+
+    #[test]
+    fn cross_drain_advance_message_icons_tracks_batch_and_date_boundaries() {
+        reset_message_icon_sync();
+        let image = Image::new();
+        let m = image.memory();
+        let hud = Object::new(0xa60);
+        let idler = Object::new(0x1700).u64(HUD_ROOT, hud.at() as u64);
+
+        assert!(!advance_message_icons_before_dispatch(m, idler.at(), 100 * 24, 1).unwrap());
+        assert_eq!(LAST_SYNCED_MESSAGE_BATCH.get(), Some((idler.at(), 100 * 24, 1)));
+
+        // Same batch and date or earlier date does not step backwards.
+        assert!(!advance_message_icons_before_dispatch(m, idler.at(), 100 * 24, 1).unwrap());
+        assert!(!advance_message_icons_before_dispatch(m, idler.at(), 99 * 24, 2).unwrap());
+        assert_eq!(LAST_SYNCED_MESSAGE_BATCH.get(), Some((idler.at(), 100 * 24, 1)));
+
+        // Same date with a new simulation batch flushes dirty icons from batch 1 and records batch 2.
+        idler.set(MESSAGE_ICONS_DIRTY, &[1]);
+        assert!(!advance_message_icons_before_dispatch(m, idler.at(), 100 * 24, 2).unwrap());
+        assert_eq!(LAST_SYNCED_MESSAGE_BATCH.get(), Some((idler.at(), 100 * 24, 2)));
+
+        // Next GUI pass advances from persisted date 100 -> 105.
+        assert!(!advance_message_icons_before_dispatch(m, idler.at(), 105 * 24, 3).unwrap());
+        assert_eq!(LAST_SYNCED_MESSAGE_BATCH.get(), Some((idler.at(), 105 * 24, 3)));
+
+        reset_message_icon_sync();
+        assert_eq!(LAST_SYNCED_MESSAGE_BATCH.get(), None);
     }
 }

@@ -54,7 +54,11 @@ fn summary(view: &mut View, overview: &Overview) -> Result<()> {
     view.field(LabelNode::new(c"startofwar", Some(overview.started.as_bytes()), TipSpec::Empty).row())?;
     view.field(LabelNode::new(c"war_goal_title", None, tip(c"war_goal")).row())?;
     let cb = overview.cb.as_bytes();
-    view.image(IconNode::new(c"war_cb_icon", tip(c"war_cb_icon")).sprite(cb).show(Visibility::Scripted(!cb.is_empty())))?;
+    if cb.is_empty() {
+        view.image(IconNode::new(c"war_cb_icon", tip(c"war_cb_icon")).show(Visibility::Scripted(false)))?;
+    } else {
+        view.image(IconNode::new(c"war_cb_icon", tip(c"war_cb_icon")).sprite(cb).show(Visibility::Scripted(true)))?;
+    }
     view.image(IconNode::new(c"ticking_war_score", tip(c"ticking_war_score")).frame(Some(overview.tick_frame)))?;
     view.image(IconNode::new(c"ticking_war_score_icon", tip(c"ticking_war_score")))?;
     view.image(IconNode::new(c"war_goal_progress", tip(c"war_goal")).show(Visibility::Scripted(overview.progress.is_some())).frame(overview.progress))?;

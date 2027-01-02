@@ -324,6 +324,7 @@ mod tests {
                 Placement {
                     anchor: Anchor { point: [x, 0., 0.], near: 0., far: 1., province: None, route: None },
                     size: Size { width: 31, height: 17 },
+                    screen_offset: [0, 0],
                     #[cfg(feature = "dev")]
                     pool: 0,
                     depth_override,

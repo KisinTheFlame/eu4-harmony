@@ -326,6 +326,23 @@ pub fn country(m: &Memory, ctx: &impl InWorld, tag: Tag) -> GResult<Country> {
     Ok(found)
 }
 
+/// Country slot read by viewer-scoped HUD refreshes (`0x1435530`, `0x80c9f0`)
+/// for [`player::Player::seen_as`]: the verified [`country`] when acting as
+/// one, or the raw country-table slot indexed by the observer tag when
+/// observing with no country in view (whose stored slot tag need not match
+/// the observer tag).
+pub fn viewer_country(m: &Memory, ctx: &World) -> GResult<Option<Country>> {
+    if let Some(actor) = ctx.player.acting() {
+        return country(m, ctx, actor).map(Some);
+    }
+    let seen = ctx.player.seen_as();
+    if !seen.valid() {
+        return Ok(None);
+    }
+    let Ok(index) = usize::try_from(seen.index()) else { return Ok(None) };
+    Ok(ctx.countries.get(m, index)?)
+}
+
 pub fn special_countries(m: &Memory) -> GResult<[i32; 3]> {
     let mut out = [0; 3];
     for (slot, rva) in out.iter_mut().zip(globals::SPECIAL_COUNTRIES) {
@@ -554,6 +571,7 @@ mod tests {
     #[cfg(not(miri))]
     fn declared_for_tests() -> Vec<super::Point> {
         let mut all = super::points();
+        all.extend(super::domain::governance::reforms_points());
         all.extend(eu4_harmony_core_native::objects::points());
         all.extend(eu4_harmony_core_native::game_string::points());
         all.extend(eu4_harmony_core_native::game_heap::points());

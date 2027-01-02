@@ -29,6 +29,7 @@ pub(super) fn bound_entry(button: usize, row: &Row) -> Entry {
         lifetime: panel_bus().next_binding_lifetime(),
         text: None,
         value: None,
+        unit_initialized: false,
         frame: None,
         action: Some(row.left),
     }

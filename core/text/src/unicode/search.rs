@@ -1,15 +1,16 @@
-//! Simplified Chinese pinyin search for the game's four single-player search
-//! boxes (docs/game/interface/search.md):
+//! Search and filter matching for the game's four single-player search boxes
+//! (docs/game/interface/search.md):
 //!
 //! - **Find / Goto box** (`0x1141e00`, shared by in-game, lobby and nudge):
-//!   six-tier ranking (literal exact, literal substring, pinyin exact, pinyin
-//!   prefix, pinyin substring, vanilla Levenshtein fallback). In exact-match
-//!   mode (`exact != 0`), drops misses and sorts the remaining hits.
+//!   deterministic literal ranking (case-sensitive exact, accent-folded exact,
+//!   accent-folded substring, and byte Levenshtein fallback), plus three
+//!   Simplified Chinese pinyin tiers (exact, prefix, substring). In exact-match
+//!   mode (`exact != 0`), drops misses and deterministically sorts remaining
+//!   hits instead of sorting vanilla's uninitialized stack `GotoEntry.score`.
 //! - **Diplomacy country list** (`0xefc38f`), **Ledger country filter**
 //!   (`0x11989ba`) and **Message settings search** (`0x825aa2`): fall back to
-//!   pinyin matching when the game's byte substring search (`0x17061a0`) misses.
-//!
-//! Active only when the player language is Simplified Chinese.
+//!   pinyin matching when the game's byte substring search (`0x17061a0`) misses
+//!   and the player language is Simplified Chinese.
 use super::{
     pinyin::{self, MatchKind},
     strings,
@@ -201,13 +202,13 @@ impl GotoMatcher {
 #[called_by_game]
 unsafe extern "C" fn goto_search(list: *mut GotoSearchList, raw_query_str: *const u8, exact: u8) {
     let raw_query = game_string::text(raw_query_str);
-    if lang::player() != Language::SimpChinese || raw_query.is_empty() {
+    if raw_query.is_empty() {
         ORIGINAL_GOTO_SEARCH.get()(list, raw_query_str, exact);
         return;
     }
 
     let norm_query = normalize_query(raw_query);
-    let mut pinyin_query = pinyin::Query::new(&norm_query, true);
+    let mut pinyin_query = (lang::player() == Language::SimpChinese).then(|| pinyin::Query::new(&norm_query, true));
     (*list).has_exact_match = 0;
 
     let begin = (*list).begin;
@@ -226,7 +227,7 @@ unsafe extern "C" fn goto_search(list: *mut GotoSearchList, raw_query_str: *cons
             game_string::text((*entry).normalized_dynamic_name.as_ptr()),
             raw_query,
             &norm_query,
-            Some(&mut pinyin_query),
+            pinyin_query.as_mut(),
             exact_mode,
         );
         if let Some(score) = score {

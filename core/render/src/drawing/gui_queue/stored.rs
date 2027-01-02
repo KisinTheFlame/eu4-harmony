@@ -77,6 +77,15 @@ pub(super) fn forget_window(id: HostWindowId) {
 pub(super) fn window_has_action(id: HostWindowId) -> bool {
     POPUP_ACTIONS.lock().unwrap().contains_key(&id)
 }
+pub(in crate::drawing) fn trigger_window(window: HostWindowId) -> bool {
+    let bound = POPUP_ACTIONS.lock().unwrap().get(&window).map(|h| (h.root, h.id.clone()));
+    if let Some((root, id)) = bound {
+        submit(root, GuiActionInput::MessagePopup { id, window });
+        true
+    } else {
+        false
+    }
+}
 pub(in crate::drawing) fn live(window: HostWindowId, root: PublicationRoot) -> bool {
     POPUP_ACTIONS.lock().unwrap().get(&window).is_some_and(|h| h.root.same_context(&root))
 }

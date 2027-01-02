@@ -85,7 +85,7 @@ impl<'m> Goals<'m> {
             if previous != Some(item.index) {
                 previous = Some(item.index);
                 row.put(ROW_OWNER, &item.cb.to_le_bytes())?;
-                let tip = formatting::native(m, CB_TIP, row.addr(), c"name")?;
+                let tip = formatting::native_trimmed(m, CB_TIP, row.addr(), c"name")?;
                 let mut sprite = b"GFX_".to_vec();
                 if let Goal::Offered { cb, .. } = &item.goal {
                     sprite.extend(cb.as_bytes());
@@ -94,7 +94,7 @@ impl<'m> Goals<'m> {
             }
             row.put(ROW_OWNER, &dialog.to_le_bytes())?;
             row.put(ROW_GOAL, &item.native.addr().to_le_bytes())?;
-            let tip = formatting::native(m, GOAL_TIP, row.addr(), c"banner")?;
+            let tip = formatting::native_trimmed(m, GOAL_TIP, row.addr(), c"banner")?;
             rows.push(GoalRow { goal: Some(item.goal.clone()), name: item.name.clone(), sprite: GameText::empty(), tip });
         }
         Ok(rows)
@@ -263,7 +263,7 @@ fn resolve(m: &Memory, ctx: &World, request: &DeclareWarDraft, post: Option<Opti
             return Ok(Some(Resolution::Written(offers::written(m, action, None)?)));
         }
         let label = |slot| text(game_string::written(m, |s| m.call(action.vslot(m, slot)?, &[at, s]))?.1);
-        let tip = |key: &CStr| formatting::native(m, DIALOG_TIP, owner, key);
+        let tip = |key: &CStr| formatting::native_trimmed(m, DIALOG_TIP, owner, key);
         let expansion_tip = tip(c"aggressive_expansion_desc")?;
         let allies_title = if draft.colonial_war { c"CALL_COLONIAL_ALLIES" } else { c"CALL_ALLIES" };
         let view = Evaluation {

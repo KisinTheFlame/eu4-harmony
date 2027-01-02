@@ -299,9 +299,9 @@ fn pick_destination(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: 
         let rows = snapshot.rows()?;
         let row = rows.get(*host.province_rows.get(&id.get())?).filter(|row| row.province == id)?;
         let choice = row.choices.first()?;
-        // Recruitment has one toggle per unit type and no per-province
-        // button. Use the order in the displayed province row directly.
-        if matches!(query, Query::Flagship | Query::Recruit(3..=6) | Query::SpecialLand { .. }) {
+        // Recruitment and company selection keep their menu rows instead of
+        // per-province panel buttons. Use the order in the destination row.
+        if matches!(query, Query::Flagship | Query::Hire(_) | Query::Recruit(_) | Query::SpecialLand { .. } | Query::SpecialNavy { .. } | Query::Train(_)) {
             return Some((query, None, choice));
         }
         let button = *host.targets.get(&id.get())?;
@@ -327,6 +327,14 @@ fn pick_destination(m: &Memory, idler: usize, lease: &PublicationLease<'_>, id: 
     } else {
         let command = crate::publication::OrderedCommand::Domain { actor: Some(actor), command: DomainCommand::Builders(order.clone()) };
         panels::map_prompts::submit(lease.root(), [command]).map_err(|e| format!("recruitment admission {e:?}"))?;
+        if matches!(query, Query::Hire(_)) {
+            HOSTS.with_borrow_mut(|hosts| {
+                if let Some(display) = hosts.get_mut(&Kind::Builder) {
+                    display.host.select(Some(Query::Companies));
+                }
+            });
+            invalidate();
+        }
     }
     Ok(true)
 }

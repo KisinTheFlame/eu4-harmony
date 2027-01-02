@@ -179,6 +179,7 @@ impl Form {
                 map_prompts::SIZE,
                 |at| crate::layout::MAKE.call(m, [at, idler, name, empty.as_ptr() as usize, empty.as_ptr() as usize]),
                 |at| {
+                    crate::layout::install_non_exclusive_dialog_vtable(m, at)?;
                     let dialog = GuiDialog::from_addr(at).ok_or("missing customization dialog")?;
                     let window = dialog.window(m)?.ok_or("missing customization window")?;
                     map_prompts::passive_background(w, window.addr())?;

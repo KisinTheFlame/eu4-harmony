@@ -95,3 +95,32 @@ pub fn request_map_names_rebuild() -> bool {
     }
     true
 }
+
+/// Rebuilds native province and sea label banks (`map + 0x4e8`) on the OS main
+/// thread once a staged session has exited back to the front-end main menu,
+/// where simulation layer capture no longer runs.
+pub fn flush_pending_map_names_rebuild_outside_session(m: &Memory) {
+    use eu4_harmony_core_native::objects::{campaign, gui, Application, GraphicalMap, InGameIdler};
+    if !on_main() || in_staged_game_session() || !FORCE_MAP_NAMES_REBUILD.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(Some(app)) = Application::current(m) else { return };
+    let Ok(idler_addr) = app.current_idler(m) else { return };
+    let Some(idler) = InGameIdler::from_addr(idler_addr) else { return };
+    let Ok(vtable) = idler.vtable(m) else { return };
+    if vtable != m.at(campaign::classes::MAP_MANAGER) && vtable != m.at(gui::classes::MAIN_MENU) {
+        return;
+    }
+    let Ok(Some(map)) = app.map(m) else { return };
+    if !matches!(map.names_font(m), Ok(Some(_))) {
+        return;
+    }
+    if FORCE_MAP_NAMES_REBUILD.swap(false, Ordering::AcqRel) {
+        let rebuilt = glyphs::prepare(|| GraphicalMap::REBUILD_NAMES.call(m, [map.addr()]));
+        glyphs::flush_inline(m);
+        if let Err(e) = rebuilt {
+            FORCE_MAP_NAMES_REBUILD.store(true, Ordering::Release);
+            eu4_harmony_core_base::log_once!("drawing: post-session map name rebuild failed: {e}");
+        }
+    }
+}

@@ -81,6 +81,18 @@ pub(super) fn next_upgrade(m: &Memory, country: usize) -> GResult<GameText> {
     }
 }
 
+pub(super) fn next_upgrade_tip(m: &Memory, country: usize) -> GResult<Tip> {
+    let text = match m.i32(country + NEXT_UPGRADE)? {
+        -1 => local(m, "NO_MORE_UPGRADES_TOOLTIP")?,
+        0 => local(m, "ALREADY_REACHED_TOOLTIP")?,
+        _ => {
+            let (_, date) = game_string::written(m, |out| DATE.target().call(m, [country + NEXT_DATE, out, 0]))?;
+            loc(m, c"NEXT_UPGRADE_AVAILABLE_TOOLTIP", &[(c"NEXT", &date)])?
+        }
+    };
+    Ok(Tip::from(text))
+}
+
 // The icon vector and the parallel type indices preserve script order,
 // which can differ from the order of the modifier set's active pairs.
 fn selected_modifiers(m: &Memory, c: &Ctx, reform: usize) -> GResult<Box<[ReformModifier]>> {

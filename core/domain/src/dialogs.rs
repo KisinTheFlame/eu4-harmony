@@ -21,7 +21,7 @@ pub enum Query {
     Declare(declare::DeclareWarDraft),
     Wars,
     Find { input: GameText, exact: bool },
-    Offers(Box<[Check]>),
+    Offers(Box<[(Tag, Check)]>),
     SuccessionWars(Box<[SuccessionWarKey]>),
     Peace(peace::Draft),
     Suggest { target: u64, demand: bool },

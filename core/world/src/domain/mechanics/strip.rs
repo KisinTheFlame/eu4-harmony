@@ -134,15 +134,7 @@ pub(super) fn shows_authority(m: &Memory, country: Country, religion: usize) -> 
 
 pub(super) fn read(m: &Memory, ctx: &World) -> GResult<Box<[Slot]>> {
     let tag = ctx.player.seen_as();
-    // 0x80c9f0 indexes the country table even without a country in view.
-    // The observer's special tag need not match the tag stored in that slot.
-    let country = if ctx.player.acting().is_none() {
-        let Ok(index) = usize::try_from(tag.index()) else { return Ok(Box::default()) };
-        let Some(country) = ctx.countries.get(m, index)? else { return Ok(Box::default()) };
-        country
-    } else {
-        country(m, ctx, tag)?
-    };
+    let Some(country) = crate::viewer_country(m, ctx)? else { return Ok(Box::default()) };
     let c = country.addr();
     let w = ctx.world.addr();
     let Some(religion) = country.state_religion(m)? else { return Ok(Box::default()) };

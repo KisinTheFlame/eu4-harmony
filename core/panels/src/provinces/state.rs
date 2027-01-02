@@ -143,6 +143,16 @@ impl Settings {
             ..Self::default()
         }
     }
+    pub(super) fn preserved_across_close(self) -> Self {
+        Self {
+            state: self.state,
+            history: false,
+            buildings: self.buildings,
+            buildings_button_synced: self.buildings_button_synced,
+            institutions: self.institutions,
+            ..Self::default()
+        }
+    }
     pub(super) fn apply(&mut self, action: Local) {
         match action {
             Local::History(open) => self.history = open,
@@ -212,7 +222,7 @@ impl Settings {
                 self.cultures = !self.cultures;
             }
             Local::Sort(column) => self.trade_sort.toggle(column, |c| c != Column::Name),
-            Local::Close => *self = Self::default(),
+            Local::Close => *self = self.preserved_across_close(),
         }
     }
     pub(super) fn detail(self) -> Detail {

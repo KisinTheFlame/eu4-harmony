@@ -16,6 +16,7 @@ static CONVERT: CheckedCall<3> = CheckedCall::direct(0x11c8ac1, "e8 7a 2f 1c ff"
 static TARGETS: CheckedCall<3> = CheckedCall::direct(0x11fb8a9, "e8 02 92 81 ff", "Province conversion targets");
 static PRICE: CheckedCall<5> = CheckedCall::direct(0x11c8af7, "e8 64 c3 84 ff", "Culture conversion cost");
 static RECRUIT: CheckedCall<10> = CheckedCall::direct(0x11c1e28, "e8 43 47 18 ff", "Regular unit recruitment");
+static RECRUIT_PLACE: CheckedCall<2> = CheckedCall::direct(0x122c0b2, "e8 99 3d 7f ff", "Province place eligibility for regular recruitment");
 static QUEUED_RECRUITMENT: CheckedCall<1> = CheckedCall::direct(0x833878, "e8 d3 7f 1e 00", "Province already has queued land or naval recruitment");
 static UNREST: CheckedCall<3> = CheckedCall::direct(0x6de680, "e8 9b 8c 32 00", "Displayed unrest");
 static TAX: CheckedCall<7> = CheckedCall::direct(0x40620e, "e8 6d a2 60 00", "Province tax for exploitation");
@@ -52,6 +53,7 @@ pub(super) fn points() -> Vec<Point> {
         PRICE.point(),
         TARGETS.point(),
         RECRUIT.point(),
+        RECRUIT_PLACE.point(),
         QUEUED_RECRUITMENT.point(),
         UNREST.point(),
         CULTURE_HELP.point(),
@@ -315,7 +317,9 @@ pub(super) fn choice(m: &Memory, c: Country, p: Province, cmd: Command) -> GResu
             Action::Flagship(order) => order.allowed(m, c, p, out)?,
             Action::Recruit { kind, unit } => {
                 let Some(u) = selected(m, c, *kind)? else { return Ok(false) };
-                u.name().read(m)? == unit.as_bytes() && RECRUIT.target().call(m, [country, province, u.addr(), 0, 0, 1, out, 0, 0, 0])? as u8 != 0
+                u.name().read(m)? == unit.as_bytes()
+                    && RECRUIT_PLACE.target().call(m, [province, u.addr()])? as u8 != 0
+                    && RECRUIT.target().call(m, [country, province, u.addr(), 0, 0, 1, out, 0, 0, 0])? as u8 != 0
             }
             Action::SpecialLand { kind, category, unit } | Action::SpecialNavy { kind, category, unit } => {
                 let Some(u) = selected(m, c, *kind)? else { return Ok(false) };
@@ -387,7 +391,8 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
         return culture_menu(m, ctx, actor);
     }
     if q == Query::Companies {
-        return companies::list(m, ctx, c);
+        let (title, limit, production, _) = land::header_limits(m, c)?;
+        return Ok(Snapshot::Companies(Box::new(CompanyMenu { title, limit, production, items: companies::list(m, ctx, c)?, destinations: Box::default() })));
     }
     let title = page_title(m, ctx, c, actor, q)?;
     let overextension =
@@ -507,9 +512,18 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
                 Ok(info)
             })
             .collect::<GResult<Box<[_]>>>()?;
+        let name = name(m, p)?;
+        if let Query::Recruit(kind) = q {
+            let Some(choice) = choices.first_mut().filter(|choice| choice.order.is_some()) else { continue };
+            detail = land::marker(m, c, p, kind, 0, &name, choice)?;
+        }
         if let Query::SpecialLand { kind, category } | Query::SpecialNavy { kind, category } = q {
             let Some(choice) = choices.first_mut().filter(|choice| choice.order.is_some()) else { continue };
-            detail = land::marker(m, c, p, kind, category, choice)?;
+            detail = land::marker(m, c, p, kind, category, &name, choice)?;
+        }
+        if let Query::Train(plan) = q {
+            let Some(choice) = choices.first_mut().filter(|choice| choice.order.is_some()) else { continue };
+            detail = templates::marker(m, c, actor, p, plan, &name, choice)?;
         }
         if q == Query::Flagship {
             let Some(duration) = flagship::marker(m, c, p, &mut choices[0])? else { continue };
@@ -521,7 +535,6 @@ pub(super) fn capture(m: &Memory, ctx: &World, actor: Tag, q: Query) -> GResult<
         let mut unrest_text = GameText::empty();
         let mut rebel_name = GameText::empty();
         let mut autonomy_tooltip = GameText::empty();
-        let name = name(m, p)?;
         if q == Query::Tab(Tab::Autonomy) {
             let mut base = p.base_unrest(m)?;
             UNREST.target().call(m, [p.addr(), output(&mut unrest), output(&mut base)])?;

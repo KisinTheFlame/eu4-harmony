@@ -188,22 +188,22 @@ impl Rules<'_> {
             p.call_frame = if !ally && self.target.overlord(m)? == tag { 3 } else { 2 };
         }
         row.controls.disabled = !p.can_call;
-        p.call_tip = formatting::native_frame(m, ROW_TIP, at, c"call_checkbox", p.call_frame)?;
+        p.call_tip = formatting::native_frame_trimmed(m, ROW_TIP, at, c"call_checkbox", p.call_frame)?;
         if !auto {
-            p.acceptance_tip = formatting::native(m, ROW_TIP, at, c"ai_accept")?;
+            p.acceptance_tip = formatting::native_trimmed(m, ROW_TIP, at, c"ai_accept")?;
         }
         if p.land {
             row.controls.disabled = false;
-            p.land_tip = formatting::native_frame(m, ROW_TIP, at, c"promise_land_checkbox", 1 + i32::from(promised))?;
+            p.land_tip = formatting::native_frame_trimmed(m, ROW_TIP, at, c"promise_land_checkbox", 1 + i32::from(promised))?;
             row.controls.disabled = !p.can_call;
         }
         if p.favors {
-            p.cost_tip = formatting::native(m, ROW_TIP, at, c"favors_cost")?;
+            p.cost_tip = formatting::native_trimmed(m, ROW_TIP, at, c"favors_cost")?;
         }
         if !ally {
             let coalition = Tag(m.u64(c.addr() + COALITION)?);
             if (coalition == d.sender || d.called.contains(&coalition)) && Tag(m.u64(self.target.addr() + COALITION)?) != d.sender {
-                p.coalition = Some(formatting::native(m, ROW_TIP, at, c"ai_coalition")?);
+                p.coalition = Some(formatting::native_trimmed(m, ROW_TIP, at, c"ai_coalition")?);
             }
         }
         Ok(p)
@@ -341,7 +341,7 @@ fn forces(m: &Memory, dialog: usize, allies: &[Tag], enemies: &[Tag]) -> GResult
             } else {
                 game_string::written(m, |s| COMPACT.target().call(m, [s, n, n]))?.1
             };
-            forces.push(Force { label, icon, value: text(value)?, tip: formatting::native(m, DIALOG_TIP, dialog, label)? });
+            forces.push(Force { label, icon, value: text(value)?, tip: formatting::native_trimmed(m, DIALOG_TIP, dialog, label)? });
         }
     }
     for offset in [ALLIES, ENEMIES] {

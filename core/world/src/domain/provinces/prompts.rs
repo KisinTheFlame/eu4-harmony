@@ -25,7 +25,7 @@ const PROVINCE_TC_INVESTMENTS_LOST: GameFunction<3> = GameFunction::at(0xb41aa0)
 const STATE_ABANDON_CORE_COST: GameFunction<3> = GameFunction::at(0x3f3f60);
 const STATE_CAPITAL: GameFunction<1> = GameFunction::at(0xabbd40);
 const FORMAT_PROVINCE_LIST: GameFunction<2> = GameFunction::at(0x423610);
-const PASHA_STATE_EFFECT: GameFunction<3> = GameFunction::at(0xac1580);
+pub(super) const PASHA_STATE_EFFECT: GameFunction<3> = GameFunction::at(0xac1580);
 const HOLY_ORDER_TYPE_TITLE: GameFunction<2> = GameFunction::at(0x7ef8d0);
 const BUILDING_BUILD_DAYS: GameFunction<3> = GameFunction::at(0x32a5f0);
 const BUILDING_MONTHLY_MAINT: GameFunction<4> = GameFunction::at(0xa1ea80);
@@ -636,7 +636,7 @@ pub(in crate::domain) fn edict(m: &Memory, area_name: &[u8], edict: Option<Edict
             )?
         }
     };
-    Ok(ConfirmPrompt::new(title, body))
+    Ok(ConfirmPrompt::viewport_half_origin(title, body))
 }
 
 pub(super) fn metropolitan(m: &Memory, effect: &[u8]) -> GResult<ConfirmPrompt> {

@@ -95,6 +95,7 @@ pub struct Affected {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OptionRow {
     pub term: Term,
+    pub focus_province: Option<crate::ProvinceId>,
     pub category: i32,
     pub name: GameText,
     pub score: i32,

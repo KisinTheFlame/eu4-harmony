@@ -149,3 +149,57 @@ fn closing_empire_view_also_hides_its_vote_box() {
     assert_eq!(m.u8(picker.at() + GuiWindow::OPEN).unwrap(), 0);
     assert_eq!(m.u8(owner.at() + 0x30).unwrap(), 0);
 }
+
+#[test]
+fn opening_strip_views_raises_top_level_roots_without_reparenting_child_subwindows() {
+    use eu4_harmony_core_native::{
+        objects::gui::window_gui,
+        points::register_checked,
+        test_image::{Image, Object},
+    };
+    extern "C" fn record_show(gui: usize) -> usize {
+        unsafe { *((gui - GuiWindow::GUI + GuiWindow::OPEN) as *mut u8) = 1 };
+        0
+    }
+    extern "C" fn record_raise(window: usize) -> usize {
+        unsafe { *((window + 8) as *mut u8) += 1 };
+        0
+    }
+    extern "C" fn find_subwindow(parent: usize, _: usize, _: usize) -> usize {
+        unsafe { *((parent + 16) as *const usize) }
+    }
+    let _guard = test_publication_lock();
+    register_checked(&crate::testing::declared());
+    let bus = panel_bus();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(1))).unwrap();
+    let image = Image::new();
+    let m = image.memory();
+    let _pass = panels::GuiPassGuard::enter(m, None);
+    let gui_vt = Object::new(window_gui::HIDE + 8)
+        .u64(window_gui::SHOW, record_show as *const () as usize as u64)
+        .u64(window_gui::HIDE, record_hide as *const () as usize as u64);
+    let win_vt = Object::new(GuiWindow::FIND_WINDOW + 8)
+        .u64(GuiWindow::RAISE_NODE, record_raise as *const () as usize as u64)
+        .u64(GuiWindow::FIND_WINDOW, find_subwindow as *const () as usize as u64);
+    let child = Object::new(0x120).u64(0, win_vt.at() as u64).u64(GuiWindow::GUI, gui_vt.at() as u64);
+    let blessings_root = Object::new(0x120).u64(0, win_vt.at() as u64).u64(16, child.at() as u64).u64(GuiWindow::GUI, gui_vt.at() as u64);
+    let blessings_owner = Object::new(0x40).u64(BLESSINGS.root, blessings_root.at() as u64);
+    set_view(m, blessings_owner.at(), BLESSINGS, true).unwrap();
+    assert_eq!(m.u8(blessings_root.at() + GuiWindow::OPEN).unwrap(), 1);
+    assert_eq!(m.u8(blessings_root.at() + 8).unwrap(), 1);
+
+    let history_root = Object::new(0x120).u64(0, win_vt.at() as u64).u64(GuiWindow::GUI, gui_vt.at() as u64);
+    let history_owner = Object::new(0x20).u64(COUNTRY_HISTORY.root, history_root.at() as u64);
+    set_view(m, history_owner.at(), COUNTRY_HISTORY, true).unwrap();
+    assert_eq!(m.u8(history_root.at() + GuiWindow::OPEN).unwrap(), 1);
+    assert_eq!(m.u8(history_root.at() + 8).unwrap(), 0);
+
+    let open_child = Local::Child {
+        parent: HostWindowId::from_addr(blessings_root.at()),
+        name: b"blessing_selection",
+        next: Subpanel::Open(HostWindowId::from_addr(child.at())),
+    };
+    open_child.apply(m, 1).unwrap();
+    assert_eq!(m.u8(child.at() + GuiWindow::OPEN).unwrap(), 1);
+    assert_eq!(m.u8(child.at() + 8).unwrap(), 0);
+}

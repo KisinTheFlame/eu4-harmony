@@ -183,8 +183,11 @@ pub(super) fn register(
             let changed = HOSTS.with_borrow_mut(|hosts| {
                 let Some(host) = hosts.get_mut(&live.query.view).filter(|h| h.live == live) else { return false };
                 host.display.local.apply(change);
-                if live.query.view == View::Province && host.display.local.buildings_button_synced {
-                    BUILDINGS_BUTTON_SYNCED_OWNER.set(Some(live.owner));
+                if live.query.view == View::Province {
+                    if host.display.local.buildings_button_synced {
+                        BUILDINGS_BUTTON_SYNCED_OWNER.set(Some(live.owner));
+                    }
+                    PRESERVED_PROVINCE_LOCAL.set(Some((live.owner, host.context.incarnation, host.display.local.preserved_across_close())));
                 }
                 true
             });

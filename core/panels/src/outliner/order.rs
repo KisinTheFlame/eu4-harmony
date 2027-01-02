@@ -20,9 +20,8 @@ struct History {
 impl History {
     fn next(root: PublicationRoot, enabled: Vec<OutlinerCategory>, estate_ids: &[Identity], relink: bool) -> Self {
         HISTORY.with_borrow(|history| {
-            let old = history.as_ref().filter(|h| h.root.incarnation == root.incarnation);
+            let old = if relink { None } else { history.as_ref().filter(|h| h.root.incarnation == root.incarnation) };
             let (headers, estates) = match old {
-                _ if relink => (enabled, Vec::new()),
                 Some(h) => {
                     let switched = h.root.viewer != root.viewer;
                     let keep_estates = enabled.contains(&OutlinerCategory::Estates)
@@ -41,6 +40,7 @@ pub(super) fn project(m: &Memory, owner: usize, list: usize, manager: usize, p: 
     let mut wanted = Vec::new();
     let mut history = None;
     if let Some(out) = p.outliner.as_deref() {
+        let relink = RELINK_PENDING.take();
         let mut enabled = Vec::new();
         for i in 0..0x1a {
             let at = owner + i * 0x28;
@@ -56,7 +56,7 @@ pub(super) fn project(m: &Memory, owner: usize, list: usize, manager: usize, p: 
             }
         }
         let estate_ids: Vec<Identity> = out.get(OutlinerCategory::Estates).rows.iter().map(|r| Identity::Item(r.key)).collect();
-        let mut next = History::next(p.root(), enabled, &estate_ids, RELINK_PENDING.take());
+        let mut next = History::next(p.root(), enabled, &estate_ids, relink);
         let previous = std::mem::take(&mut next.estates);
         for &category in &next.headers {
             let bucket = out.get(category);
@@ -74,7 +74,8 @@ pub(super) fn project(m: &Memory, owner: usize, list: usize, manager: usize, p: 
     } else if p.root().viewer.acting_country().is_none() {
         // An observer without a country has no published outliner. A missing
         // capture for a player, however, must not discard the last order.
-        history = Some(History::next(p.root(), Vec::new(), &[], false));
+        let relink = RELINK_PENDING.take();
+        history = Some(History::next(p.root(), Vec::new(), &[], relink));
     }
     rows::apply(m, owner, list, manager, p.root(), wanted)?;
     if history.is_some() {
@@ -98,7 +99,8 @@ fn retain_estates(previous: &[Identity], wanted: &mut [Desired<'_>]) {
 // The regular refresh short-circuits on the first changed province bucket.
 // It then processes the country buckets in the same pass. Later passes
 // append each newly populated bucket after the existing headers. A full
-// relink, by contrast, walks the configuration slots in order.
+// rebuild (`0x12905f0` -> `0x1290aa0` -> `0x128cd30`) empties all buckets
+// first and then runs the regular refresh from an empty header list.
 fn display_order(enabled: &[OutlinerCategory], mut previous: Vec<OutlinerCategory>, switched: bool, keep_estates: bool) -> Vec<OutlinerCategory> {
     use OutlinerCategory::*;
     const PROVINCE_PASS: &[OutlinerCategory] = &[
@@ -335,6 +337,16 @@ mod tests {
 
         let fresh = History::next(root(6, 6, 3), vec![Armies, Estates], &[estate(1)], false);
         assert_eq!(fresh.headers, vec![Armies, Estates]);
+
+        // `0x12905f0` empties all 26 buckets before calling `0x1290aa0` and
+        // jumping to `0x128cd30`, so a relink rebuilds from an empty header
+        // list via `display_order` rather than raw configuration slot order.
+        let spain = vec![ColonistsEnroute, BuildingConstructions, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Colonies, Estates];
+        let relinked = History::next(root(7, 6, 4), spain, &[estate(1)], true);
+        assert_eq!(
+            relinked.headers,
+            vec![Colonies, DiplomacyConstructions, MerchantConstructions, Armies, Navies, Estates, ColonistsEnroute, BuildingConstructions]
+        );
         super::super::reset();
     }
 }

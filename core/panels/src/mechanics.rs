@@ -133,6 +133,9 @@ fn set_view(m: &Memory, owner: usize, v: View, show: bool) -> Result<()> {
     if !show && v == CHINA {
         project::celestial::clear_shields(&pass, owner)?;
     }
+    if show && !matches!(v, PAPACY | COUNTRY_HISTORY) && m.u8(root + GuiWindow::OPEN)? == 0 {
+        pass.set(root, GuiWindow::RAISE_NODE, &[root])?;
+    }
     pass.window(root, show)?;
     if show && (v == BLESSINGS || v == PARLIAMENT || v == PAPACY) {
         let name: &[u8] = if v == BLESSINGS {
@@ -331,12 +334,7 @@ impl Local {
                 let pass = WidgetPass::new(m, &panels::uses_ordered_inputs);
                 let window = pass.subwindow(parent.addr(), name)?;
                 if window != 0 && (next.is_closed() || next.is_open(HostWindowId::from_addr(window))) {
-                    let show = !next.is_closed();
-                    let opening = show && m.u8(window + GuiWindow::OPEN)? == 0;
-                    pass.window(window, show)?;
-                    if opening {
-                        pass.set(window, GuiWindow::RAISE_NODE, &[window])?;
-                    }
+                    pass.window(window, !next.is_closed())?;
                 }
             }
             Self::Diplomacy(tag) => {

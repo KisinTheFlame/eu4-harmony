@@ -720,20 +720,163 @@ impl SpriteType {
 }
 
 native_object! {
-    /// Holder of pending diplomatic message icons (`InGameIdler::MESSAGE_ICON_HOLDER`).
+    /// Holder of top-bar alert banners and pending diplomatic message icons (`InGameIdler::MESSAGE_ICON_HOLDER`).
     pub struct MessageIconHolder {
+        /// Base horizontal offset of column 0 (`0xdf5a8d`, `0xdf5c89`).
+        base_x: i32 @ 0x00,
+        /// Base vertical offset of row 0 (`0xdf5a16`, `0xdf5c0b`).
+        base_y: i32 @ 0x04,
+        /// Count of currently active alert banners preceding diplomatic offer icons (`0xdf5bad`).
+        active_alerts: i32 @ 0x08,
+        /// Horizontal pixel stride per grid column (`0xdf5a87`, `0xdf5c83`).
+        stride_x: i32 @ 0x0c,
+        /// Maximum icons per row before wrapping (`0xdf5a0e`, `0xdf5c03`).
+        columns: i32 @ 0x10,
         /// Embedded doubly-linked list (`crate::objects::list`) of [`MessageIcon`] pointers.
         sub icons: PtrList<MessageIcon> @ 0x4c78,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AlertGridLayout {
+    base_x: i32,
+    base_y: i32,
+    stride_x: i32,
+    cols: i32,
+}
+
+#[derive(Clone, Copy)]
+struct AlertMotionSample {
+    x: f32,
+    y: f32,
+    vel_x: f32,
+    vel_y: f32,
+}
+
+impl AlertGridLayout {
+    #[inline]
+    fn slot_settled(self, index: i32, sample: AlertMotionSample) -> bool {
+        if index < 0 {
+            return true;
+        }
+        let tx = ((index % self.cols) * self.stride_x + self.base_x) as f32;
+        let ty = ((index / self.cols) * MessageIconHolder::ALERT_ROW_STRIDE_Y + self.base_y) as f32;
+        (sample.x - tx).abs() <= 0.5 && (sample.y - ty).abs() <= 0.5 && sample.vel_x.abs() <= 1e-4 && sample.vel_y.abs() <= 1e-4
+    }
+}
+
+impl MessageIconHolder {
+    pub const ALERT_SLOT_BASE: usize = 0x28;
+    pub const ALERT_COUNT: usize = 0x72;
+    pub const ALERT_STRIDE: usize = 0xa8;
+    pub const ALERT_ROW_STRIDE_Y: i32 = 0x33;
+    pub const ALERT_SLOT_Y: usize = 0x04;
+    pub const ALERT_SLOT_X: usize = 0x08;
+    pub const ALERT_SLOT_VEL_Y: usize = 0x0c;
+    pub const ALERT_SLOT_VEL_X: usize = 0x10;
+    pub const ALERT_SLOT_ORDER: usize = 0x14;
+    pub const ALERT_SLOT_WINDOW: usize = 0x20;
+    const MAX_ICONS: usize = 1024;
+
+    /// Whether every open alert banner (`0xdf59e0..0xdf5ba7`) and diplomatic
+    /// offer icon (`0xdf5bd0..0xdf5e60`) has finished its drop-in bounce and
+    /// horizontal slide to its grid target.
+    pub fn animations_settled(self, m: &Memory) -> Result<bool> {
+        let cols = self.columns(m)?;
+        if cols <= 0 {
+            return Ok(true);
+        }
+        let grid = AlertGridLayout { base_x: self.base_x(m)?, base_y: self.base_y(m)?, stride_x: self.stride_x(m)?, cols };
+        let base = self.addr() + Self::ALERT_SLOT_BASE;
+        for i in 0..Self::ALERT_COUNT {
+            let slot = base + i * Self::ALERT_STRIDE;
+            let win_addr = m.ptr(slot + Self::ALERT_SLOT_WINDOW)?;
+            let Some(win) = GuiWindow::from_addr(win_addr) else { continue };
+            if win.dead(m)? || !win.open(m)? {
+                continue;
+            }
+            let idx = m.i32(slot + Self::ALERT_SLOT_ORDER)?;
+            let sample = AlertMotionSample {
+                x: f32::from_bits(m.u32(slot + Self::ALERT_SLOT_X)?),
+                y: f32::from_bits(m.u32(slot + Self::ALERT_SLOT_Y)?),
+                vel_x: f32::from_bits(m.u32(slot + Self::ALERT_SLOT_VEL_X)?),
+                vel_y: f32::from_bits(m.u32(slot + Self::ALERT_SLOT_VEL_Y)?),
+            };
+            if !grid.slot_settled(idx, sample) {
+                return Ok(false);
+            }
+        }
+        let mut grid_index = self.active_alerts(m)?.max(0);
+        for icon in self.icons().read(m, Self::MAX_ICONS)? {
+            let done = icon.done(m)?;
+            if let Some(win) = icon.window(m)? {
+                let sample = AlertMotionSample { x: icon.x(m)?, y: icon.y(m)?, vel_x: icon.vel_x(m)?, vel_y: icon.vel_y(m)? };
+                if !win.dead(m)? && win.open(m)? && (done || !grid.slot_settled(grid_index, sample)) {
+                    return Ok(false);
+                }
+            }
+            if !done {
+                grid_index = grid_index.saturating_add(1);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Hash of live alert banner and diplomatic offer icon integer coordinates
+    /// and expiring-offer pulse alphas (`0x1080683`) used to detect visual
+    /// updates performed inside `CAlertManager::Update` (`0xdf5860`).
+    pub fn visual_motion_fingerprint(self, m: &Memory) -> Result<u64> {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        };
+        let base = self.addr() + Self::ALERT_SLOT_BASE;
+        for i in 0..Self::ALERT_COUNT {
+            let slot = base + i * Self::ALERT_STRIDE;
+            let win = m.ptr(slot + Self::ALERT_SLOT_WINDOW)?;
+            if win == 0 {
+                continue;
+            }
+            let x = f32::from_bits(m.u32(slot + Self::ALERT_SLOT_X)?) as i32;
+            let y = f32::from_bits(m.u32(slot + Self::ALERT_SLOT_Y)?) as i32;
+            mix(i as u64);
+            mix(win as u64);
+            mix((x as u32 as u64) | ((y as u32 as u64) << 32));
+        }
+        for icon in self.icons().read(m, Self::MAX_ICONS)? {
+            let win = icon.window(m)?.map_or(0, GuiWindow::addr);
+            let x = icon.x(m)? as i32;
+            let y = icon.y(m)? as i32;
+            mix(icon.addr() as u64);
+            mix(win as u64);
+            mix((x as u32 as u64) | ((y as u32 as u64) << 32));
+            mix(u64::from(icon.pulse_alpha(m)?.to_bits()));
+            mix(u64::from(icon.done(m)?));
+        }
+        Ok(h)
     }
 }
 
 native_object! {
     /// A diplomatic message icon shown until clicked to open its [`GuiDialog`].
     pub struct MessageIcon {
+        /// Current animated Y position (`0xdf5c17`, `0xdf5dc4`).
+        y: f32 @ 0x04,
+        /// Current animated X position (`0xdf5c98`, `0xdf5db9`).
+        x: f32 @ 0x08,
+        /// Vertical drop/bounce velocity (`0xdf5c3e`).
+        vel_y: f32 @ 0x0c,
+        /// Horizontal slide velocity (`0xdf5cf4`).
+        vel_x: f32 @ 0x10,
+        /// Owned `diplomessageicon_entry_window` (`0xdf5dae`).
+        window: Option<GuiWindow> @ 0x18,
         /// Dialog opened when clicked (null once opened).
         dialog: Option<GuiDialog> @ 0x20,
         /// Nonzero once finished and ready to be removed.
         mut done: bool @ 0x140,
+        /// Expiring-offer pulse alpha applied to button overlays (`0x1080683`).
+        pulse_alpha: f32 @ 0x154,
     }
 }
 
@@ -1298,8 +1441,39 @@ pub fn points() -> Vec<Point> {
         Point::method(classes::EDITOR, GuiEditor::CARET_MOVED, EDITOR_CARET_MOVED, "editor caret moved method"),
         // Offers (docs/game/diplomacy/questions-and-offers.md). Switching map modes
         // hides every message icon.
+        Point::keep(0x8153b2usize, "49 8b 85 e0 12 00 00 80 b8 bd 00 00 00 00 75 0c", "alert manager update blocker")
+            .uses(&[super::InGameIdler::ALERT_BLOCKER, super::InGameIdler::ALERT_BLOCKER_ACTIVE]),
         Point::keep(0x8221aausize, "48 8b 9e 00 14 00 00 48 8b 9b 78 4c 00 00", "message icons")
             .uses(&[super::InGameIdler::MESSAGE_ICON_HOLDER, MessageIconHolder::ICONS]),
+        Point::keep(0xdf5975usize, "4d 8d 54 24 28 4c 89 95 90 02 00 00", "alert slot array base").uses(&[MessageIconHolder::ALERT_SLOT_BASE, 0x290]),
+        Point::keep(0xdf59e0usize, "4e 8b 4c 13 20 4d 85 c9 0f 84 ab 01 00 00 f3 42 0f 10 44 13 0c", "alert slot window and vertical velocity")
+            .uses(&[MessageIconHolder::ALERT_SLOT_WINDOW, MessageIconHolder::ALERT_SLOT_VEL_Y]),
+        Point::keep(
+            0xdf5a05usize,
+            "46 8b 44 13 14 41 8b c0 99 41 f7 7c 24 10 6b c8 33 41 03 4c 24 04 66 0f 6e d9 0f 5b db f3 42 0f 10 4c 13 04",
+            "alert slot row layout and Y position",
+        )
+        .uses(&[
+            MessageIconHolder::ALERT_SLOT_ORDER,
+            MessageIconHolder::COLUMNS,
+            MessageIconHolder::ALERT_ROW_STRIDE_Y as usize,
+            MessageIconHolder::BASE_Y,
+            MessageIconHolder::ALERT_SLOT_Y,
+        ]),
+        Point::keep(
+            0xdf5a7eusize,
+            "41 8b c0 99 41 f7 7c 24 10 41 0f af 54 24 0c 41 03 14 24 66 0f 6e e2 0f 5b e4 f3 42 0f 10 6c 13 08",
+            "alert slot column layout and X position",
+        )
+        .uses(&[MessageIconHolder::COLUMNS, MessageIconHolder::STRIDE_X, MessageIconHolder::ALERT_SLOT_X]),
+        Point::keep(0xdf5adeusize, "f3 42 0f 11 4c 13 10", "alert slot horizontal velocity").uses(&[MessageIconHolder::ALERT_SLOT_VEL_X]),
+        Point::keep(0xdf5badusize, "41 8b 7c 24 08", "active alert count before offer icons").uses(&[MessageIconHolder::ACTIVE_ALERTS]),
+        Point::keep(0xdf5c17usize, "41 0f 2f 40 04", "offer icon Y position").uses(&[MessageIcon::Y]),
+        Point::keep(0xdf5c3eusize, "f3 0f 10 40 0c", "offer icon vertical velocity").uses(&[MessageIcon::VEL_Y]),
+        Point::keep(0xdf5c98usize, "f3 0f 10 4a 08", "offer icon X position").uses(&[MessageIcon::X]),
+        Point::keep(0xdf5cf4usize, "f3 0f 11 40 10", "offer icon horizontal velocity").uses(&[MessageIcon::VEL_X]),
+        Point::keep(0xdf5daeusize, "48 8b 4a 18", "offer icon window").uses(&[MessageIcon::WINDOW]),
+        Point::keep(0x1080683usize, "f3 0f 11 83 54 01 00 00", "offer icon expiring pulse alpha").uses(&[MessageIcon::PULSE_ALPHA]),
         // A clicked icon hands its dialog to the open dialogs and is done.
         Point::keep(0x10807a6usize, "48 8b 89 00 1e 00 00 e8 5e c5 66 ff 48 c7 43 20 00 00 00 00 c6 83 40 01 00 00 01", "message icon clicked")
             .uses(&[MessageIcon::DIALOG, MessageIcon::DONE]),

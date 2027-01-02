@@ -124,6 +124,7 @@ fn wire_all() {
             prepare_scene_for_wheel: interface::window_ordering::prepare_scene_for_wheel,
             hit_list_top_owner: interface::window_ordering::hit_list_top_owner,
             hit_list_any_owner_at: interface::window_ordering::hit_list_any_owner_at,
+            managed_tooltip: interface::managed_tooltip,
             interact: |m, idler, alerts| interface::interact(m, idler, framework_ui::modal(), alerts),
             reserve_input: interface::reserve_input,
             close_extension_panels: interface::windows::close_extension_panels,
@@ -164,6 +165,9 @@ fn wire_all() {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
             base::guarded("font pages", text::unicode::grow_pages);
+            base::guarded("post-session map names", || {
+                render::drawing::flush_pending_map_names_rebuild_outside_session(&native::hooked_memory());
+            });
             base::guarded("game settings vsync sync", render::vsync::flush_game_settings_save);
             text::unicode::log_once();
             safe_point::main_menu_frame(frontend);
