@@ -71,7 +71,7 @@ native_object! {
     /// A diplomatic action (`CDiplomaticAction`), the base of every kind, whoever
     /// makes it: the player's own, which diplomacy sends, and one made to the
     /// player, an offer, which the country it is made to keeps
-    /// ([`super::DiplomacyDialog`]).
+    /// ([`crate::objects::DiplomacyDialog`]).
     pub struct DiplomaticAction {
         /// Persistent object type ID (`u32`, [`Self::TYPE_ACTION`] for an action).
         object_type: u32 @ 0x08,
@@ -152,7 +152,7 @@ native_object! {
 native_object! {
     /// Outgoing diplomacy send window (default diplomacy window / declare war window).
     ///
-    /// Distinct from incoming offer dialogs ([`super::DiplomacyDialog`], action at `+0x238`).
+    /// Distinct from incoming offer dialogs ([`crate::objects::DiplomacyDialog`], action at `+0x238`).
     /// `SIZE` covers the prefix read by the declare-war ally-call check.
     pub struct SendDiplomacyWindow (size = 0x1c8) {
         /// Action being sent (`DiplomaticAction*`).

@@ -169,10 +169,126 @@ fields = [
     }
 
     #[test]
+    fn rejects_invalid_vtable_slot0_duplicate_ghidra_names_and_bad_idents() {
+        let slot0_non_vtable = r#"
+[vtables.A]
+slots = [{ offset = 0x00, name = "dtor" }]
+[structs.A]
+size = 0x10
+vtable = "A"
+fields = [{ offset = 0x00, name = "header", kind = "ro", type = "u64" }]
+"#;
+        assert!(SchemaBundle::parse_files(&[(String::from("a"), slot0_non_vtable.into())])
+            .unwrap_err()
+            .contains("binds vtable at +0x00, conflicting with field"));
+
+        let slot0_bad_type = r#"
+[vtables.A]
+slots = [{ offset = 0x00, name = "dtor" }]
+[structs.A]
+size = 0x10
+vtable = "A"
+fields = [{ offset = 0x00, name = "vtable", kind = "ro", type = "u64", ghidra_type = "u64" }]
+"#;
+        assert!(SchemaBundle::parse_files(&[(String::from("a"), slot0_bad_type.into())]).unwrap_err().contains("remove conflicting ghidra_type"));
+
+        let dup_ghidra = r#"
+[structs.A]
+size = 0x10
+fields = [
+    { offset = 0x00, name = "a", kind = "ro", type = "u32", ghidra_name = "same" },
+    { offset = 0x04, name = "b", kind = "ro", type = "u32", ghidra_name = "same" },
+]
+"#;
+        assert!(SchemaBundle::parse_files(&[(String::from("a"), dup_ghidra.into())]).unwrap_err().contains("duplicate Ghidra field name"));
+
+        let reserved_ident = "[structs.A]\nsize = 0x08\nfields = [{ offset = 0x00, name = \"crate\", kind = \"ro\", type = \"u32\" }]\n";
+        let reserved_err = SchemaBundle::parse_files(&[(String::from("a"), reserved_ident.into())]).unwrap_err();
+        assert!(reserved_err.contains("reserved") || reserved_err.contains("cannot"), "{reserved_err}");
+
+        let zero_size_rust = "[structs.A]\nsize = 0\nfields = []\n";
+        let zero_err = SchemaBundle::parse_files(&[(String::from("a"), zero_size_rust.into())]).unwrap_err();
+        assert!(zero_err.contains("size"), "{zero_err}");
+    }
+
+    #[test]
+    fn codegen_handles_common_reexports_and_cfg_scoped_imports() {
+        let common = r#"
+[structs.MemoryStream]
+size = 0x10
+fields = [{ offset = 0x00, name = "flag", kind = "ro", type = "u32" }]
+"#;
+        let sample = r#"
+[structs.Extra]
+size = 0x08
+fields = [{ offset = 0x00, name = "x", kind = "ro", type = "u32" }]
+
+[structs.Holder]
+size = 0x20
+fields = [
+    { offset = 0x00, name = "stream", kind = "ro", type = "Option<MemoryStream>" },
+    { offset = 0x08, name = "dev_only", kind = "ro", type = "Option<Extra>", cfg = "feature = \"dev\"" },
+]
+"#;
+        let extra_mod = r#"
+[structs.Other]
+size = 0x10
+fields = [
+    { offset = 0x00, name = "dev_extra", kind = "ro", type = "Option<Extra>", cfg = "feature = \"dev\"" },
+]
+"#;
+        let bundle = SchemaBundle::parse_files(&[
+            (String::from("common"), common.into()),
+            (String::from("sample"), sample.into()),
+            (String::from("other"), extra_mod.into()),
+        ])
+        .expect("parse");
+        let rendered = codegen::render_generated_files(&bundle);
+        assert!(rendered["sample.rs"].contains("use crate::objects::MemoryStream;"), "{}", rendered["sample.rs"]);
+        assert!(!rendered["sample.rs"].contains("objects::common::"), "common types should be imported from crate::objects::<Name>: {}", rendered["sample.rs"]);
+        assert!(rendered["other.rs"].contains("#[cfg(feature = \"dev\")]\nuse crate::objects::sample::Extra;"), "{}", rendered["other.rs"]);
+    }
+
+    #[test]
     fn repo_schema_is_valid_and_generated_code_is_in_sync() {
         let root = repo();
-        if let Some(bundle) = SchemaBundle::load(&root).expect("docs/game/schema/*.toml must parse and validate cleanly") {
-            codegen::check_generated_sync(&root, &bundle).expect("generated native objects must match docs/game/schema/");
+        let bundle =
+            SchemaBundle::load(&root).expect("docs/game/schema/*.toml must parse and validate cleanly").expect("expected docs/game/schema/*.toml to exist");
+        codegen::check_generated_sync(&root, &bundle).expect("generated native objects must match docs/game/schema/");
+    }
+
+    #[test]
+    #[ignore = "needs the installed game"]
+    fn schema_vtables_match_installed_game() {
+        let root = repo();
+        let bundle = SchemaBundle::load(&root).expect("docs/game/schema/*.toml must parse").expect("expected docs/game/schema/*.toml");
+        let game = crate::game::dir().expect("installed EU4 folder");
+        let exe_path = game.join("eu4.exe");
+        let bytes = std::fs::read(&exe_path).expect("read eu4.exe");
+        let pe = eu4_harmony_analysis::PeImage::from_file(bytes).expect("parse eu4.exe");
+        let (image_base, _) = crate::decompile::read_pe_image_bounds(&exe_path).expect("PE image base");
+
+        let mut mismatches = Vec::new();
+        for vt in bundle.vtables.values() {
+            let Some(vt_rva) = vt.rva else { continue };
+            for slot in &vt.slots {
+                let Some(expected_fn_rva) = slot.rva else { continue };
+                let slot_rva = u32::try_from(vt_rva + slot.offset as u64).expect("slot RVA u32");
+                match pe.at(slot_rva, 8) {
+                    Some(raw) => {
+                        let ptr = u64::from_le_bytes(raw.try_into().unwrap());
+                        let actual_rva = ptr.wrapping_sub(image_base);
+                        if actual_rva != expected_fn_rva {
+                            mismatches.push(format!(
+                                "[vtables.{}].{} (+{:#x} @ {:#x}): expected {expected_fn_rva:#x}, eu4.exe has {actual_rva:#x}",
+                                vt.name, slot.name, slot.offset, slot_rva
+                            ));
+                        }
+                    }
+                    None => mismatches.push(format!("[vtables.{}].{} (+{:#x}): slot RVA {slot_rva:#x} out of bounds", vt.name, slot.name, slot.offset)),
+                }
+            }
         }
+        assert!(mismatches.is_empty(), "schema vtable slot RVA mismatches against eu4.exe:\n  {}", mismatches.join("\n  "));
     }
 }

@@ -135,6 +135,7 @@ impl SchemaBundle {
         let mut all_type_names: BTreeSet<String> = BTreeSet::new();
 
         for (module, text) in files {
+            validate_rust_module_name(module)?;
             let src_label = format!("{SCHEMA_DIR}/{module}.toml");
             file_names.push(module.clone());
             let root: toml::Table = text.parse().map_err(|e| format!("{src_label}: {e}"))?;
@@ -253,7 +254,7 @@ impl SchemaBundle {
                                 return Err(format!("{src_label}: [vtables.{name}].slots[{idx}] must specify exactly one of `slot` or `offset`"));
                             }
                         };
-                        if offset + PTR_SIZE > MAX_TYPE_BYTES {
+                        if offset.checked_add(PTR_SIZE).is_none_or(|end| end > MAX_TYPE_BYTES) {
                             return Err(format!("{src_label}: [vtables.{name}].slots[{idx}] offset {offset:#x} exceeds maximum"));
                         }
                         if !seen_offsets.insert(offset) {
@@ -322,6 +323,12 @@ impl SchemaBundle {
                         None => false,
                         Some(v) => v.as_bool().ok_or_else(|| format!("{src_label}: [structs.{name}].analysis_only must be a bool"))?,
                     };
+                    if !analysis_only {
+                        validate_rust_struct_name(name, &format!("{src_label}: [structs.{name}]"))?;
+                        if size == Some(0) {
+                            return Err(format!("{src_label}: [structs.{name}].size must be >= 1 for non-analysis_only structs"));
+                        }
+                    }
 
                     let mut fields = Vec::new();
                     if let Some(arr) = tbl.get("fields") {
@@ -357,10 +364,21 @@ impl SchemaBundle {
                             let offset = offset_i as usize;
                             let offset_expr = match ftbl.get("offset_expr") {
                                 None => None,
-                                Some(v) => Some(v.as_str().ok_or_else(|| format!("{ctx}.offset_expr must be a string"))?.to_string()),
+                                Some(v) => {
+                                    let s = v.as_str().ok_or_else(|| format!("{ctx}.offset_expr must be a string"))?.trim();
+                                    if s.is_empty() {
+                                        return Err(format!("{ctx}.offset_expr must not be empty"));
+                                    }
+                                    Some(s.to_string())
+                                }
                             };
                             let fname = ftbl.get("name").and_then(toml::Value::as_str).ok_or_else(|| format!("{ctx} needs string name"))?;
-                            validate_rust_ident(fname, &ctx)?;
+                            let field_analysis_only = match ftbl.get("analysis_only") {
+                                None => false,
+                                Some(v) => v.as_bool().ok_or_else(|| format!("{ctx}.analysis_only must be a bool"))?,
+                            };
+                            let is_analysis_only = analysis_only || field_analysis_only;
+                            validate_field_ident(fname, is_analysis_only, &ctx)?;
                             if !seen_names.insert(fname.to_string()) {
                                 return Err(format!("{src_label}: [structs.{name}] has duplicate field name {fname:?}"));
                             }
@@ -368,11 +386,6 @@ impl SchemaBundle {
                                 None => FieldKind::ReadOnly,
                                 Some(v) => FieldKind::parse(v.as_str().ok_or_else(|| format!("{ctx}.kind must be a string"))?, &ctx)?,
                             };
-                            let field_analysis_only = match ftbl.get("analysis_only") {
-                                None => false,
-                                Some(v) => v.as_bool().ok_or_else(|| format!("{ctx}.analysis_only must be a bool"))?,
-                            };
-                            let is_analysis_only = analysis_only || field_analysis_only;
                             if !is_analysis_only && !seen_rust_offsets.insert(offset) {
                                 return Err(format!("{src_label}: [structs.{name}] has duplicate Rust field offset {offset:#x}"));
                             }
@@ -412,12 +425,24 @@ impl SchemaBundle {
                             };
                             let cfg = match ftbl.get("cfg") {
                                 None => None,
-                                Some(v) => Some(v.as_str().ok_or_else(|| format!("{ctx}.cfg must be a string"))?.to_string()),
+                                Some(v) => {
+                                    let s = v.as_str().ok_or_else(|| format!("{ctx}.cfg must be a string"))?.trim();
+                                    if s.is_empty() {
+                                        return Err(format!("{ctx}.cfg must not be empty"));
+                                    }
+                                    Some(s.to_string())
+                                }
                             };
                             let ghidra_omit = match ftbl.get("ghidra_omit") {
                                 None => false,
                                 Some(v) => v.as_bool().ok_or_else(|| format!("{ctx}.ghidra_omit must be a bool"))?,
                             };
+                            if ghidra_omit && is_analysis_only {
+                                return Err(format!("{ctx}: analysis_only and ghidra_omit cannot both be true"));
+                            }
+                            if ghidra_omit && (ghidra_type.is_some() || ghidra_name.is_some()) {
+                                return Err(format!("{ctx}: ghidra_omit cannot be combined with ghidra_type or ghidra_name"));
+                            }
                             fields.push(SchemaField {
                                 offset,
                                 offset_expr,
@@ -472,7 +497,8 @@ impl SchemaBundle {
             };
 
             let mut wfields: Vec<WireField> = Vec::new();
-            let mut has_offset_zero = false;
+            let mut seen_ghidra_names: BTreeSet<String> = BTreeSet::new();
+            let mut has_vtable_at_zero = false;
             for f in &st.fields {
                 if f.ghidra_omit {
                     continue;
@@ -482,7 +508,16 @@ impl SchemaBundle {
                     Some(n) => n.clone(),
                     None => to_c_field_name(&f.name, &ctx)?,
                 };
-                let wty = if f.offset == 0 && gname == "vtable" && vtable_ptr_type.is_some() && f.ghidra_type.is_none() {
+                if f.offset == 0 && vtable_ptr_type.is_some() {
+                    if gname != "vtable" {
+                        return Err(format!("{ctx}: struct {name} binds vtable at +0x00, conflicting with field {gname:?} at +0x00"));
+                    }
+                    if f.ghidra_type.is_some() {
+                        return Err(format!("{ctx}: struct {name} binds vtable at +0x00; remove conflicting ghidra_type on field \"vtable\""));
+                    }
+                }
+                let wty = if f.offset == 0 && gname == "vtable" && vtable_ptr_type.is_some() {
+                    has_vtable_at_zero = true;
                     vtable_ptr_type.clone()
                 } else if let Some(gt) = &f.ghidra_type {
                     Some(parse_type_expr(gt).map_err(|e| format!("{ctx}.ghidra_type: {e}"))?)
@@ -498,14 +533,20 @@ impl SchemaBundle {
                     }
                 };
                 let Some(ty) = wty else { continue };
-                if f.offset == 0 {
-                    has_offset_zero = true;
+                if !seen_ghidra_names.insert(gname.clone()) {
+                    return Err(format!("{ctx}: duplicate Ghidra field name {gname:?} in struct {name}"));
                 }
                 let comment = f.comment.clone().or_else(|| f.doc.as_deref().and_then(first_doc_line));
                 wfields.push(WireField { offset: f.offset, name: gname, ty, comment });
             }
             if let Some(vt_ty) = vtable_ptr_type {
-                if !has_offset_zero {
+                if !has_vtable_at_zero {
+                    if !seen_ghidra_names.insert(String::from("vtable")) {
+                        return Err(format!(
+                            "{SCHEMA_DIR}/{}.toml: [structs.{name}]: auto-inserted +0x00 \"vtable\" collides with another field named \"vtable\"",
+                            st.module
+                        ));
+                    }
                     wfields.insert(0, WireField { offset: 0, name: String::from("vtable"), ty: vt_ty, comment: None });
                 }
             }
@@ -560,7 +601,7 @@ impl SchemaBundle {
             let raw = &raw_structs[&name];
             let mut fields = raw.fields.clone();
             fields.sort_by_key(|f| f.offset);
-            let mut spans: Vec<(usize, usize, &str)> = Vec::with_capacity(fields.len());
+            let mut furthest: Option<(usize, usize, &str)> = None;
             let mut max_end = 0usize;
             for f in &fields {
                 validate_type_well_formed(&f.ty, &size_cache, &format!("struct {name}.{}", f.name))?;
@@ -574,7 +615,7 @@ impl SchemaBundle {
                     layout_errors.push(format!("schema: struct {name}.{} end ({end:#x}) exceeds maximum {MAX_TYPE_BYTES:#x}", f.name));
                     continue;
                 }
-                if let Some(&(prev_start, prev_end, prev_name)) = spans.last() {
+                if let Some((prev_start, prev_end, prev_name)) = furthest {
                     if f.offset < prev_end {
                         layout_errors.push(format!(
                             "schema: struct {name} fields {prev_name:?} ({prev_start:#x}..{prev_end:#x}) and {:?} ({:#x}..{end:#x}) overlap",
@@ -582,7 +623,9 @@ impl SchemaBundle {
                         ));
                     }
                 }
-                spans.push((f.offset, end, &f.name));
+                if furthest.is_none_or(|(_, prev_end, _)| end > prev_end) {
+                    furthest = Some((f.offset, end, &f.name));
+                }
                 max_end = max_end.max(end);
             }
             let final_size = match raw.explicit_size {
@@ -688,6 +731,18 @@ impl SchemaBundle {
         }
         functions.sort_by_key(|f| f.rva);
 
+        // Validate vtable slot RVAs never collide with data RVAs ([globals] / [vtables]).
+        let data_rvas: BTreeSet<u64> = globals.iter().map(|g| g.rva).chain(wire_vtables.iter().filter_map(|v| v.rva)).collect();
+        for vt in schema_vtables.values() {
+            for slot in &vt.slots {
+                if let Some(rva) = slot.rva {
+                    if data_rvas.contains(&rva) {
+                        return Err(format!("{SCHEMA_DIR}/{}.toml: [vtables.{}].{} rva {rva:#x} collides with a data RVA", vt.module, vt.name, slot.name));
+                    }
+                }
+            }
+        }
+
         let mut overlay = WireOverlay { hash: String::new(), enums, structs, typedefs, vtables: wire_vtables, globals, functions };
         let canonical = serde_json::to_string(&overlay).map_err(|e| format!("failed serializing schema overlay: {e}"))?;
         let mut hasher = crate::saves::Sha256::new();
@@ -717,22 +772,27 @@ pub fn rust_type_to_wire(raw: &str, ctx: &str) -> Result<WireType> {
         let inner_ty = rust_type_to_wire(inner, ctx)?;
         return Ok(WireType::Pointer { inner: Box::new(inner_ty) });
     }
-    if strip_generic(s, "PtrVec").is_some() || strip_generic(s, "ValVec").is_some() || strip_generic(s, "StructVec").is_some() {
+    if let Some(inner) = strip_generic(s, "PtrVec").or_else(|| strip_generic(s, "ValVec")).or_else(|| strip_generic(s, "StructVec")) {
+        let _ = rust_type_to_wire(inner, ctx)?;
         return Ok(WireType::Named { name: String::from("RawVec") });
     }
-    if strip_generic(s, "PtrList").is_some() || strip_generic(s, "ValList").is_some() {
+    if let Some(inner) = strip_generic(s, "PtrList").or_else(|| strip_generic(s, "ValList")) {
+        let _ = rust_type_to_wire(inner, ctx)?;
         return Ok(WireType::Named { name: String::from("List") });
     }
-    if strip_generic(s, "PtrCArray").is_some() {
+    if let Some(inner) = strip_generic(s, "PtrCArray") {
+        let _ = rust_type_to_wire(inner, ctx)?;
         return Ok(WireType::Named { name: String::from("RawCArray") });
     }
-    if strip_generic(s, "PtrTree").is_some() {
+    if let Some(inner) = strip_generic(s, "PtrTree") {
+        let _ = rust_type_to_wire(inner, ctx)?;
         return Ok(WireType::Named { name: String::from("StdMap") });
     }
     if let Some(args) = strip_generic(s, "InlineArray") {
         let (elem_str, count_str) = split_top_level_comma(args).ok_or_else(|| format!("{ctx}: invalid InlineArray type {s:?}"))?;
         let elem = rust_type_to_wire(elem_str.trim(), ctx)?;
-        let count: usize = count_str.trim().parse().map_err(|_| format!("{ctx}: InlineArray length must be an integer literal in {s:?}"))?;
+        let count: usize =
+            types::parse_int_literal(count_str.trim()).ok_or_else(|| format!("{ctx}: InlineArray length must be an integer literal in {s:?}"))?;
         if count == 0 || count > MAX_TYPE_BYTES {
             return Err(format!("{ctx}: InlineArray length {count} out of range"));
         }
@@ -744,7 +804,21 @@ pub fn rust_type_to_wire(raw: &str, ctx: &str) -> Result<WireType> {
 
 pub(crate) fn strip_generic<'a>(s: &'a str, wrapper: &str) -> Option<&'a str> {
     let rest = s.strip_prefix(wrapper)?.strip_prefix('<')?;
-    rest.strip_suffix('>')
+    let inner = rest.strip_suffix('>')?;
+    let mut depth = 0usize;
+    for ch in inner.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    (depth == 0 && !inner.trim().is_empty()).then_some(inner)
 }
 
 pub(crate) fn split_top_level_comma(s: &str) -> Option<(&str, &str)> {
@@ -760,11 +834,35 @@ pub(crate) fn split_top_level_comma(s: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn validate_rust_ident(name: &str, ctx: &str) -> Result<()> {
+const NON_RAW_RUST_KEYWORDS: &[&str] = &["crate", "self", "Self", "super"];
+
+fn validate_field_ident(name: &str, analysis_only: bool, ctx: &str) -> Result<()> {
     let bytes = name.as_bytes();
     let ok = !bytes.is_empty() && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') && bytes.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_');
-    if !ok {
+    if !ok || name == "_" {
         return Err(format!("{ctx}: {name:?} is not a valid field identifier"));
+    }
+    if !analysis_only && NON_RAW_RUST_KEYWORDS.contains(&name) {
+        return Err(format!("{ctx}: {name:?} cannot be used as a Rust field identifier"));
+    }
+    Ok(())
+}
+
+fn validate_rust_module_name(name: &str) -> Result<()> {
+    let bytes = name.as_bytes();
+    let ok = !bytes.is_empty()
+        && name != "_"
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_');
+    if !ok || NON_RAW_RUST_KEYWORDS.contains(&name) || super::codegen::is_rust_keyword(name) {
+        return Err(format!("{SCHEMA_DIR}/{name}.toml: filename stem {name:?} is not a valid Rust module name"));
+    }
+    Ok(())
+}
+
+fn validate_rust_struct_name(name: &str, ctx: &str) -> Result<()> {
+    if name == "_" || NON_RAW_RUST_KEYWORDS.contains(&name) || super::codegen::is_rust_keyword(name) {
+        return Err(format!("{ctx}: {name:?} is a reserved Rust keyword"));
     }
     Ok(())
 }

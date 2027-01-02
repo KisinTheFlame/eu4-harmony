@@ -3,7 +3,7 @@ use crate::objects::text::GraphicalMap;
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
-    /// The global application singleton (`CEU4Application`, at [`globals::APP`]).
+    /// The global application singleton (`CEU4Application`, at [`crate::objects::application::globals::APP`]).
     pub struct Application {
         /// Nonzero when an idler switch is pending on the next frame.
         switch_pending: bool @ 0x48,

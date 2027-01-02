@@ -17,9 +17,9 @@ fields = [
 [structs.AiKing]
 doc = "Top-level country AI controller (`CAIKing`)."
 fields = [
-  { offset = 0x40, name = "children", kind = "addr", cfg = "feature = \"dev\"", doc = "Working child agents (`list` of agent pointers)." },
-  { offset = 0xac8, name = "retired", kind = "addr", doc = "Agents retired since the last update (`list` of agent pointers)." },
-  { offset = 0xc50, name = "agents", kind = "addr", doc = "Agents started by this king (`list` of agent pointers)." },
+  { offset = 0x40, name = "children", kind = "addr", ghidra_type = "List", cfg = "feature = \"dev\"", doc = "Working child agents (`list` of agent pointers)." },
+  { offset = 0xac8, name = "retired", kind = "addr", ghidra_type = "List", doc = "Agents retired since the last update (`list` of agent pointers)." },
+  { offset = 0xc50, name = "agents", kind = "addr", ghidra_type = "List", doc = "Agents started by this king (`list` of agent pointers)." },
 ]
 
 [structs.Battle]
@@ -158,9 +158,9 @@ fields = [
 doc = "Embedded country modifier cache (`CCountryModifiers`, at `country + 0x28c8`,\ninside [`CountryCachedData::MODIFIERS`])."
 fields = [
   { offset = 0x00, name = "state", type = "i32", doc = "Calculation state (`i32`: `0` empty/reset, `1` calculating, `2` ready)." },
-  { offset = 0x08, name = "own", kind = "sub", type = "ModifierSet", doc = "Primary embedded modifier set (`CModifierSet`)." },
-  { offset = 0x2f08, name = "legitimacy_effects", kind = "sub", type = "ModifierSet", ghidra_type = "u8[0xc0]", doc = "Legitimacy effects modifier set (`CModifierSet`)." },
-  { offset = 0x2fc8, name = "legitimacy_effects_second", kind = "sub", type = "ModifierSet", ghidra_type = "u8[0xc0]", doc = "Secondary legitimacy effects modifier set for low republican tradition (`CModifierSet`)." },
+  { offset = 0x08, name = "own", kind = "sub", type = "ModifierSet", ghidra_type = "CModifierSetBase", doc = "Primary embedded modifier set (`CModifierSet`)." },
+  { offset = 0x2f08, name = "legitimacy_effects", kind = "sub", type = "ModifierSet", ghidra_type = "CModifierSetBase", doc = "Legitimacy effects modifier set (`CModifierSet`)." },
+  { offset = 0x2fc8, name = "legitimacy_effects_second", kind = "sub", type = "ModifierSet", ghidra_type = "CModifierSetBase", doc = "Secondary legitimacy effects modifier set for low republican tradition (`CModifierSet`)." },
   { offset = 0x6440, name = "copies", kind = "sub", type = "PtrVec<ModifierSet>", doc = "Copied modifier sets added to [`Self::OWN`] (`std::vector<CModifierSet*>`)." },
 ]
 
@@ -315,7 +315,7 @@ doc = "A religion (`CReligion`, pointed to by [`Country::STATE_RELIGION`] and [`
 fields = [
   { offset = 0x70, name = "index", type = "i32", doc = "One-based index among religions (`i32`)." },
   { offset = 0xd0, name = "token", type = "u32", doc = "Save/script token ID (`u32`)." },
-  { offset = 0x578, name = "papacy", type = "usize", doc = "Papacy object pointer (`0` for religions without one)." },
+  { offset = 0x578, name = "papacy", type = "usize", ghidra_type = "void*", doc = "Papacy object pointer (`0` for religions without one)." },
 ]
 
 [structs.ReligionDatabase]
@@ -388,14 +388,14 @@ fields = [
 doc = "An army or fleet (`CUnit`)."
 fields = [
   { offset = 0x00, name = "vtable", type = "void*", analysis_only = true },
-  { offset = 0x10, name = "id_holder", kind = "addr", doc = "Embedded ID holder registered in the game's ID lookup table." },
+  { offset = 0x10, name = "id_holder", kind = "addr", ghidra_name = "id_vtable", ghidra_type = "void*", doc = "Embedded ID holder registered in the game's ID lookup table." },
   { offset = 0x20, name = "id", type = "u64", doc = "Persistent unit ID (`u64`)." },
   { offset = 0x28, name = "id_registered", type = "u8", analysis_only = true },
   { offset = 0x30, name = "regiments", kind = "sub", type = "PtrVec<Regiment>", doc = "Regiments or ships in this unit (`std::vector<CRegiment*>`)." },
   { offset = 0x50, name = "attached_to", type = "Option<Unit>", doc = "Army this unit is attached to (`CUnit*`)." },
   { offset = 0x58, name = "followers", kind = "sub", type = "PtrList<Unit>", doc = "Units attached to this army (`list` of `CUnit*`)." },
   { offset = 0x98, name = "contexts", kind = "sub", type = "InlineArray<usize, 2>", doc = "Active task-side context pointers (`[usize; 2]`)." },
-  { offset = 0xa8, name = "context_vector", kind = "addr", doc = "Additional active task-side contexts (`std::vector`)." },
+  { offset = 0xa8, name = "context_vector", kind = "addr", ghidra_type = "RawVec", doc = "Additional active task-side contexts (`std::vector`)." },
   { offset = 0xc0, name = "battle", type = "Option<Battle>", doc = "Active battle pointer (`None` when not in battle)." },
   { offset = 0xc8, name = "siege", type = "Option<Siege>", doc = "Active siege pointer (`None` when not besieging)." },
   { offset = 0xd0, name = "owner", type = "Tag", doc = "Owning country tag (`Tag`)." },
@@ -441,8 +441,8 @@ slots = [
   { slot = 2, name = "write_members", sig = "void(Country* self, void* writer)", rva = "0x2dc6b0" },
   { slot = 3, name = "read", sig = "void(Country* self, void* reader)", rva = "0x17068b0" },
   { slot = 4, name = "read_member", sig = "void(Country* self, void* reader, i32 token)", rva = "0x2d2fc0" },
-  { slot = 5, name = "init_post_read", sig = "void(Country* self)", rva = "0x955a0" },
-  { slot = 6, name = "init_post_read_file", sig = "void(Country* self, StdString* path, i32 a, i32 b)", rva = "0x2e14c0" },
+  { slot = 5, name = "init_post_read_file", sig = "void(Country* self, StdString* path, i32 a, i32 b)", rva = "0x955a0" },
+  { slot = 6, name = "init_post_read", sig = "void(Country* self)", rva = "0x2e14c0" },
   { slot = 7, name = "on_error", sig = "void(Country* self, void* reader)", rva = "0x1707670" },
 ]
 

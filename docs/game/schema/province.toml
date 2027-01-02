@@ -55,6 +55,7 @@ fields = [
 doc = "A culture definition (`CCulture`, pointed to by `Province::CULTURE`, `Country::PRIMARY_CULTURE`, `Person::CULTURE`)."
 fields = [
   { offset = 0x10, name = "token", type = "u32", doc = "Save/script token ID (`u32`)." },
+  { offset = 0x90, name = "index", type = "i32", analysis_only = true },
 ]
 
 [structs.EdictDefinition]
@@ -96,7 +97,7 @@ fields = [
 ]
 
 [structs.Map]
-doc = "The map singleton (`CMap`, at [`globals::MAP`])."
+doc = "The map singleton (`CMap`, at [`crate::objects::campaign::globals::MAP`])."
 fields = [
   { offset = 0x10, name = "grid_ids", type = "usize", doc = "Province ID grid (`*const i16`, row-major from bottom row up, width [`Self::GRID_WIDTH`])." },
   { offset = 0x28, name = "grid_width", type = "i32", doc = "Map pixel width (`i32`)." },
@@ -134,6 +135,8 @@ fields = [
   { offset = 0x3e4, name = "base_tax", type = "i32", doc = "Base tax (`i32` thousandths)." },
   { offset = 0x3e8, name = "base_production", type = "i32", doc = "Base production (`i32` thousandths)." },
   { offset = 0x3f8, name = "colony_size", type = "i32", doc = "Colony size in settlers (`i32` thousandths)." },
+  { offset = 0x408, name = "unrest", type = "i32", analysis_only = true },
+  { offset = 0x428, name = "local_autonomy", type = "i32", analysis_only = true },
   { offset = 0x42c, name = "devastation", type = "i32", doc = "Devastation in percent (`i32` thousandths)." },
   { offset = 0x440, name = "culture", type = "Option<Culture>", doc = "Culture definition pointer." },
   { offset = 0x448, name = "religion", type = "Option<Religion>", doc = "Religion (`CReligion*`)." },
@@ -146,12 +149,12 @@ fields = [
   { offset = 0x5a0, name = "separatism", type = "i32", doc = "Years of separatism left (`i32`, saved as `nationalism`)." },
   { offset = 0x5e0, name = "discovered_by", type = "usize", doc = "Discovery bitset (`u32*`, indexed by country tag index)." },
   { offset = 0x894, name = "missionary_progress", type = "i32", doc = "Missionary progress (`i32` thousandths, `100_000` when done)." },
-  { offset = 0x8a0, name = "colonial_region", type = "usize", doc = "Colonial region (`CColonialRegion*`, `0` outside colonial regions)." },
+  { offset = 0x8a0, name = "colonial_region", type = "usize", ghidra_type = "ColonialRegion*", doc = "Colonial region (`CColonialRegion*`, `0` outside colonial regions)." },
   { offset = 0x8f4, name = "mothball", type = "u8", doc = "Fort mothball state (`MOTHBALLED` when mothballed)." },
-  { offset = 0x958, name = "hidden", type = "u8", doc = "Flags byte (`HIDDEN_BIT`, `TRADE_COMPANY_BIT`, `CITY_BIT`)." },
-  { offset = 0x959, name = "fogged", type = "u8", doc = "Fog/discovery byte (`FOGGED_BIT`, `UNDISCOVERED_BIT`)." },
+  { offset = 0x958, name = "hidden", type = "u8", doc = "Flags byte (`HIDDEN_BIT`, `TRADE_COMPANY_BIT`, `CITY_BIT`).", comment = "0x02 fog, 0x04 trade_company, 0x10 is_city, 0x20 hre" },
+  { offset = 0x959, name = "fogged", type = "u8", doc = "Fog/discovery byte (`FOGGED_BIT`, `UNDISCOVERED_BIT`).", comment = "0x10 terra_incognita, 0x20 fog" },
   { offset = 0x960, name = "center_of_trade", type = "Option<CenterOfTrade>", doc = "Center of trade pointer (`None` for none)." },
-  { offset = 0x998, name = "modifiers", kind = "sub", type = "ModifierSet", doc = "Embedded modifier set (`CModifierSet`)." },
+  { offset = 0x998, name = "modifiers", kind = "sub", type = "ModifierSet", ghidra_type = "CModifierSetBase", doc = "Embedded modifier set (`CModifierSet`)." },
   { offset = 0x2ddc, name = "fort_level_mothballed", type = "i32", doc = "Residual fort level while mothballed (`i32`)." },
   { offset = 0x2de0, name = "fort_level", type = "i32", doc = "Active fort level (`i32`)." },
   { offset = 0x2df0, name = "min_autonomy", type = "i32", analysis_only = true },
@@ -171,8 +174,8 @@ fields = [
   { offset = 0x30, name = "terrain_type", type = "Option<Terrain>", doc = "Terrain type (`CTerrain*`)." },
   { offset = 0x150, name = "id", type = "i32", doc = "Province ID (`i32`)." },
   { offset = 0x168, name = "adjacent", kind = "sub", type = "StructVec<Adjacency>", doc = "Neighbor adjacency records (`std::vector<Adjacency>`)." },
-  { offset = 0x228, name = "terrain", type = "u8", doc = "Land and lake bitflags (`u8`)." },
-  { offset = 0x229, name = "climate", type = "u8", doc = "Climate bitflags (`u8`, including [`Self::IMPASSABLE`])." },
+  { offset = 0x228, name = "terrain", type = "u8", doc = "Land and lake bitflags (`u8`).", comment = "0x08 land, 0x10 lake" },
+  { offset = 0x229, name = "climate", type = "u8", doc = "Climate bitflags (`u8`, including [`Self::IMPASSABLE`]).", comment = "0x08 impassable" },
 ]
 
 [structs.ProvinceState]

@@ -18,10 +18,6 @@ use std::sync::{
     Mutex,
 };
 
-const UNIT_KINDS: usize = 7;
-const INCOME_CATEGORIES: usize = 19;
-const EXPENSE_CATEGORIES: usize = 38;
-
 impl ReligionDatabase {
     /// Reads the live global religions database pointer from [`globals::RELIGIONS`].
     #[inline]
@@ -244,7 +240,7 @@ impl CountryModifiers {
 
 impl Country {
     pub const HOSTILE_SIZE: usize = 16;
-    pub const UNIT_KINDS: usize = UNIT_KINDS;
+    pub const UNIT_KINDS: usize = 7;
     pub const ADVISOR_SEATS: usize = 0x14e0;
     pub const ADVISOR_REAL: usize = 0x50;
     /// Three lists of active policies (administrative, diplomatic and military).
@@ -259,8 +255,8 @@ impl Country {
     pub const IDEA_GROUP_SIZE: usize = IdeaGroupEntry::SIZE;
     pub const IDEA_GROUP_COUNT: usize = IdeaGroupEntry::COUNT;
     pub const ARMY_PROFESSIONALISM_ONE: i64 = 1 << 15;
-    pub const INCOME_CATEGORIES: usize = INCOME_CATEGORIES;
-    pub const EXPENSE_CATEGORIES: usize = EXPENSE_CATEGORIES;
+    pub const INCOME_CATEGORIES: usize = 19;
+    pub const EXPENSE_CATEGORIES: usize = 38;
 
     /// Address of the embedded country history list header (`+0x11c8`).
     #[inline(always)]

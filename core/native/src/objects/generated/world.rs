@@ -29,7 +29,7 @@ native_object! {
 }
 
 native_object! {
-    /// The country manager singleton (`CCountryManager`, at [`globals::COUNTRY_MANAGER`]).
+    /// The country manager singleton (`CCountryManager`, at [`crate::objects::campaign::globals::COUNTRY_MANAGER`]).
     pub struct CountryManager {
         /// Embedded `CArray<CCountry*>` header (`0x110..0x128`).
         sub array: PtrCArray<Country> @ 0x110,
@@ -124,7 +124,7 @@ native_object! {
         mut r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
         menu: Option<GuiWindow> @ 0x12f0,
-        /// Diplomatic message icon holder ([`super::MessageIconHolder`]).
+        /// Diplomatic message icon holder ([`MessageIconHolder`]).
         message_icon_holder: Option<MessageIconHolder> @ 0x1400,
     }
 }
@@ -230,7 +230,7 @@ native_object! {
 }
 
 native_object! {
-    /// The campaign world (`CWorld`, at [`globals::WORLD`]).
+    /// The campaign world (`CWorld`, at [`crate::objects::campaign::globals::WORLD`]).
     ///
     /// Note that the global pointer is non-null in the main menu as well, so
     /// its presence alone does not indicate an active campaign
@@ -266,7 +266,7 @@ native_object! {
         mut peace_offer_from: Tag @ 0x1da0,
         /// Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`).
         date: i32 @ 0x1dd0,
-        /// Nonzero once the player chose to play past [`globals::END_DATE`].
+        /// Nonzero once the player chose to play past [`crate::objects::campaign::globals::END_DATE`].
         mut play_on: bool @ 0x1dd8,
         /// Frame-time accumulator (`f32` seconds since last posted `DailyTick`).
         mut day_accumulator: f32 @ 0x1df8,

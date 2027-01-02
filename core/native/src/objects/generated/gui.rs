@@ -198,7 +198,7 @@ native_object! {
 }
 
 native_object! {
-    /// The GUI manager (`CGui`, at [`globals::MANAGER`]).
+    /// The GUI manager (`CGui`, at [`crate::objects::gui::globals::MANAGER`]).
     pub struct GuiManager {
         /// Scene in which windows are drawn ([`GuiScene`]).
         scene: Option<GuiScene> @ 0xc0,

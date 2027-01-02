@@ -11,7 +11,7 @@ fields = [
 ]
 
 [structs.CountryManager]
-doc = "The country manager singleton (`CCountryManager`, at [`globals::COUNTRY_MANAGER`])."
+doc = "The country manager singleton (`CCountryManager`, at [`crate::objects::campaign::globals::COUNTRY_MANAGER`])."
 fields = [
   { offset = 0x110, name = "array", kind = "sub", type = "PtrCArray<Country>", doc = "Embedded `CArray<CCountry*>` header (`0x110..0x128`)." },
   { offset = 0x118, name = "list", type = "Option<CountryTable>", ghidra_omit = true, doc = "Convenience alias for `array.data` (`+0x118`): backing `CCountry**` table indexed by tag index." },
@@ -43,7 +43,7 @@ fields = [
 doc = "An open event popup window (`CEventWindow`)."
 fields = [
   { offset = 0x48, name = "event", type = "Option<Event>", doc = "Event definition pointer." },
-  { offset = 0x50, name = "scope", kind = "addr", doc = "Embedded event scope (`CEventScope`, `0xd0` bytes)." },
+  { offset = 0x50, name = "scope", kind = "addr", ghidra_type = "u8[0xd0]", doc = "Embedded event scope (`CEventScope`, `0xd0` bytes)." },
   { offset = 0x120, name = "pending", type = "i32", doc = "Matching pending event ID (`i32`)." },
   { offset = 0x124, name = "open", type = "bool", doc = "Nonzero while the window is open." },
 ]
@@ -72,7 +72,7 @@ fields = [
   { offset = 0x1200, name = "camera", type = "Option<Camera>", doc = "Active map camera (`CCamera*`)." },
   { offset = 0x12e9, name = "return", kind = "mut", type = "bool", ghidra_name = "return_to_menu", doc = "Nonzero when returning to the main menu on the next frame." },
   { offset = 0x12f0, name = "menu", type = "Option<GuiWindow>", doc = "Top-level in-game menu container window pointer." },
-  { offset = 0x1400, name = "message_icon_holder", type = "Option<MessageIconHolder>", doc = "Diplomatic message icon holder ([`super::MessageIconHolder`])." },
+  { offset = 0x1400, name = "message_icon_holder", type = "Option<MessageIconHolder>", doc = "Diplomatic message icon holder ([`MessageIconHolder`])." },
 ]
 
 [structs.LoadRequest]
@@ -102,7 +102,7 @@ fields = [
 [structs.Outliner]
 doc = "The outliner (at `InGameIdler + 0x1418`)."
 fields = [
-  { offset = 0x18, name = "categories", kind = "addr", doc = "Inline category headers (`CATEGORY_COUNT` entries of [`OutlinerCategory`])." },
+  { offset = 0x18, name = "categories", kind = "addr", ghidra_type = "OutlinerCategory[26]", doc = "Inline category headers (`CATEGORY_COUNT` entries of [`OutlinerCategory`])." },
   { offset = 0x4b0, name = "view", type = "usize", doc = "Outliner view object pointer." },
 ]
 
@@ -110,7 +110,7 @@ fields = [
 doc = "One inline category entry in [`Outliner::CATEGORIES`] (`0x28` bytes)."
 size = 0x28
 fields = [
-  { offset = 0x08, name = "entries", kind = "addr", doc = "Linked-list header of entries in this category." },
+  { offset = 0x08, name = "entries", kind = "addr", ghidra_type = "List", doc = "Linked-list header of entries in this category." },
 ]
 
 [structs.PauseState]
@@ -150,7 +150,7 @@ fields = [
 ]
 
 [structs.World]
-doc = "The campaign world (`CWorld`, at [`globals::WORLD`]).\n\nNote that the global pointer is non-null in the main menu as well, so\nits presence alone does not indicate an active campaign\n(`docs/game/day/safe-points.md`)."
+doc = "The campaign world (`CWorld`, at [`crate::objects::campaign::globals::WORLD`]).\n\nNote that the global pointer is non-null in the main menu as well, so\nits presence alone does not indicate an active campaign\n(`docs/game/day/safe-points.md`)."
 fields = [
   { offset = 0x1c90, name = "province_slots_begin", type = "usize", doc = "All province pointer slots (`std::vector<CProvince*>` begin)." },
   { offset = 0x1c98, name = "province_slots_end", type = "usize", doc = "All province pointer slots (`std::vector<CProvince*>` end)." },
@@ -167,7 +167,7 @@ fields = [
   { offset = 0x1d9c, name = "peace_offer_date", kind = "mut", type = "i32", doc = "Date of the player's last peace offer (`i32`)." },
   { offset = 0x1da0, name = "peace_offer_from", kind = "mut", type = "Tag", doc = "Sender tag of the player's last peace offer (`Tag`)." },
   { offset = 0x1dd0, name = "date", type = "i32", ghidra_type = "Date", doc = "Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`)." },
-  { offset = 0x1dd8, name = "play_on", kind = "mut", type = "bool", doc = "Nonzero once the player chose to play past [`globals::END_DATE`]." },
+  { offset = 0x1dd8, name = "play_on", kind = "mut", type = "bool", doc = "Nonzero once the player chose to play past [`crate::objects::campaign::globals::END_DATE`]." },
   { offset = 0x1df8, name = "day_accumulator", kind = "mut", type = "f32", doc = "Frame-time accumulator (`f32` seconds since last posted `DailyTick`)." },
   { offset = 0x1e00, name = "map_manager", type = "Option<InGameIdler>", doc = "The in-game map manager / idler (`CInGameIdler*`)." },
   { offset = 0x1e08, name = "speed", kind = "mut", type = "i32", doc = "Current game speed (`0` for speed 1 .. `4` for speed 5)." },
@@ -199,7 +199,7 @@ slots = [
   { offset = 0x00, name = "dtor", sig = "void(InGameIdler* self, u32 flags)" },
   { offset = 0x20, name = "update", sig = "void(InGameIdler* self, bool is_normal)", rva = "0x8137c0" },
   { offset = 0x80, name = "session", sig = "GameSession*(InGameIdler* self)", rva = "0x811aa0" },
-  { offset = 0xc8, name = "refresh", sig = "void(InGameIdler* self)" },
+  { offset = 0xc8, name = "refresh", sig = "void(InGameIdler* self, i32 mode, bool a, bool b)", rva = "0x821ff0" },
   { offset = 0x108, name = "show_event", sig = "void(InGameIdler* self, Event* event, void* scope, i32 pending_id)", rva = "0x828c00" },
 ]
 

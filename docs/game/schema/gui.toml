@@ -111,7 +111,7 @@ fields = [
 [structs.GuiListBox]
 doc = "A list box inside a window."
 fields = [
-  { offset = 0x08, name = "element", kind = "addr", doc = "Embedded visual element interface (`Self::ELEMENT_CLASS`)." },
+  { offset = 0x08, name = "element", kind = "addr", ghidra_type = "void*", doc = "Embedded visual element interface (`Self::ELEMENT_CLASS`)." },
 ]
 
 [structs.GuiListEntry]
@@ -122,7 +122,7 @@ fields = [
 ]
 
 [structs.GuiManager]
-doc = "The GUI manager (`CGui`, at [`globals::MANAGER`])."
+doc = "The GUI manager (`CGui`, at [`crate::objects::gui::globals::MANAGER`])."
 vtable = "GuiManager"
 fields = [
   { offset = 0xc0, name = "scene", type = "Option<GuiScene>", doc = "Scene in which windows are drawn ([`GuiScene`])." },
@@ -255,8 +255,9 @@ fields = [
 ]
 
 [vtables.GuiManager]
+rva = "0x1d58108"
 doc = "CGui vtable."
 slots = [
   { offset = 0x00, name = "dtor", sig = "void(GuiManager* self, u32 flags)" },
-  { offset = 0x48, name = "create_window", sig = "GuiWindow*(GuiManager* self, void* def)" },
+  { offset = 0x48, name = "create_window", sig = "GuiWindow*(GuiManager* self, StdString* name)", rva = "0x14e9030" },
 ]

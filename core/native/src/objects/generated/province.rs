@@ -145,7 +145,7 @@ native_object! {
 }
 
 native_object! {
-    /// The map singleton (`CMap`, at [`globals::MAP`]).
+    /// The map singleton (`CMap`, at [`crate::objects::campaign::globals::MAP`]).
     pub struct Map {
         /// Province ID grid (`*const i16`, row-major from bottom row up, width [`Self::GRID_WIDTH`]).
         grid_ids: usize @ 0x10,

@@ -1,7 +1,7 @@
 # Verified application object layouts for `core/native/src/objects/generated/application.rs` and `cargo xtask decompile`.
 
 [structs.Application]
-doc = "The global application singleton (`CEU4Application`, at [`globals::APP`])."
+doc = "The global application singleton (`CEU4Application`, at [`crate::objects::application::globals::APP`])."
 fields = [
   { offset = 0x48, name = "switch_pending", type = "bool", doc = "Nonzero when an idler switch is pending on the next frame." },
   { offset = 0x350, name = "main_menu_arg_a", type = "usize", doc = "First extra argument passed to the main menu constructor at startup." },

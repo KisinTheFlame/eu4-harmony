@@ -46,7 +46,7 @@ fields = [
 ]
 
 [structs.DiplomaticAction]
-doc = "A diplomatic action (`CDiplomaticAction`), the base of every kind, whoever\nmakes it: the player's own, which diplomacy sends, and one made to the\nplayer, an offer, which the country it is made to keeps\n([`super::DiplomacyDialog`])."
+doc = "A diplomatic action (`CDiplomaticAction`), the base of every kind, whoever\nmakes it: the player's own, which diplomacy sends, and one made to the\nplayer, an offer, which the country it is made to keeps\n([`crate::objects::DiplomacyDialog`])."
 vtable = "DiplomaticAction"
 fields = [
   { offset = 0x08, name = "object_type", type = "u32", doc = "Persistent object type ID (`u32`, [`Self::TYPE_ACTION`] for an action)." },
@@ -80,7 +80,7 @@ doc = "One peace treaty term (\"peace option\", `po_*`): one class per kind.\n\n
 vtable = "PeaceTerm"
 fields = [
   { offset = 0x20, name = "chosen", type = "bool", doc = "Nonzero when the player selected this term." },
-  { offset = 0x30, name = "payload", kind = "addr", doc = "Polymorphic subclass payload slot (`Tag` taker, `i32` gold,\n`ColonialRegionRef*`, or `ScriptedTreaty*`)." },
+  { offset = 0x30, name = "payload", kind = "addr", ghidra_type = "u64", doc = "Polymorphic subclass payload slot (`Tag` taker, `i32` gold,\n`ColonialRegionRef*`, or `ScriptedTreaty*`)." },
   { offset = 0x38, name = "province", type = "Option<Province>", doc = "Province pointer for kinds in [`Self::WITH_PROVINCE`]." },
 ]
 
@@ -100,7 +100,7 @@ fields = [
 ]
 
 [structs.SendDiplomacyWindow]
-doc = "Outgoing diplomacy send window (default diplomacy window / declare war window).\n\nDistinct from incoming offer dialogs ([`super::DiplomacyDialog`], action at `+0x238`).\n`SIZE` covers the prefix read by the declare-war ally-call check."
+doc = "Outgoing diplomacy send window (default diplomacy window / declare war window).\n\nDistinct from incoming offer dialogs ([`crate::objects::DiplomacyDialog`], action at `+0x238`).\n`SIZE` covers the prefix read by the declare-war ally-call check."
 size = 0x1c8
 fields = [
   { offset = 0x1c0, name = "action", type = "Option<DiplomaticAction>", doc = "Action being sent (`DiplomaticAction*`)." },
@@ -163,7 +163,7 @@ fields = [
 doc = "Shared CDiplomaticAction virtual dispatch table."
 slots = [
   { offset = 0x00, name = "destroy", sig = "void(DiplomaticAction* self, u32 flags)" },
-  { offset = 0x40, name = "make_command", sig = "void(DiplomaticAction* self, DiplomaticCommand** out)" },
+  { offset = 0x40, name = "make_command", sig = "DiplomaticCommand**(DiplomaticAction* self, DiplomaticCommand** out)" },
   { offset = 0x88, name = "allowed", sig = "bool(DiplomaticAction* self, void* reasons, bool skip)" },
   { offset = 0x90, name = "offered", sig = "bool(DiplomaticAction* self, void* reasons, bool skip)" },
   { offset = 0x98, name = "kind", sig = "u32(DiplomaticAction* self)" },
@@ -177,12 +177,13 @@ slots = [
 rva = "0x1c814b0"
 doc = "CDiplomaticActionCommand vtable."
 slots = [
-  { offset = 0x00, name = "destroy", sig = "void(DiplomaticCommand* self, u32 flags)" },
-  { offset = 0x40, name = "is_valid", sig = "bool(DiplomaticCommand* self)", rva = "0xd5e450" },
-  { offset = 0x48, name = "carry_out", sig = "void(DiplomaticCommand* self)", rva = "0xd5e1a0" },
+  { offset = 0x00, name = "destroy", sig = "void(DiplomaticCommand* self, u32 flags)", rva = "0x4e7470" },
+  { offset = 0x40, name = "is_valid", sig = "bool(DiplomaticCommand* self)", rva = "0x4e8630" },
+  { offset = 0x48, name = "carry_out", sig = "void(DiplomaticCommand* self)", rva = "0x4e7c50" },
 ]
 
 [vtables.WarGoal]
+rva = "0x1d20358"
 doc = "CWarGoal vtable."
 slots = [
   { offset = 0x00, name = "dtor", sig = "void(WarGoal* self, u32 flags)" },
@@ -197,5 +198,5 @@ slots = [
   { offset = 0xa0, name = "token", sig = "u32(PeaceTerm* self)" },
   { offset = 0x100, name = "name", sig = "StdString*(PeaceTerm* self, StdString* out, PeaceTreaty* treaty)" },
   { offset = 0x118, name = "apply", sig = "void(PeaceTerm* self, void* effects, bool demand, bool undo)" },
-  { offset = 0x128, name = "cost", sig = "i32(PeaceTerm* self, PeaceTreaty* treaty, i32 mode)" },
+  { offset = 0x128, name = "cost", sig = "i32(PeaceTerm* self, PeaceTreaty* treaty, bool whole_points)" },
 ]

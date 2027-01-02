@@ -1,5 +1,5 @@
-//! Verified game type definitions (`docs/game/types.toml`) and CLI `--type` /
-//! `--sig` override parsing for `cargo xtask decompile`.
+//! Verified game type definitions (`docs/game/schema/*.toml`) and CLI `--type`
+//! / `--sig` override parsing for `cargo xtask decompile`.
 //!
 //! All parsing, topological ordering, size/overlap checking, and identifier
 //! validation happen here in Rust so `HarmonyDecompileBridge.java` receives a
@@ -116,7 +116,7 @@ pub struct WireOverlay {
     pub enums: Vec<WireEnum>,
     pub structs: Vec<WireStruct>,
     pub typedefs: Vec<WireTypedef>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub vtables: Vec<WireVtable>,
     pub globals: Vec<WireGlobal>,
     pub functions: Vec<WireFunction>,
@@ -568,16 +568,16 @@ fn overlay_type_context(overlay: Option<&WireOverlay>) -> (BTreeSet<String>, Has
         known.insert(s.name.clone());
         sizes.insert(s.name.clone(), s.size);
     }
+    for v in &ov.vtables {
+        known.insert(v.type_name.clone());
+        sizes.insert(v.type_name.clone(), v.size);
+    }
     for t in &ov.typedefs {
         known.insert(t.name.clone());
         typedefs.insert(t.name.clone(), t.target.clone());
         if let Ok(sz) = type_size(&t.target, &sizes) {
             sizes.insert(t.name.clone(), sz);
         }
-    }
-    for v in &ov.vtables {
-        known.insert(v.type_name.clone());
-        sizes.insert(v.type_name.clone(), v.size);
     }
     (known, sizes, typedefs)
 }
@@ -712,7 +712,7 @@ fn strip_trailing_const(s: &str) -> &str {
     s
 }
 
-fn parse_int_literal(s: &str) -> Option<usize> {
+pub(crate) fn parse_int_literal(s: &str) -> Option<usize> {
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         usize::from_str_radix(hex, 16).ok()
     } else {
@@ -738,7 +738,7 @@ pub(crate) fn is_primitive(name: &str) -> bool {
 pub(crate) fn validate_type_name(name: &str, kind: &str) -> Result<()> {
     validate_c_ident(name, kind)?;
     if is_primitive(name) {
-        return Err(format!("{TYPES_PATH}: {kind} name {name:?} conflicts with a built-in primitive type"));
+        return Err(format!("{kind} name {name:?} conflicts with a built-in primitive type"));
     }
     Ok(())
 }
@@ -768,24 +768,22 @@ pub(crate) fn validate_enum_values(name: &str, size: usize, values: &[WireEnumVa
     let all_signed = values.iter().all(|v| (smin..=smax).contains(&i128::from(v.value)));
     let all_unsigned = values.iter().all(|v| (0..=umax).contains(&i128::from(v.value)));
     if !all_signed && !all_unsigned {
-        return Err(format!(
-            "{TYPES_PATH}: [enums.{name}] values do not fit consistently in a {size}-byte signed ({smin}..={smax}) or unsigned (0..={umax}) enum"
-        ));
+        return Err(format!("[enums.{name}] values do not fit consistently in a {size}-byte signed ({smin}..={smax}) or unsigned (0..={umax}) enum"));
     }
     Ok(())
 }
 
 pub(crate) fn parse_eu4_rva(raw: &str, ctx: &str) -> Result<u64> {
-    let hex = raw.strip_prefix("0x").ok_or_else(|| format!("{TYPES_PATH}: {ctx} key {raw:?} must be a lowercase 0x... hex RVA"))?;
+    let hex = raw.strip_prefix("0x").ok_or_else(|| format!("{ctx} RVA {raw:?} must be a lowercase 0x... hex RVA"))?;
     if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
-        return Err(format!("{TYPES_PATH}: {ctx} key {raw:?} must be a lowercase 0x... hex RVA"));
+        return Err(format!("{ctx} RVA {raw:?} must be a lowercase 0x... hex RVA"));
     }
-    let rva = u64::from_str_radix(hex, 16).map_err(|_| format!("{TYPES_PATH}: {ctx} invalid RVA {raw:?}"))?;
+    let rva = u64::from_str_radix(hex, 16).map_err(|_| format!("{ctx} invalid RVA {raw:?}"))?;
     if format!("{rva:#x}") != raw {
-        return Err(format!("{TYPES_PATH}: {ctx} key {raw:?} must be canonical lowercase hex without leading zeros (use {rva:#x})"));
+        return Err(format!("{ctx} RVA {raw:?} must be canonical lowercase hex without leading zeros (use {rva:#x})"));
     }
     if !(0x1000..MAX_EU4_IMAGE_SIZE).contains(&rva) {
-        return Err(format!("{TYPES_PATH}: {ctx} RVA {raw:?} is outside eu4.exe image bounds (0x1000..{MAX_EU4_IMAGE_SIZE:#x})"));
+        return Err(format!("{ctx} RVA {raw:?} is outside eu4.exe image bounds (0x1000..{MAX_EU4_IMAGE_SIZE:#x})"));
     }
     Ok(rva)
 }
@@ -881,7 +879,7 @@ pub(crate) fn sort_typedef(
         return Ok(());
     }
     if !visiting.insert(name.to_string()) {
-        return Err(format!("{TYPES_PATH}: cyclic typedef involving {name:?}"));
+        return Err(format!("cyclic typedef involving {name:?}"));
     }
     if let Some(target) = typedefs.get(name) {
         let mut referenced = Vec::new();
@@ -919,7 +917,7 @@ pub(crate) fn resolve_named_size(
         return Ok(sz);
     }
     if !visiting.insert(name.to_string()) {
-        return Err(format!("{TYPES_PATH}: cyclic value dependency involving type {name:?} (use a pointer to break cycles)"));
+        return Err(format!("cyclic value dependency involving type {name:?} (use a pointer to break cycles)"));
     }
 
     let size = if let Some(target) = typedefs.get(name) {
@@ -928,7 +926,7 @@ pub(crate) fn resolve_named_size(
         let mut max_end = 0usize;
         for f in &raw.fields {
             let fsize = resolve_expr_size(&f.ty, typedefs, structs, size_cache, visiting, struct_order, visited_structs)?;
-            let end = f.offset.checked_add(fsize).ok_or_else(|| format!("{TYPES_PATH}: struct {name}.{} offset overflows", f.name))?;
+            let end = f.offset.checked_add(fsize).ok_or_else(|| format!("struct {name}.{} offset overflows", f.name))?;
             max_end = max_end.max(end);
         }
         let sz = raw.explicit_size.unwrap_or(max_end);
@@ -938,7 +936,7 @@ pub(crate) fn resolve_named_size(
         sz
     } else {
         visiting.remove(name);
-        return Err(format!("{TYPES_PATH}: unknown type {name:?}"));
+        return Err(format!("unknown type {name:?}"));
     };
 
     visiting.remove(name);
