@@ -82,10 +82,11 @@ impl Transform {
             ay: -m[5] * h / 2.0,
             by: (1.0 - m[13]) * h / 2.0 + viewport.Y as f32,
         };
-        (plain && t.ax > 0.0 && t.ay < 0.0).then_some(t)
+        let finite = t.ax.is_finite() && t.bx.is_finite() && t.ay.is_finite() && t.by.is_finite();
+        (plain && finite && t.ax > 0.0 && t.ay < 0.0).then_some(t)
     }
 
-    fn of(device: &IDirect3DDevice9) -> Option<Self> {
+    fn of(device: &IDirect3DDevice9) -> Option<DeviceProjection> {
         let (mut m, mut viewport) = ([0f32; 16], D3DVIEWPORT9::default());
         unsafe {
             if let Err(e) = device.GetVertexShaderConstantF(0, m.as_mut_ptr(), 4) {
@@ -97,7 +98,7 @@ impl Transform {
                 return None;
             }
         }
-        Self::new(&m, &viewport)
+        Self::new(&m, &viewport).map(|transform| DeviceProjection { transform, viewport })
     }
 
     /// Puts `self` into `m`, a plain 2D projection with `viewport`.
@@ -110,6 +111,38 @@ impl Transform {
     }
 }
 
+/// A plain 2D projection captured together with its Direct3D viewport.
+#[derive(Clone, Copy)]
+struct DeviceProjection {
+    transform: Transform,
+    viewport: D3DVIEWPORT9,
+}
+
+/// Relative scale tolerance for direct-to-screen unscaled text and textures:
+/// absorbs float rounding in the projection matrix and font scale while
+/// rejecting any non-1:1 interface scale (such as 0.9 or 0.99).
+const SCREEN_SCALE_TOLERANCE: f32 = 1e-3;
+
+/// Maximum relative mismatch accepted when the game truncates the virtual GUI
+/// viewport size `(W / ui_scale, H / ui_scale)` to integers (`0x14d9581`):
+/// even at EU4's minimum logical height and `MOST_DENSE = 4.0`, dropping under
+/// one GUI unit shifts the scale by less than 0.6%, while capping at 1% stops
+/// tiny viewports from accepting an unrelated scale via the 1-unit slack.
+const TRUNCATED_SCALE_CAP: f32 = 1.01;
+
+/// Whether a texture dimension `texels` matches `expected` pixels rounded up
+/// by less than one pixel, as `buttons::texture_pixels` sizes render targets.
+fn is_rounded_up(expected: f32, texels: f32) -> bool {
+    texels >= expected - 0.01 && texels < expected + 1.01
+}
+
+/// Whether a virtual GUI dimension `actual` matches `exact` truncated down by
+/// less than one GUI unit, as `0x14d9581` / `0x14d9588` compute `[r15+0x490]`
+/// and `[r15+0x494]` from `backbuffer / interface_scale`.
+fn is_truncated_down(exact: f32, actual: f32) -> bool {
+    actual <= exact + 0.01 && actual > exact - 1.01
+}
+
 /// A glyph's corners in GUI units, before the origin is added.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Quad {
@@ -119,41 +152,106 @@ struct Quad {
     top: f32,
 }
 
-/// `exact`, `width` by `height` texels, moved so that with `origin` added
-/// its edges fall on pixel edges and it is as many pixels wide and tall:
-/// None when `t` does not draw it a texel to a pixel. In Direct3D 9 pixel
-/// `k` is centred on `k`, so its edges are at `k - 0.5` and `k + 0.5`.
-///
-/// A glyph goes to the pixel its own density puts it at, as many texels a
-/// GUI unit as it has: a text texture rounds its size up to whole pixels,
-/// so its projection can take a GUI unit as a little more, and glyphs
-/// placed by it would drift apart along a line.
-fn snap(t: Transform, origin: (f32, f32), exact: Quad, width: u16, height: u16) -> Option<Quad> {
-    let (width, height) = (width as f32, height as f32);
-    let (across, down) = (exact.right - exact.left, exact.top - exact.bottom);
-    let near = |pixels: f32, texels: f32| (pixels - texels).abs() <= 0.5 + texels * 0.015;
-    if width < 1.0 || height < 1.0 || !near(t.ax * across, width) || !near(-t.ay * down, height) {
-        return None;
+/// Projection and glyph density validated once per text draw call, so tiny
+/// punctuation and full-sized letters always make the same snap decision.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GlyphSnap {
+    transform: Transform,
+    /// Pixels per GUI unit used to choose the snapped pixel origin:
+    /// - for direct-to-screen main text, `transform.ax` / `-transform.ay`
+    ///   (already verified equal to `1 / font_scale`), keeping displacement
+    ///   within half a pixel even at large screen coordinates;
+    /// - for button/tooltip text textures whose dimensions round up to whole
+    ///   pixels, the font's own `1 / font_scale` so glyphs do not drift apart
+    ///   along a line.
+    density_x: f32,
+    density_y: f32,
+}
+
+impl GlyphSnap {
+    /// For main text drawn straight to the screen: enabled only when the
+    /// projection draws the font's glyphs one texel to one screen pixel.
+    /// When `font_scale < 1.0`, accounts for EU4 truncating the virtual GUI
+    /// viewport size (`W / ui_scale`, `H / ui_scale`) to integers at
+    /// `0x14d9581`, which makes `transform.ax * font_scale` slightly above 1.
+    fn for_screen(transform: Transform, viewport: &D3DVIEWPORT9, font_scale: f32) -> Option<Self> {
+        if !(font_scale > 0.0 && font_scale.is_finite()) || viewport.Width == 0 || viewport.Height == 0 {
+            return None;
+        }
+        let sx = transform.ax * font_scale;
+        let sy = -transform.ay * font_scale;
+        let matches = if font_scale < 1.0 {
+            let (vp_w, vp_h) = (viewport.Width as f32, viewport.Height as f32);
+            let (gui_w, gui_h) = (vp_w / transform.ax, vp_h / -transform.ay);
+            let (exact_w, exact_h) = (vp_w * font_scale, vp_h * font_scale);
+            is_truncated_down(exact_w, gui_w)
+                && is_truncated_down(exact_h, gui_h)
+                && sx >= 1.0 - SCREEN_SCALE_TOLERANCE
+                && sy >= 1.0 - SCREEN_SCALE_TOLERANCE
+                && sx <= TRUNCATED_SCALE_CAP
+                && sy <= TRUNCATED_SCALE_CAP
+        } else {
+            (sx - 1.0).abs() <= SCREEN_SCALE_TOLERANCE && (sy - 1.0).abs() <= SCREEN_SCALE_TOLERANCE
+        };
+        matches.then_some(Self { transform, density_x: transform.ax, density_y: -transform.ay })
     }
-    let (ox, oy) = origin;
-    let left = ((width / across) * (exact.left + ox) + t.bx + 0.5).round();
-    let top = (-(height / down) * (exact.top + oy) + t.by + 0.5).round();
-    let x = |edge: f32| (edge - 0.5 - t.bx) / t.ax - ox;
-    let y = |edge: f32| (edge - 0.5 - t.by) / t.ay - oy;
-    Some(Quad { left: x(left), right: x(left + width), bottom: y(top + height), top: y(top) })
+
+    /// For button/tooltip text drawn into a texture of `viewport` pixels:
+    /// enabled when `viewport` matches the font's texel density (exact at
+    /// `font_scale == 1.0`, or rounded up by less than one pixel as
+    /// `buttons::texture_pixels` does when `font_scale < 1.0`).
+    fn for_texture(transform: Transform, viewport: &D3DVIEWPORT9, font_scale: f32) -> Option<Self> {
+        if !(font_scale > 0.0 && font_scale.is_finite()) || viewport.Width == 0 || viewport.Height == 0 {
+            return None;
+        }
+        let density = 1.0 / font_scale;
+        let (tex_w, tex_h) = (viewport.Width as f32, viewport.Height as f32);
+        let matches = if font_scale < 1.0 {
+            let (gui_w, gui_h) = (tex_w / transform.ax, tex_h / -transform.ay);
+            is_rounded_up(gui_w * density, tex_w) && is_rounded_up(gui_h * density, tex_h)
+        } else {
+            (transform.ax * font_scale - 1.0).abs() <= SCREEN_SCALE_TOLERANCE && (-transform.ay * font_scale - 1.0).abs() <= SCREEN_SCALE_TOLERANCE
+        };
+        matches.then_some(Self { transform, density_x: density, density_y: density })
+    }
+
+    /// Moves `exact` (`width` by `height` texels) so that with `origin` added
+    /// its edges fall on pixel edges and it is as many pixels wide and tall.
+    /// In Direct3D 9 pixel `k` is centred on `k`, so its edges are at
+    /// `k - 0.5` and `k + 0.5`.
+    fn snap(self, origin: (f32, f32), exact: Quad, width: u16, height: u16) -> Option<Quad> {
+        let (width, height) = (width as f32, height as f32);
+        if width < 1.0 || height < 1.0 {
+            return None;
+        }
+        let t = self.transform;
+        let (ox, oy) = origin;
+        let left = (self.density_x * (exact.left + ox) + t.bx + 0.5).round();
+        let top = (-self.density_y * (exact.top + oy) + t.by + 0.5).round();
+        let x = |edge: f32| (edge - 0.5 - t.bx) / t.ax - ox;
+        let y = |edge: f32| (edge - 0.5 - t.by) / t.ay - oy;
+        Some(Quad { left: x(left), right: x(left + width), bottom: y(top + height), top: y(top) })
+    }
 }
 
 /// A text texture of `texels` that `t` shows over a mesh of `size` GUI units,
 /// from `corner` (the texture's bottom left) to `extent` from it: `t`
 /// changed so that the texture's edges fall on pixel edges and it is shown
 /// a texel to a pixel. None when the mesh is cut or turned (`extent` is not
-/// `size`), or when `t` does not show the texture about a texel to a pixel:
-/// the texture is the size in pixels rounded up.
+/// `size`), when the interface scales the texture down (`< 1.0`), or when `t`
+/// does not show the texture about a texel to a pixel: the texture is the
+/// size in pixels rounded up.
 fn show(t: Transform, corner: (f32, f32), extent: (f32, f32), size: [i32; 2], texels: [u32; 2]) -> Option<Transform> {
     let (width, height) = (size[0] as f32, size[1] as f32);
     let (across, down) = (texels[0] as f32, texels[1] as f32);
-    let rounded_up = |pixels: f32, texels: f32| texels >= pixels - 0.01 && texels < pixels + 1.01;
-    if width < 1.0 || height < 1.0 || extent != (width, height) || !rounded_up(t.ax * width, across) || !rounded_up(-t.ay * height, down) {
+    if width < 1.0
+        || height < 1.0
+        || extent != (width, height)
+        || t.ax < 1.0 - SCREEN_SCALE_TOLERANCE
+        || -t.ay < 1.0 - SCREEN_SCALE_TOLERANCE
+        || !is_rounded_up(t.ax * width, across)
+        || !is_rounded_up(-t.ay * height, down)
+    {
         return None;
     }
     let (ax, ay) = (across / width, -down / height);
@@ -167,34 +265,44 @@ fn record(glyph: usize) -> Glyph {
 }
 
 thread_local! {
-    /// Main text's pixels for the call drawing on this thread, None when
-    /// its font is not filled.
-    static MAIN: Cell<Option<Transform>> = const { Cell::new(None) };
-    /// Button/tooltip text's pixels for the active `0x1596660` call on this
-    /// thread, hoisted out of the per-glyph `BUTTON_QUAD_HOOK`.
-    static BUTTON: Cell<Option<Transform>> = const { Cell::new(None) };
+    /// Main text's validated snap state for the call drawing on this thread,
+    /// None when its font is not filled or not drawn a texel to a pixel.
+    static MAIN: Cell<Option<GlyphSnap>> = const { Cell::new(None) };
+    /// Button/tooltip text's validated snap state for the active `0x1596660`
+    /// call on this thread, hoisted out of the per-glyph `BUTTON_QUAD_HOOK`.
+    static BUTTON: Cell<Option<GlyphSnap>> = const { Cell::new(None) };
 }
 
 /// Main text with `font` begins.
 fn main_text_begins(font: Option<BitmapFont>) {
-    MAIN.set(font.and_then(|f| fill::with_device_of(f, Transform::of)).flatten());
+    let snap = font.and_then(|f| {
+        let scale = unsafe { f.scale_raw() };
+        let proj = fill::with_device_of(f, Transform::of).flatten()?;
+        GlyphSnap::for_screen(proj.transform, &proj.viewport, scale)
+    });
+    MAIN.set(snap);
 }
 
 /// Button/tooltip text with `font` begins: captures the render target's
 /// viewport and projection once before the glyph loop (and before any inline
 /// icon draw can overwrite vertex-shader constants).
 fn button_text_begins(font: Option<BitmapFont>) {
-    BUTTON.set(font.and_then(|f| fill::with_device_of(f, Transform::of)).flatten());
+    let snap = font.and_then(|f| {
+        let scale = unsafe { f.scale_raw() };
+        let proj = fill::with_device_of(f, Transform::of).flatten()?;
+        GlyphSnap::for_texture(proj.transform, &proj.viewport, scale)
+    });
+    BUTTON.set(snap);
 }
 
 /// Main text's glyph `glyph`: its corners, `left` and `bottom` and the
 /// `right` and `top` after them, snapped in place; the origin at `origin`.
 unsafe fn main_text_quad(glyph: usize, left: *mut f32, bottom: *mut f32, right_top: *mut [f32; 2], origin: *const [f32; 3]) {
-    let Some(t) = MAIN.get() else { return };
+    let Some(snapping) = MAIN.get() else { return };
     let g = record(glyph);
     let (o, [right, top]) = unsafe { (*origin, *right_top) };
     let exact = Quad { left: unsafe { *left }, right, bottom: unsafe { *bottom }, top };
-    if let Some(q) = snap(t, (o[0], o[1]), exact, g.width, g.height) {
+    if let Some(q) = snapping.snap((o[0], o[1]), exact, g.width, g.height) {
         unsafe {
             (*left, *bottom, *right_top) = (q.left, q.bottom, [q.right, q.top]);
         }
@@ -263,7 +371,7 @@ unsafe fn button_quad(glyph: usize, ints: *mut [u64; 2], top: *mut i32, bottom: 
     let g = record(glyph);
     let left = pen + g.x_offset as f32 * scale;
     let exact = Quad { left, right: left + g.width as f32 * scale, bottom, top: bottom + g.height as f32 * scale };
-    let snapped = BUTTON.get().and_then(|t| snap(t, (f32::from_bits(ox), f32::from_bits(oy)), exact, g.width, g.height));
+    let snapped = BUTTON.get().and_then(|s| s.snap((f32::from_bits(ox), f32::from_bits(oy)), exact, g.width, g.height));
     // Without pixels to snap to, the game's own whole units.
     let q = snapped.unwrap_or(Quad { left: exact.left.trunc(), right: exact.right.trunc(), bottom: exact.bottom.trunc(), top: exact.top.trunc() });
     unsafe {
@@ -472,13 +580,21 @@ mod tests {
         D3DVIEWPORT9 { X: 0, Y: 0, Width: width, Height: height, MinZ: 0.0, MaxZ: 1.0 }
     }
 
-    /// The interface's projection at 3840x2160 and a scale of `s`, moved by
-    /// `(tx, ty)`, as the game sets it.
-    fn screen(s: f32, tx: f32, ty: f32) -> Transform {
-        let (w, h) = (3840.0 / s, 2160.0 / s);
+    /// The interface's projection at `width`x`height` and a scale of `s`,
+    /// moved by `(tx, ty)`, matching EU4's integer truncation of virtual GUI
+    /// dimensions at `0x14d9581`.
+    fn screen_at(width: u32, height: u32, s: f32, tx: f32, ty: f32) -> (Transform, D3DVIEWPORT9) {
+        let (w, h) = ((width as f32 / s).trunc(), (height as f32 / s).trunc());
+        let vp = viewport(width, height);
         let mut m = [0f32; 16];
         (m[0], m[5], m[10], m[12], m[13], m[15]) = (2.0 / w, 2.0 / h, 1.0, tx, ty, 1.0);
-        Transform::new(&m, &viewport(3840, 2160)).unwrap()
+        (Transform::new(&m, &vp).unwrap(), vp)
+    }
+
+    /// The interface's projection at 3840x2160 and a scale of `s`, moved by
+    /// `(tx, ty)`, as the game sets it.
+    fn screen(s: f32, tx: f32, ty: f32) -> (Transform, D3DVIEWPORT9) {
+        screen_at(3840, 2160, s, tx, ty)
     }
 
     fn on_pixel_edges(t: Transform, origin: (f32, f32), q: Quad) {
@@ -492,15 +608,44 @@ mod tests {
     #[test]
     fn glyphs_drawn_a_texel_to_a_pixel_land_on_pixel_edges_whole_texels_wide() {
         for (s, tx) in [(1.5f32, 0.56875f32), (1.6, -0.22416669), (1.0, 0.3)] {
-            let t = screen(s, tx, -0.1377778);
-            // A 22 by 21 glyph at a pen between pixels, as main text has it.
-            let exact = Quad { left: 103.3, right: 103.3 + 22.0 / s, bottom: 40.1, top: 40.1 + 21.0 / s };
-            let q = snap(t, (-0.5, 0.5), exact, 22, 21).unwrap();
+            let (t, vp) = screen(s, tx, -0.1377778);
+            let snapping = GlyphSnap::for_screen(t, &vp, 1.0 / s).unwrap();
+            // A 22 by 21 glyph and a 2 by 2 period at a pen between pixels.
+            for (w, h) in [(22u16, 21u16), (2, 2), (1, 1)] {
+                let exact = Quad { left: 103.3, right: 103.3 + w as f32 / s, bottom: 40.1, top: 40.1 + h as f32 / s };
+                let q = snapping.snap((-0.5, 0.5), exact, w, h).unwrap();
+                on_pixel_edges(t, (-0.5, 0.5), q);
+                assert!((t.ax * (q.right - q.left) - w as f32).abs() < 1e-3);
+                assert!((-t.ay * (q.top - q.bottom) - h as f32).abs() < 1e-3);
+                // Moved by less than a pixel.
+                assert!((t.ax * (q.left - exact.left)).abs() <= 1.0);
+                assert!((-t.ay * (q.top - exact.top)).abs() <= 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn screen_text_snaps_when_virtual_gui_resolution_is_truncated_to_integers() {
+        // Resolutions and UI scales where trunc(H / s) shifts -t.ay / s above
+        // 1.001 (e.g. 1280x800 @ 1.2 -> gui_h = 666, sy = 1.001001).
+        for (w, h, s) in [
+            (1280u32, 800u32, 1.2f32),
+            (1280, 720, 1.3),
+            (1366, 768, 1.3),
+            (1366, 768, 1.7),
+            (1600, 900, 1.4),
+            (1920, 1080, 1.45),
+            (1920, 1080, 2.2),
+            (2560, 1440, 1.9),
+            (3840, 2160, 2.9),
+        ] {
+            let (t, vp) = screen_at(w, h, s, 0.25, -0.15);
+            let snapping = GlyphSnap::for_screen(t, &vp, 1.0 / s).unwrap_or_else(|| panic!("{w}x{h} @ {s} must snap"));
+            let exact = Quad { left: 400.3, right: 400.3 + 16.0 / s, bottom: 250.2, top: 250.2 + 18.0 / s };
+            let q = snapping.snap((-0.5, 0.5), exact, 16, 18).unwrap();
             on_pixel_edges(t, (-0.5, 0.5), q);
-            assert!((t.ax * (q.right - q.left) - 22.0).abs() < 1e-3);
-            assert!((-t.ay * (q.top - q.bottom) - 21.0).abs() < 1e-3);
-            // Moved by less than a pixel.
-            assert!((t.ax * (q.left - exact.left)).abs() <= 1.0);
+            assert!((t.ax * (q.left - exact.left)).abs() <= 0.5 + 1e-3);
+            assert!((-t.ay * (q.top - exact.top)).abs() <= 0.5 + 1e-3);
         }
     }
 
@@ -510,9 +655,11 @@ mod tests {
         // button's text is at 1.6: 1.604 and 1.613 pixels a unit.
         let mut m = [0f32; 16];
         (m[0], m[5], m[10], m[12], m[13], m[15]) = (2.0 / 149.0, 2.0 / 31.0, 1.0, -1.0, -1.0, 1.0);
-        let t = Transform::new(&m, &viewport(239, 50)).unwrap();
+        let vp = viewport(239, 50);
+        let t = Transform::new(&m, &vp).unwrap();
+        let snapping = GlyphSnap::for_texture(t, &vp, 1.0 / 1.6).unwrap();
         let glyph = |pen: f32| Quad { left: pen, right: pen + 13.75, bottom: 9.125, top: 22.25 };
-        let (a, b) = (snap(t, (-0.5, 0.5), glyph(46.5), 22, 21).unwrap(), snap(t, (-0.5, 0.5), glyph(46.5 + 13.75 * 20.0), 22, 21).unwrap());
+        let (a, b) = (snapping.snap((-0.5, 0.5), glyph(46.5), 22, 21).unwrap(), snapping.snap((-0.5, 0.5), glyph(46.5 + 13.75 * 20.0), 22, 21).unwrap());
         on_pixel_edges(t, (-0.5, 0.5), a);
         on_pixel_edges(t, (-0.5, 0.5), b);
         assert!((t.ax * (a.right - a.left) - 22.0).abs() < 1e-3);
@@ -522,12 +669,78 @@ mod tests {
     }
 
     #[test]
-    fn glyphs_stretched_by_the_interface_scale_are_left_alone() {
-        // A bitmap font's 12-pixel glyph at a scale of 1, drawn 1.6 times
-        // larger.
-        let t = screen(1.6, 0.0, 0.0);
-        let exact = Quad { left: 10.0, right: 22.0, bottom: 0.0, top: 14.0 };
-        assert_eq!(snap(t, (-0.5, 0.5), exact, 12, 14), None);
+    fn compact_button_textures_above_scale_one_still_snap() {
+        // Single-line, narrow, tiny, and multi-frame button textures have
+        // larger relative rounding from ceil(gui * density), which must still
+        // snap.
+        for (gui_w, gui_h, scale, tex_w, tex_h) in [
+            (100.0f32, 16.0f32, 1.2f32, 120u32, 20u32),
+            (100.0, 21.0, 1.1, 110, 24),
+            (100.0, 17.0, 1.25, 125, 22),
+            (13.0, 18.0, 1.5, 20, 27),
+            (1.0, 1.0, 1.5, 2, 2),
+            (2.0, 2.0, 1.25, 3, 3),
+            // 3-frame button texture (101 * 3 = 303 GUI units wide @ 1.6x).
+            (303.0, 24.0, 1.6, 485, 39),
+        ] {
+            let mut m = [0f32; 16];
+            (m[0], m[5], m[10], m[12], m[13], m[15]) = (2.0 / gui_w, 2.0 / gui_h, 1.0, -1.0, -1.0, 1.0);
+            let vp = D3DVIEWPORT9 { X: 12, Y: 7, Width: tex_w, Height: tex_h, MinZ: 0.0, MaxZ: 1.0 };
+            let t = Transform::new(&m, &vp).unwrap();
+            let snapping = GlyphSnap::for_texture(t, &vp, 1.0 / scale).expect("compact button texture must snap");
+            let exact = Quad { left: 2.3, right: 2.3 + 15.0 / scale, bottom: 1.2, top: 1.2 + 16.0 / scale };
+            let q = snapping.snap((-0.5, 0.5), exact, 15, 16).unwrap();
+            on_pixel_edges(t, (-0.5, 0.5), q);
+            assert!((t.ax * (q.right - q.left) - 15.0).abs() < 1e-3);
+            assert!((-t.ay * (q.top - q.bottom) - 16.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn button_textures_at_scale_one_or_below_snap_only_when_unscaled() {
+        let mut m = [0f32; 16];
+        (m[0], m[5], m[10], m[12], m[13], m[15]) = (2.0 / 80.0, 2.0 / 20.0, 1.0, -1.0, -1.0, 1.0);
+        // At ui_scale <= 1.0 the font keeps scale 1.0 and draws 1:1 into its
+        // own 80x20 texture.
+        let vp = viewport(80, 20);
+        let t = Transform::new(&m, &vp).unwrap();
+        assert!(GlyphSnap::for_texture(t, &vp, 1.0).is_some());
+        // A font stretched above scale 1.0, a power-of-two padded texture, or
+        // an empty viewport does not match the font density.
+        assert_eq!(GlyphSnap::for_texture(t, &vp, 2.0), None);
+        assert_eq!(GlyphSnap::for_texture(t, &viewport(0, 20), 1.0), None);
+        assert_eq!(GlyphSnap::for_texture(t, &viewport(80, 0), 1.0), None);
+        let pot_vp = viewport(256, 32);
+        let pot_t = Transform::new(&m, &pot_vp).unwrap();
+        assert_eq!(GlyphSnap::for_texture(pot_t, &pot_vp, 1.0 / 1.5), None);
+        assert_eq!(GlyphSnap::for_texture(pot_t, &pot_vp, 1.0), None);
+    }
+
+    #[test]
+    fn glyphs_in_a_scaled_interface_are_left_alone_regardless_of_size() {
+        // An unscaled font (scale = 1.0) drawn through any non-1.0 screen
+        // projection must skip snapping for the whole draw call so tiny
+        // punctuation (1x1, 2x2) is never displaced while letters stay put.
+        for s in [0.5f32, 0.9, 0.95, 0.98, 0.99, 1.01, 1.1, 1.6] {
+            let (t, vp) = screen(s, 0.3, -0.1377778);
+            assert_eq!(GlyphSnap::for_screen(t, &vp, 1.0), None, "scale {s}");
+        }
+        // A font scaled for 1.5 drawn at 1.6, or a UI scale above MOST_DENSE
+        // (5.0 vs font density 4.0), is also not 1:1.
+        let (t16, vp16) = screen(1.6, 0.0, 0.0);
+        assert_eq!(GlyphSnap::for_screen(t16, &vp16, 1.0 / 1.5), None);
+        let (t5, vp5) = screen(5.0, 0.0, 0.0);
+        assert_eq!(GlyphSnap::for_screen(t5, &vp5, 1.0 / 4.0), None);
+        // Invalid scales and empty viewports are rejected.
+        let (t1, vp1) = screen(1.0, 0.3, -0.1377778);
+        for bad in [0.0f32, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(GlyphSnap::for_screen(t1, &vp1, bad), None, "scale {bad}");
+        }
+        assert_eq!(GlyphSnap::for_screen(t1, &viewport(0, 2160), 1.0), None);
+        // At 1.0, snapping stays active for tiny and full-sized glyphs alike.
+        let snapping = GlyphSnap::for_screen(t1, &vp1, 1.0).unwrap();
+        let period = Quad { left: 10.0, right: 12.0, bottom: 5.0, top: 7.0 };
+        assert!(snapping.snap((-0.5, 0.5), period, 2, 2).is_some());
     }
 
     #[test]
@@ -537,6 +750,12 @@ mod tests {
         assert!(Transform::new(&m, &viewport(100, 100)).is_some());
         m[1] = 0.0005;
         assert_eq!(Transform::new(&m, &viewport(100, 100)), None);
+        // Non-finite projection entries (e.g. 2.0 / 0.0) must be rejected.
+        m[1] = 0.0;
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            m[0] = bad;
+            assert_eq!(Transform::new(&m, &viewport(100, 100)), None);
+        }
     }
 
     /// A text texture's matrix at 3840x2160 and a scale of `s`, for an
@@ -580,6 +799,24 @@ mod tests {
         // A bitmap font's text, drawn a texel to a GUI unit.
         let t = Transform::new(&placed(1.5, (1001.0, 517.0)), &viewport(3840, 2160)).unwrap();
         assert_eq!(show(t, (-0.5, 0.5), (358.0, 292.0), [358, 292], [358, 292]), None);
+    }
+
+    #[test]
+    fn small_text_textures_below_scale_one_are_left_alone() {
+        // Below scale 1.0, text textures keep size == texels; small widgets
+        // must not pass the +1 px rounding tolerance and get rescaled to 1.0.
+        for (s, size) in [(0.9f32, [1i32, 1i32]), (0.9, [2, 2]), (0.9, [8, 10]), (0.95, [16, 18]), (0.99, [40, 20])] {
+            let t = Transform::new(&placed(s, (200.0, 100.0)), &viewport(3840, 2160)).unwrap();
+            let texels = [size[0] as u32, size[1] as u32];
+            assert_eq!(show(t, (-0.5, 0.5), (size[0] as f32, size[1] as f32), size, texels), None, "scale {s} size {size:?}");
+        }
+        // A bitmap font's tiny 1:1 texture stretched at scale 1.2 is also left alone.
+        let t12 = Transform::new(&placed(1.2, (200.0, 100.0)), &viewport(3840, 2160)).unwrap();
+        assert_eq!(show(t12, (-0.5, 0.5), (2.0, 2.0), [2, 2], [2, 2]), None);
+        // At scale 1.0, the same 1:1 texture still snaps to pixel edges.
+        let t = Transform::new(&placed(1.0, (200.0, 100.0)), &viewport(3840, 2160)).unwrap();
+        assert!(show(t, (-0.5, 0.5), (2.0, 2.0), [2, 2], [2, 2]).is_some());
+        assert!(show(t, (-0.5, 0.5), (16.0, 18.0), [16, 18], [16, 18]).is_some());
     }
 
     #[test]
