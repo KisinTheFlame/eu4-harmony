@@ -13,8 +13,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    diplomacy::classes,
-    AcceptanceFactor, ActionList, DiplomaticAction, Province, StructVec,
+    diplomacy::classes, AcceptanceFactor, ActionList, CallToArmsAction, DiplomaticAction, OfferCondottieriAction, Province, StructVec,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
@@ -37,14 +36,14 @@ const BREAKDOWN_CLEAR: GameFunction<1> = GameFunction::at(0x5ae8a0);
 /// A call to arms, whose acceptance the panel asks with the byte at `+0x54`
 /// set.
 const CALL_TO_ARMS: u32 = 0x294d;
-const CALL_TO_ARMS_ASKING: usize = 0x54;
+const CALL_TO_ARMS_ASKING: usize = CallToArmsAction::ASKING;
 /// Demanding unlawful territory, whose acceptance the panel asks province by
 /// province; the framework gives none.
 const UNLAWFUL_TERRITORY: u32 = 0x2e0b;
 /// Where an action's own fields start, after the fields every action has.
-const FIELDS: usize = 0x40;
+const FIELDS: usize = DiplomaticAction::FIELDS;
 /// A condottieri offer's army, the army's object then its id.
-const CONDOTTIERI_ARMY: usize = 0x48;
+const CONDOTTIERI_ARMY: usize = OfferCondottieriAction::ARMY;
 /// The war subsidies window's duration as it opens, and the loan window's
 /// interest.
 const SUBSIDIES_DURATION: u32 = 10;

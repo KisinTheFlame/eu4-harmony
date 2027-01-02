@@ -9,7 +9,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         saves_rva::{READER_TOKENIZER, READER_VALUE_TYPE, SKIP_BLOCK_FN, TOKEN_TYPE},
-        MemoryStream,
+        FileStream, MemoryStream, SaveDescription,
     },
     points::{Function, GameFunction, Point},
     speed_up::SpeedUp,
@@ -17,8 +17,8 @@ use eu4_harmony_core_native::{
 
 const LOAD: GameFunction<2> = GameFunction::at(0x74b8a0);
 const PARSE_META: usize = 0xb28ee0;
-const FILE_HOLDER: usize = 0x38;
-const ZIPPED: usize = 0x28;
+const FILE_HOLDER: usize = FileStream::FILE_HOLDER;
+const ZIPPED: usize = SaveDescription::ZIPPED;
 const LOAD_CALL: usize = 0x5d0c78;
 const LOAD_NEXT: usize = 0x5d0c7d;
 /// Unknown-token branch in `0xb28ee0` that copies the token name into a
@@ -70,7 +70,7 @@ struct Input {
 
 impl Input {
     fn from_bytes(m: &Memory, original: MemoryStream, bytes: Vec<u8>, reached_eof: bool) -> Result<Self> {
-        let at = m.call(original.vslot(m, 0x80)?, &[original.addr()])?;
+        let at = m.call(original.vslot(m, MemoryStream::POSITION_SLOT)?, &[original.addr()])?;
         if at > bytes.len() {
             return Err(format!("stream offset {at} exceeds snapshot length {}", bytes.len()));
         }

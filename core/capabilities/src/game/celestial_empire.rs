@@ -7,6 +7,7 @@ use super::empire::{self, CELESTIAL, CELESTIAL_TOKEN};
 use super::{action, conditions, content, thousandths, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::objects::{CelestialDecree, CelestialDecreeDatabase, CelestialDecreeNode, CelestialEmpire};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::celestial_empire::{args, CelestialDecrees, CelestialReforms, Decree};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
@@ -24,25 +25,27 @@ const STABILITY_COST: usize = 0x233fb08;
 
 /// The decree in force and the day it was enacted, in the Celestial
 /// Empire; it ends its duration later.
-const IN_FORCE: usize = 0x68;
-const ENACTED: usize = 0x70;
+const IN_FORCE: usize = CelestialEmpire::IN_FORCE;
+const ENACTED: usize = CelestialEmpire::ENACTED;
 /// The game's dates count hours.
 const HOURS_A_DAY: i32 = 24;
 /// The decrees' database, an `std::unordered_map` from key to decree,
 /// whose list is at `+0x08`; a node's decree is at `+0x30`.
 const DECREES: usize = 0x242bb08;
-const LIST: usize = 0x8;
-const NODE_DECREE: usize = 0x30;
+const LIST: usize = CelestialDecreeDatabase::LIST;
+const NODE_DECREE: usize = CelestialDecreeNode::DECREE;
 /// A decree's fields.
 mod decree {
+    use super::CelestialDecree;
+
     /// Its key.
-    pub const KEY: usize = 0x10;
+    pub const KEY: usize = CelestialDecree::KEY;
     /// Its cost in meritocracy, i32 thousandths.
-    pub const COST: usize = 0x34;
+    pub const COST: usize = CelestialDecree::COST;
     /// How many days it is in force (`duration`).
-    pub const DURATION: usize = 0x38;
+    pub const DURATION: usize = CelestialDecree::DURATION;
     /// The content trigger for whether the view offers it.
-    pub const POTENTIAL: usize = 0x260;
+    pub const POTENTIAL: usize = CelestialDecree::POTENTIAL;
 }
 /// `(decree, tag, reasons or null) -> bool`: whether the country may enact
 /// the decree now, writing the view's reasons why not.

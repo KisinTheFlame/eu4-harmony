@@ -7,44 +7,51 @@ use super::{action, conditions, content, envoys, questions, script, thousandths,
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Event, EventOption};
+use eu4_harmony_core_native::objects::{
+    Country, Empire, Event, EventOption, ImperialIncident as NativeImperialIncident, ImperialIncidentDef, ImperialReform as NativeImperialReform,
+    ImperialReformDatabase, IncidentVote, World,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::empire::{args, EmpireReforms, ImperialIncident, ImperialReform, IncidentOption};
 use eu4_harmony_remote::{CountryTag, Date};
 
 /// The Holy Roman Empire and the Celestial Empire, in the world itself.
-pub(super) const HRE: usize = 0x15d0;
-pub(super) const CELESTIAL: usize = 0x1b40;
+pub(super) const HRE: usize = World::HRE;
+pub(super) const CELESTIAL: usize = World::CELESTIAL;
 
 /// An empire's fields, the Holy Roman Empire's and the Celestial
 /// Empire's alike.
 pub(super) mod field {
+    use super::Empire;
+
     /// Its emperor's tag.
-    pub const EMPEROR: usize = 0x10;
+    pub const EMPEROR: usize = Empire::EMPEROR;
     /// Its imperial authority, or the Celestial Empire's mandate, i32
     /// thousandths.
-    pub const VALUE: usize = 0x18;
+    pub const VALUE: usize = Empire::VALUE;
     /// The reforms it has passed, in order, a game array of pointers.
-    pub const PASSED: usize = 0x20;
+    pub const PASSED: usize = Empire::PASSED;
     /// Whether this emperor has revoked a reform (the Holy Roman Empire's).
-    pub const REVOKED: usize = 0x504;
+    pub const REVOKED: usize = Empire::REVOKED;
 }
 
 /// The imperial reforms' database: at `+0x10` the reforms in load order, a
 /// `std::vector` of pointers.
 const REFORMS: usize = 0x242bcd0;
-const ORDER: usize = 0x10;
+const ORDER: usize = ImperialReformDatabase::ORDER;
 /// An imperial reform's fields.
 pub(super) mod reform {
+    use super::NativeImperialReform;
+
     /// Its key.
-    pub const KEY: usize = 0x10;
+    pub const KEY: usize = NativeImperialReform::KEY;
     /// The content trigger for whether the empire's view offers it.
-    pub const POTENTIAL: usize = 0xae8;
+    pub const POTENTIAL: usize = NativeImperialReform::POTENTIAL;
     /// The token of the empire it is a reform of (`empire = hre`).
-    pub const EMPIRE: usize = 0xbdc;
+    pub const EMPIRE: usize = NativeImperialReform::EMPIRE;
     /// The part of the view it is in (`gui_container`), a `std::string`.
-    pub const CONTAINER: usize = 0xc28;
+    pub const CONTAINER: usize = NativeImperialReform::CONTAINER;
 }
 /// The empires' tokens, as a reform names its empire.
 pub(super) const HRE_TOKEN: u32 = 0x2749;
@@ -69,45 +76,51 @@ const MOST: usize = 10_000;
 
 /// The Holy Roman Empire's membership and its incident, in the world.
 mod world_field {
+    use super::World;
+
     /// Nonzero once the Empire is gone, u8.
-    pub const GONE: usize = 0x1620;
+    pub const GONE: usize = World::HRE_GONE;
     /// Whether each country is a member: a pointer to bytes, one for each
     /// country by its [`super::MEMBER_INDEX`].
-    pub const MEMBERS: usize = 0x1648;
+    pub const MEMBERS: usize = World::HRE_MEMBERS;
     /// How many princes the Empire has, i32, as the incident's options count
     /// their votes of them.
-    pub const PRINCES: usize = 0x162c;
+    pub const PRINCES: usize = World::HRE_PRINCES;
     /// The imperial incident in progress, a pointer to an [`super::incident`];
     /// null with none.
-    pub const INCIDENT: usize = 0x1b18;
+    pub const INCIDENT: usize = World::HRE_INCIDENT;
 }
 /// A country's index into [`world_field::MEMBERS`], i32.
-const MEMBER_INDEX: usize = 0x14b8;
+const MEMBER_INDEX: usize = Country::MEMBER_INDEX;
 /// The imperial incident in progress.
 mod incident {
+    use super::{IncidentVote, NativeImperialIncident};
+
     /// Its definition, a pointer to a [`super::definition`].
-    pub const DEFINITION: usize = 0x0;
+    pub const DEFINITION: usize = NativeImperialIncident::DEFINITION;
     /// The scope its options are asked in, a scope of the game's own.
-    pub const SCOPE: usize = 0x8;
+    pub const SCOPE: usize = NativeImperialIncident::SCOPE;
     /// The option the emperor favors, i32.
-    pub const FAVORED: usize = 0xd8;
+    pub const FAVORED: usize = NativeImperialIncident::FAVORED;
     /// The day the emperor's choice comes into effect, i32, as the game
     /// keeps dates.
-    pub const ENDS: usize = 0xe0;
+    pub const ENDS: usize = NativeImperialIncident::ENDS;
     /// The members' picks, a game array of 12-byte entries: the member's tag
     /// (u64) and the option it supports (i32, at [`VOTE_OPTION`]).
-    pub const VOTES: usize = 0xe8;
-    pub const VOTE_SIZE: usize = 0xc;
-    pub const VOTE_OPTION: usize = 0x8;
+    pub const VOTES: usize = NativeImperialIncident::VOTES;
+    pub const VOTE_SIZE: usize = IncidentVote::SIZE;
+    pub const VOTE_OPTION: usize = IncidentVote::OPTION;
 }
 /// An imperial incident as its file defines it.
 mod definition {
+    use super::ImperialIncidentDef;
+
     /// Its key, a `std::string`, which is also the localisation key of its
     /// name.
-    pub const KEY: usize = 0x8;
+    pub const KEY: usize = ImperialIncidentDef::KEY;
     /// The id of its event, a `std::string`: the event's options are the
     /// incident's.
-    pub const EVENT: usize = 0x28;
+    pub const EVENT: usize = ImperialIncidentDef::EVENT;
 }
 /// How many votes are read at most.
 const MOST_VOTES: usize = 1_000;

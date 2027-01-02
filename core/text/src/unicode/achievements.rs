@@ -24,9 +24,11 @@
 //!    (pinyin order) instead of raw UTF-8 byte order.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::lang;
-use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::game_text;
-use eu4_harmony_core_native::points::{Function, Point};
+use eu4_harmony_core_native::{
+    containers, game_string, game_text,
+    objects::world::{Achievement, PlatformAchievement},
+    points::{Function, Point},
+};
 use eu4_harmony_loc::Language;
 use windows_sys::Win32::Globalization::{LCMapStringEx, LCMAP_SORTKEY};
 
@@ -39,16 +41,16 @@ const GET_DESC: usize = 0x95ed0;
 const SORT_LIST: usize = 0xdee070;
 
 /// Offsets on one achievement definition (`CAchievement`, 0x130 bytes).
-const LOCAL_NAME: usize = 0x30;
-const LOCAL_DESC: usize = 0x50;
-const PLATFORM: usize = 0x70;
+const LOCAL_NAME: usize = Achievement::LOCAL_NAME;
+const LOCAL_DESC: usize = Achievement::LOCAL_DESC;
+const PLATFORM: usize = Achievement::PLATFORM;
 /// Vtable slots on the platform achievement object (`0x1da5598`).
-const PLATFORM_NAME_SLOT: usize = 0x30;
-const PLATFORM_DESC_SLOT: usize = 0x38;
+const PLATFORM_NAME_SLOT: usize = PlatformAchievement::GET_NAME;
+const PLATFORM_DESC_SLOT: usize = PlatformAchievement::GET_DESC;
 
 /// Offsets on `CArray<CAchievement*>` passed to [`SORT_LIST`].
-const LIST_DATA: usize = 0x08;
-const LIST_COUNT: usize = 0x14;
+const LIST_DATA: usize = containers::ARRAY_DATA;
+const LIST_COUNT: usize = containers::ARRAY_COUNT;
 
 type GetText = unsafe extern "C" fn(*const u8, *mut u8) -> *mut u8;
 type SortList = unsafe extern "C" fn(*mut u8);

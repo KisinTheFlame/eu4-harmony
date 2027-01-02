@@ -47,24 +47,24 @@
 //! (`instant_text` / `delayed_text`). Banner/icon overlay textures set by
 //! `0xe0cfb0`/`0xe0d180` are not separately hashed.
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::{MouseInput, NativeString, World};
+use eu4_harmony_core_native::objects::{AlertSlot, MessageIconHolder, MouseInput, NativeString, World};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const ALERT_COUNT: usize = 0x72;
-const ALERT_STRIDE: usize = 0xa8;
-const MGR_ALERTS_BASE: usize = 0x28;
-const ALERT_DISMISSED_OFF: usize = 0x40;
-const ALERT_DISABLED_OFF: usize = 0x41;
-const ALERT_WINDOW_REL: usize = 0x20;
+const ALERT_STRIDE: usize = AlertSlot::SIZE;
+const MGR_ALERTS_BASE: usize = MessageIconHolder::ALERTS;
+const ALERT_DISMISSED_OFF: usize = MGR_ALERTS_BASE + AlertSlot::DISMISSED;
+const ALERT_DISABLED_OFF: usize = MGR_ALERTS_BASE + AlertSlot::DISABLED;
+const ALERT_WINDOW_REL: usize = AlertSlot::WINDOW;
 const ALERT_WINDOW_OFF: usize = MGR_ALERTS_BASE + ALERT_WINDOW_REL;
-const ALERT_INSTANT_TEXT_OFF: usize = 0x58;
-const ALERT_DELAYED_TEXT_OFF: usize = 0x78;
-const ALERT_PRIORITY_REL: usize = 0xa0;
+const ALERT_INSTANT_TEXT_OFF: usize = MGR_ALERTS_BASE + AlertSlot::INSTANT_TEXT;
+const ALERT_DELAYED_TEXT_OFF: usize = MGR_ALERTS_BASE + AlertSlot::DELAYED_TEXT;
+const ALERT_PRIORITY_REL: usize = AlertSlot::PRIORITY;
 const ALERT_PRIORITY_OFF: usize = MGR_ALERTS_BASE + ALERT_PRIORITY_REL;
-const MGR_ROUND_ROBIN: usize = 0x4af8;
+const MGR_ROUND_ROBIN: usize = MessageIconHolder::ROUND_ROBIN;
 const STACK_TAG_OFFSET: usize = 0x68;
 
 /// Entry to Part 3 of `0xdf5860` (`mov ebx, esi; mov [rbp], ebx; mov r15, rsi; mov [rbp+0x1a8], rsi`).

@@ -14,7 +14,7 @@
 //! final values.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::{campaign::globals::COUNTRY_MANAGER, Country, CountryManager};
+use eu4_harmony_core_native::objects::{campaign::globals::COUNTRY_MANAGER, Country, CountryManager, DiplomaticRelation};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::{Cell, RefCell};
@@ -24,8 +24,8 @@ const READ_PERSISTENT_ENTRY: usize = 0x14e4240;
 const REFRESH_RELATION_SLOTS: usize = 0x4e0cb0;
 const RECALC_DIPLO_SLOTS: usize = 0x93e630;
 
-const RELATION_FIRST_TAG: usize = 0x10;
-const RELATION_SECOND_TAG: usize = 0x18;
+const RELATION_FIRST_TAG: usize = DiplomaticRelation::SENDER;
+const RELATION_SECOND_TAG: usize = DiplomaticRelation::RECIPIENT;
 
 type RefreshRelationSlotsFn = unsafe extern "C" fn(usize);
 type RecalcDiploSlotsFn = unsafe extern "C" fn(usize);

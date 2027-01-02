@@ -6,7 +6,7 @@ use super::commands::{write, Block};
 use super::{action, envoys, with_state, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::Province;
+use eu4_harmony_core_native::objects::{Province, ProvinceGeometry, TradeCompanyInvestment, TradeCompanyInvestmentDatabase};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::trade_companies::args;
@@ -29,11 +29,11 @@ const IN_TRADE_COMPANY: u8 = Province::TRADE_COMPANY_BIT;
 /// The investments' database, a pointer, and its investments in index
 /// order: an array of pointers and their count, i32.
 const DATABASE: usize = 0x242be40;
-const INVESTMENTS: usize = 0x88;
-const INVESTMENT_COUNT: usize = 0x94;
+const INVESTMENTS: usize = TradeCompanyInvestmentDatabase::INVESTMENTS;
+const INVESTMENT_COUNT: usize = TradeCompanyInvestmentDatabase::INVESTMENT_COUNT;
 /// An investment's index and key.
-const INDEX: usize = 0x10;
-const KEY: usize = 0x20;
+const INDEX: usize = TradeCompanyInvestment::INDEX;
+const KEY: usize = TradeCompanyInvestment::KEY;
 /// Whether the country may make the investment in the province's area, and
 /// why not: `(tag, investment, province, made out, reasons) -> bool`,
 /// appending to `reasons`.
@@ -45,7 +45,7 @@ const COST: GameFunction<5> = GameFunction::at(0xb3f580);
 /// `(investment, out, tag)`, constructing `out`.
 const NAME: GameFunction<3> = GameFunction::at(0xb3ddc0);
 /// The province's area, in its map data.
-const AREA: usize = 0x40;
+const AREA: usize = ProvinceGeometry::AREA;
 /// The most investments read.
 const MOST: usize = 1_000;
 

@@ -16,6 +16,7 @@
 //! verifying the live link state (`*(tail + 0xf0) == 0` and `GetType(tail)`).
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{Effect, IfEffect};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -30,8 +31,8 @@ const GET_TYPE: usize = 0x43ebd0;
 /// `CIfEffect` deleting destructor (`vtable + 0x00`).
 const IF_DTOR: usize = 0x5ed370;
 
-const NEXT_OFFSET: usize = 0xf0;
-const VTABLE_GET_TYPE: usize = 0x40;
+const NEXT_OFFSET: usize = IfEffect::NEXT;
+const VTABLE_GET_TYPE: usize = Effect::GET_TYPE;
 const TYPE_ELSE: i32 = 0x3638;
 
 /// Fixed-size direct-mapped cache slots per thread. Active `if` chains are

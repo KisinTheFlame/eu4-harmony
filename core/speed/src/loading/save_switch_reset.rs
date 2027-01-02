@@ -27,7 +27,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     application::functions::RESET_GAME_HISTORY_CHECK,
     campaign::functions::{MAKE_NAMES, REBUILD_PROVINCE_MODIFIERS},
-    World,
+    SaveGameEntry, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -40,10 +40,10 @@ const SAVE_ENTRY_VTABLE: usize = 0x1d65e28;
 const SETUP_APPLY_LOADED_SAVE: usize = 0x110d760;
 const SETUP_ENQUEUE_LOAD_CMD: usize = 0x1133815;
 const SETUP_ENQUEUE_LOAD_NEXT: usize = 0x113381c;
-const SAVE_ENTRY_IS_DIR: usize = 0xa0;
-const SAVE_ENTRY_META: usize = 0xa8;
-const SAVE_ENTRY_IS_CLOUD: usize = 0x1a8;
-const SAVE_ENTRY_PATH: usize = 0x280;
+const SAVE_ENTRY_IS_DIR: usize = SaveGameEntry::IS_DIR;
+const SAVE_ENTRY_META: usize = SaveGameEntry::META;
+const SAVE_ENTRY_IS_CLOUD: usize = SaveGameEntry::IS_CLOUD;
+const SAVE_ENTRY_PATH: usize = SaveGameEntry::PATH;
 const SAVE_ENTRY_PATH_LEN: usize = SAVE_ENTRY_PATH + 0x10;
 
 const RESET_HISTORY_LOAD: usize = 0x21048e;

@@ -7,7 +7,9 @@ use super::{geography, thousandths, with_state, Ctx, GResult, Session, Status, T
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::globals, Province, TradeNode as NativeTradeNode, TradeNodeDefinition};
+use eu4_harmony_core_native::objects::{
+    campaign::globals, Province, TradeIncoming, TradeLink, TradeNode as NativeTradeNode, TradeNodeDefinition, TradeNodeEntry, World,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::trade::args;
 use eu4_harmony_remote::{
@@ -19,49 +21,49 @@ use std::collections::BTreeSet;
 /// The world's trade nodes: inline, [`NODE_SIZE`] bytes each, at the
 /// pointer [`NODES`], their count (i32) at [`NODE_COUNT`]; a node's place is
 /// its definition's index, and place 0 is no node.
-pub(super) const NODES: usize = 0x21b0;
-pub(super) const NODE_COUNT: usize = 0x21bc;
-pub(super) const NODE_SIZE: usize = 0x138;
+pub(super) const NODES: usize = World::TRADE_NODES;
+pub(super) const NODE_COUNT: usize = World::TRADE_NODE_COUNT;
+pub(super) const NODE_SIZE: usize = NativeTradeNode::SIZE;
 /// A node's fields: its definition; its value and the part its provinces
 /// make, fixed point in ducats; the trade power of all its countries; the
 /// countries' entries, a pointer to [`ENTRY_SIZE`]-byte entries by the
 /// country's index; what comes in, a vector (begin, end) of
 /// [`INCOMING_SIZE`]-byte items.
 pub(super) const DEFINITION: usize = NativeTradeNode::DEFINITION;
-const VALUE: usize = 0xb0;
-const LOCAL_VALUE: usize = 0xb4;
-const TOTAL_POWER: usize = 0xc8;
-pub(super) const ENTRIES: usize = eu4_harmony_core_world::envoys::ENTRIES;
-pub(super) const ENTRY_SIZE: usize = eu4_harmony_core_world::envoys::ENTRY_SIZE;
-const INCOMING: usize = 0xf0;
-const INCOMING_SIZE: usize = 0x20;
+const VALUE: usize = NativeTradeNode::VALUE;
+const LOCAL_VALUE: usize = NativeTradeNode::LOCAL_VALUE;
+const TOTAL_POWER: usize = NativeTradeNode::TOTAL_POWER;
+pub(super) const ENTRIES: usize = NativeTradeNode::ENTRIES;
+pub(super) const ENTRY_SIZE: usize = TradeNodeEntry::SIZE;
+const INCOMING: usize = NativeTradeNode::INCOMING;
+const INCOMING_SIZE: usize = TradeIncoming::SIZE;
 /// An incoming item's value, fixed point, and the definition it comes from.
-const INCOMING_VALUE: usize = 0x10;
-const INCOMING_FROM: usize = 0x18;
+const INCOMING_VALUE: usize = TradeIncoming::VALUE;
+const INCOMING_FROM: usize = TradeIncoming::FROM;
 /// A definition's key and name (`std::string`s), its index, and its links
 /// downstream, a vector (begin, end) of [`LINK_SIZE`]-byte items, each with
 /// the definition it leads to at [`LINK_TO`].
 pub(super) const KEY: usize = TradeNodeDefinition::KEY;
-pub(super) const NAME: usize = 0x30;
-pub(super) const INDEX: usize = 0xd8;
-pub(super) const LINKS: usize = 0x98;
-pub(super) const LINK_SIZE: usize = 0x78;
-pub(super) const LINK_TO: usize = 0x30;
+pub(super) const NAME: usize = TradeNodeDefinition::NAME;
+pub(super) const INDEX: usize = TradeNodeDefinition::INDEX;
+pub(super) const LINKS: usize = TradeNodeDefinition::LINKS;
+pub(super) const LINK_SIZE: usize = TradeLink::SIZE;
+pub(super) const LINK_TO: usize = TradeLink::TO;
 /// A country's entry: its tag; its trade power before what it gives and
 /// gets (`val`), the demand and power that bound it, what it gives away and
 /// gets, fixed point; its merchant: whether it has one, of what kind
 /// ([`STEER`] or collect), toward which link; whether it is its home node.
-const ENTRY_TAG: usize = 0x10;
-const OWN_POWER: usize = 0x48;
-const MAX_DEMAND: usize = 0x44;
-const MAX_POWER: usize = 0x4c;
-const GIVEN: usize = 0x50;
-const GOT: usize = 0x54;
-pub(super) const HAS_MERCHANT: usize = eu4_harmony_core_world::envoys::HAS_MERCHANT;
-const MERCHANT_KIND: usize = 0xac;
+const ENTRY_TAG: usize = TradeNodeEntry::COUNTRY;
+const OWN_POWER: usize = TradeNodeEntry::OWN_POWER;
+const MAX_DEMAND: usize = TradeNodeEntry::MAX_DEMAND;
+const MAX_POWER: usize = TradeNodeEntry::MAX_POWER;
+const GIVEN: usize = TradeNodeEntry::GIVEN;
+const GOT: usize = TradeNodeEntry::GOT;
+pub(super) const HAS_MERCHANT: usize = TradeNodeEntry::HAS_MERCHANT;
+const MERCHANT_KIND: usize = TradeNodeEntry::MERCHANT_KIND;
 const STEER: u8 = 1;
-pub(super) const STEER_LINK: usize = 0xa8;
-pub(super) const HOME: usize = 0xad;
+pub(super) const STEER_LINK: usize = TradeNodeEntry::STEER_LINK;
+pub(super) const HOME: usize = TradeNodeEntry::HOME;
 /// The game's share of a country in a node: (node, out, tag), thousandths;
 /// whether a country collects there: (node, tag).
 const SHARE: GameFunction<3> = GameFunction::at(0xb573a0);

@@ -14,6 +14,7 @@ use mechanics::{interact, mechanics};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{GovReformStack, Government as NativeGovernment, GovernmentReform, GovernmentReformTier, GovernmentType};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::government::args;
 use eu4_harmony_remote::{
@@ -22,29 +23,29 @@ use eu4_harmony_remote::{
 };
 
 /// The country's government, its rank and its reform progress.
-pub(super) const GOVERNMENT: usize = 0x1420;
-const RANK: usize = 0x2860;
-const REFORM_PROGRESS: usize = 0x9a68;
+pub(super) const GOVERNMENT: usize = Country::GOVERNMENT;
+const RANK: usize = Country::GOVERNMENT_RANK;
+const REFORM_PROGRESS: usize = Country::REFORM_PROGRESS;
 /// The government: its type, and its reform stack, a `std::deque` of reform
 /// pointers, two to a block: the block map, its size, the first element's
 /// place and the count.
-const TYPE: usize = 0x10;
-const STACK: usize = 0x38;
-const STACK_MAP: usize = 0x20;
-const STACK_MAP_SIZE: usize = 0x28;
-const STACK_FIRST: usize = 0x30;
-const STACK_COUNT: usize = 0x38;
+const TYPE: usize = NativeGovernment::GOV_TYPE;
+const STACK: usize = NativeGovernment::STACK;
+const STACK_MAP: usize = GovReformStack::MAP;
+const STACK_MAP_SIZE: usize = GovReformStack::MAP_SIZE;
+const STACK_FIRST: usize = GovReformStack::FIRST;
+const STACK_COUNT: usize = GovReformStack::COUNT;
 /// The government type: its key, and its tiers, a game array of tiers, each
 /// with its key and its reforms, a game array of reforms.
-const TYPE_KEY: usize = 0x40;
-const TIERS: usize = 0x60;
-const TIER_KEY: usize = 0x10;
-const TIER_REFORMS: usize = 0x30;
+const TYPE_KEY: usize = GovernmentType::KEY;
+const TIERS: usize = GovernmentType::TIERS;
+const TIER_KEY: usize = GovernmentReformTier::KEY;
+const TIER_REFORMS: usize = GovernmentReformTier::REFORMS;
 /// A reform: its key, its conditions for being offered (`potential`) and
 /// for being adopted (`trigger`).
-const REFORM_KEY: usize = 0x10;
-const POTENTIAL: usize = 0x1b0;
-const TRIGGER: usize = 0x228;
+const REFORM_KEY: usize = GovernmentReform::KEY;
+const POTENTIAL: usize = GovernmentReform::POTENTIAL;
+const TRIGGER: usize = GovernmentReform::TRIGGER;
 /// `(country, key) -> bool`, whether the country may enact the reform with
 /// that key in its next tier; `(country, key, free) -> bool`, whether it may
 /// change a tier's reform to it, paying reform progress unless `free`.

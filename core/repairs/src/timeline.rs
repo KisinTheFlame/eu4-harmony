@@ -54,7 +54,8 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::{globals, tag},
-        Application, GraphicalMap, InGameIdler, Province, World,
+        list, Application, CapitalHistoryEntry, ChangedTagHistoryEntry, GraphicalMap, HistoryEntry, InGameIdler, MapColorHistoryEntry, Province,
+        StringHistoryEntry, Timeline, TimelineData, TimelineState, World,
     },
     points::{Function, GameFunction, Point},
 };
@@ -102,35 +103,35 @@ const STATE_BORDER_INVALID_AT: usize = 0x12dc4d0;
 
 // --- Struct field offsets ---
 
-const TIMELINE_SPEED: usize = 0x10;
-const TIMELINE_STATE: usize = 0x18;
-const TIMELINE_DEFAULT_STATE: usize = 0x20;
+const TIMELINE_SPEED: usize = Timeline::SPEED;
+const TIMELINE_STATE: usize = Timeline::STATE;
+const TIMELINE_DEFAULT_STATE: usize = Timeline::DEFAULT_STATE;
 
-const DATA_EVENTS_END: usize = 0x8;
-const DATA_EVENTS_CAP: usize = 0x10;
-const DATA_SNAPSHOTS: usize = 0x18;
+const DATA_EVENTS_END: usize = TimelineData::EVENTS + 0x8;
+const DATA_EVENTS_CAP: usize = TimelineData::EVENTS + 0x10;
+const DATA_SNAPSHOTS: usize = TimelineData::SNAPSHOTS;
 
-const STATE_OWNERS_BEGIN: usize = 0x8;
-const STATE_OWNERS_END: usize = 0x10;
-const STATE_SIZE: usize = 0x80;
+const STATE_OWNERS_BEGIN: usize = TimelineState::OWNERS;
+const STATE_OWNERS_END: usize = TimelineState::OWNERS + 0x8;
+const STATE_SIZE: usize = TimelineState::SIZE;
 
-const WORLD_START_DATE: usize = 0x1df4;
+const WORLD_START_DATE: usize = World::START_DATE;
 
-const PROVINCE_TRIBAL_OWNER: usize = 0x488;
-const PROVINCE_HISTORY_HEAD: usize = 0x50;
+const PROVINCE_TRIBAL_OWNER: usize = Province::TRIBAL_OWNER;
+const PROVINCE_HISTORY_HEAD: usize = Province::HISTORY_HEAD;
 
-const NODE_NEXT: usize = 0x10;
-const ITEM_DATE: usize = 0x10;
-const ITEM_CHILDREN_HEAD: usize = 0x20;
-const ITEM_CHANGED_TAG: usize = 0x40;
-const ITEM_CAPITAL_PROVINCE: usize = 0x40;
-const ITEM_OWNER_TAG: usize = 0x58;
-const ITEM_STRING: usize = 0x60;
-const ITEM_COLOR_META: usize = 0x70;
-const ITEM_COLOR_RGBA: usize = 0x78;
-const ITEM_FAKE_OWNER: usize = 0x79;
-const ITEM_COLOR_IS_NULL: usize = 0x88;
-const ITEM_VTABLE_GET_TOKEN: usize = 0x80;
+const NODE_NEXT: usize = list::NEXT;
+const ITEM_DATE: usize = HistoryEntry::DATE;
+const ITEM_CHILDREN_HEAD: usize = HistoryEntry::CHILDREN_HEAD;
+const ITEM_CHANGED_TAG: usize = ChangedTagHistoryEntry::TAG;
+const ITEM_CAPITAL_PROVINCE: usize = CapitalHistoryEntry::PROVINCE;
+const ITEM_OWNER_TAG: usize = HistoryEntry::TAG;
+const ITEM_STRING: usize = StringHistoryEntry::TEXT;
+const ITEM_COLOR_META: usize = MapColorHistoryEntry::META;
+const ITEM_COLOR_RGBA: usize = MapColorHistoryEntry::RGBA;
+const ITEM_FAKE_OWNER: usize = HistoryEntry::FAKE_OWNER;
+const ITEM_COLOR_IS_NULL: usize = MapColorHistoryEntry::IS_NULL;
+const ITEM_VTABLE_GET_TOKEN: usize = HistoryEntry::GET_TOKEN;
 
 const TOKEN_OWNER: u32 = 0x2841;
 const TOKEN_CAPITAL: u32 = 0x284e;
@@ -140,8 +141,8 @@ const TOKEN_COUNTRY_MAPCOLOR: u32 = 0x3424;
 const TOKEN_COUNTRY_ADJECTIVE: u32 = 0x3425;
 
 const TIMELINE_MAP_MODE: u32 = 0x25;
-const IDLER_COLORS_DUE: usize = 0x34;
-const IDLER_COLORS_AT: usize = 0x38;
+const IDLER_COLORS_DUE: usize = InGameIdler::COLORS_DUE;
+const IDLER_COLORS_AT: usize = InGameIdler::COLORS_AT;
 const NAME_REFRESH_INTERVAL_SECS: f32 = 0.25;
 
 /// EU4 encoded date `1.1.1` used by undated top-level history entries.

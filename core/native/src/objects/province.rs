@@ -5,7 +5,7 @@ use eu4_harmony_core_base::Result;
 
 impl ModifierSet {
     /// Byte size of one `(modifier_id: i32, value: i32)` pair in [`Self::PAIRS`].
-    pub const PAIR: usize = 8;
+    pub const PAIR: usize = ModifierPair::SIZE;
     /// Sentinel modifier index marking an unused slot when [`Self::BY_MODIFIER`] is set.
     pub const NONE: i32 = 0x286;
 }
@@ -46,7 +46,7 @@ impl ProvinceGeometry {
 
 impl Institution {
     /// Offset of the database's vector (`begin`, `end`) of pointers to institutions.
-    pub const DATABASE_LIST: usize = 0x10;
+    pub const DATABASE_LIST: usize = InstitutionDatabase::INSTITUTIONS;
 }
 
 impl GreatProjectDef {
@@ -67,7 +67,7 @@ impl Province {
     pub const UNDISCOVERED_BIT: u8 = 0x10;
     pub const BUILDING_SLOT: usize = BuildingSlot::SIZE;
     pub const MOTHBALLED: u8 = 2;
-    pub const VALID: usize = 0x40;
+    pub const VALID: usize = Culture::VALID;
     pub const TRADE_COMPANY_BIT: u8 = 4;
     pub const CITY_BIT: u8 = 0x10;
     pub const HISTORY_ENTRY_DATE: usize = HistoryEntry::DATE;

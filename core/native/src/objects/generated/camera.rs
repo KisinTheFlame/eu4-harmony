@@ -29,9 +29,27 @@ native_object! {
         min_height: i32 @ 0x6ec,
         /// Maximum allowed height (`i32`, from `NFrontend.CAMERA_MAX_HEIGHT`).
         max_height: i32 @ 0x6f0,
+        /// Nonzero while camera glide movement is active.
+        moving: bool @ 0x6f4,
         /// Nonzero while camera movement is locked.
         mut locked: bool @ 0x758,
+        /// Camera movement speed multiplier (`f32`).
+        mut speed_mult: f32 @ 0x774,
         /// Nonzero when the map wraps horizontally from right edge to left.
         wraps: bool @ 0x778,
+    }
+}
+
+native_object! {
+    /// One embedded camera projection view (`0x218` bytes, at `Camera::{MAIN_VIEW, LEFT_WRAP_VIEW, RIGHT_WRAP_VIEW}`).
+    pub struct CameraView (size = 0x218) {
+        /// 4×4 view-projection matrix (`[f32; 16]`).
+        sub matrix: InlineArray<f32, 16> @ 0x80,
+        /// View eye position `[x, y, z]`.
+        sub position: InlineArray<f32, 3> @ 0x180,
+        /// View target look-at point `[x, y, z]`.
+        sub look_at: InlineArray<f32, 3> @ 0x18c,
+        /// View up direction `[x, y, z]`.
+        sub up: InlineArray<f32, 3> @ 0x198,
     }
 }

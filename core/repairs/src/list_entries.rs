@@ -20,6 +20,7 @@ use super::{
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
+    objects::{list, DiplomacyShieldEntry, DiplomacyShieldEntry2, GuiConnectionSignal, GuiElement, GuiListEntry, GuiScrollList},
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,19 +29,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const LIST_KILL: usize = 0x163d6f0;
 /// A list's class, and the kill's place in it.
 const LIST: usize = 0x1da4910;
-const LIST_KILL_SLOT: usize = 0x78;
+const LIST_KILL_SLOT: usize = GuiScrollList::KILL;
 /// The list's flag that it was killed, and its signal, whose connections
 /// are its entries: a list of nodes at `+0x10`, each with its entry at `+0`
 /// and the next node at `+0x10`.
-const KILLED_FLAG: usize = 0xc4;
-const SIGNAL: usize = 0xf0;
-const CONNECTIONS: usize = 0x10;
-const CONNECTION_ITEM: usize = 0;
-const CONNECTION_NEXT: usize = 0x10;
+const KILLED_FLAG: usize = GuiElement::DEAD;
+const SIGNAL: usize = GuiScrollList::SIGNAL;
+const CONNECTIONS: usize = GuiConnectionSignal::CONNECTIONS;
+const CONNECTION_ITEM: usize = list::ITEM;
+const CONNECTION_NEXT: usize = list::NEXT;
 /// `(holder)`: a window holder's destructor, which every entry's runs, and
 /// the holder's window, which the list's kill killed and forgot.
 const HOLDER_DESTRUCTOR: GameFunction<1> = GameFunction::at(0x152e030);
-const HOLDER_WINDOW: usize = 0x40;
+const HOLDER_WINDOW: usize = GuiListEntry::WINDOW;
 
 /// The classes of the entries left, each with its deleting destructor: the
 /// map modes' entry, the policies' (`countrydecisionsview_possiblepolicy`),
@@ -61,7 +62,14 @@ const ENTRIES: [(usize, usize, &str); 6] = [
 /// their destructors destroy them from there: their texts, then the
 /// holder's, then freed. Each class with its size and its texts, its own
 /// first.
-const SHIELDS: [(usize, usize, &[usize]); 2] = [(0x1d3a778, 0x198, &[0x88, 0x68]), (0x1d3a648, 0x1d8, &[0x1b8, 0x198, 0x88, 0x68])];
+const SHIELDS: [(usize, usize, &[usize]); 2] = [
+    (0x1d3a778, DiplomacyShieldEntry::SIZE, &[DiplomacyShieldEntry::TEXT_B, DiplomacyShieldEntry::TEXT_A]),
+    (
+        0x1d3a648,
+        DiplomacyShieldEntry2::SIZE,
+        &[DiplomacyShieldEntry2::TEXT_D, DiplomacyShieldEntry2::TEXT_C, DiplomacyShieldEntry2::TEXT_B, DiplomacyShieldEntry2::TEXT_A],
+    ),
+];
 
 /// The entries the kills left, each with its class.
 static WAITING: Waiting<usize> = Waiting::new();

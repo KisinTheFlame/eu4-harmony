@@ -50,7 +50,7 @@ pub fn answer(Session { m, ctx, .. }: Session, args::Answer { question, option }
     let Some(&chosen) = options.get(option as usize) else {
         return Err(checks::no_option(question, option));
     };
-    if !may_choose(m, chosen, w.window.scope_addr())? {
+    if !may_choose(m, chosen, w.window.scope().addr())? {
         return Err(checks::not_allowed(question, option));
     }
     CHOOSE.call(m, [w.window.addr(), option as usize])?;
@@ -145,7 +145,7 @@ fn may_choose(m: &Memory, option: EventOption, scope: usize) -> GResult<bool> {
 }
 
 fn read(m: &Memory, w: &Window) -> GResult<Question> {
-    let scope = w.window.scope_addr();
+    let scope = w.window.scope().addr();
     let mut open = Vec::new();
     for (index, option) in options(m, w.event)?.into_iter().enumerate() {
         if may_choose(m, option, scope)? {
@@ -164,7 +164,7 @@ fn read(m: &Memory, w: &Window) -> GResult<Question> {
 }
 
 fn description(m: &Memory, w: &Window) -> GResult<String> {
-    let scope = w.window.scope_addr();
+    let scope = w.window.scope().addr();
     let (_, key) = game_string::written(m, |slot| DESCRIPTION_KEY.call(m, [w.event.addr(), slot, scope]))?;
     localize(m, scope, &key)
 }

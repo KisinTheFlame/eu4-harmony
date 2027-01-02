@@ -45,7 +45,7 @@ use eu4_harmony_core_native::objects::{
         globals::{COUNTRY_MANAGER, WORLD},
         tag,
     },
-    Country, CountryManager, CountryRelation, World,
+    Country, CountryManager, CountryRelation, DiplomacyView, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -56,13 +56,13 @@ const UPDATE_DIPLO_LISTBOX_FN: usize = 0xf01dc0;
 
 /// `CWorld + 0x74c8`: active `CSaveGame*` loader pointer during save loading
 /// (null during normal gameplay).
-const WORLD_SAVE_LOADER_PTR: usize = 0x74c8;
+const WORLD_SAVE_LOADER_PTR: usize = World::SAVE_LOADER;
 /// `CCountry + 0x2884`: diplomacy dirty flag set to `1` by every `rel+0x46 |= 4` site.
-const COUNTRY_DIPLO_DIRTY: usize = 0x2884;
+const COUNTRY_DIPLO_DIRTY: usize = Country::DIPLO_DIRTY;
 /// `CRelation + 0x46`: relation flags byte (bit 2 = `0x04`).
-const REL_FLAGS_46: usize = 0x46;
+const REL_FLAGS_46: usize = CountryRelation::FLAGS_46;
 /// `CDiplomacyView + 0x138`: currently viewed country tag.
-const VIEW_TAG: usize = 0x138;
+const VIEW_TAG: usize = DiplomacyView::TAG;
 
 /// Maximum positive `i16` tag index supported by the bitsets (`32,768` tags).
 const BITSET_WORDS: usize = 512;

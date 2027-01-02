@@ -44,6 +44,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
+    application::GameSettings,
     campaign::{
         classes::MAP_MANAGER,
         functions::{DO_AUTOSAVE as DO_AUTOSAVE_RVA, DO_AUTOSAVE_BYTES, IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},
@@ -54,7 +55,7 @@ use eu4_harmony_core_native::objects::{
         functions::SETUP_RENDER_STATE,
         globals::{MANAGER as GUI_MANAGER, OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
     },
-    Application, Camera, GuiEditBox, GuiManager, GuiScene, InGameIdler, World,
+    list, Application, Camera, GameSession, GuiEditBox, GuiElement, GuiManager, GuiScene, InGameIdler, LocalCommandHandler, MouseInput, World,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -68,7 +69,7 @@ use std::time::{Duration, Instant};
 pub const SPEED_UP: SpeedUp = SpeedUp::new("drawing-thread", "frames", points, false);
 
 /// `CInGameIdler` (`MAP_MANAGER`) vtable slot `+0x20` (`INGAME_FRAME`).
-const INGAME_FRAME_SLOT: usize = 0x20;
+const INGAME_FRAME_SLOT: usize = InGameIdler::UPDATE_SLOT;
 type InGameFrame = unsafe extern "C" fn(usize, u8);
 static ORIGINAL_INGAME_FRAME: AtomicUsize = AtomicUsize::new(0);
 
@@ -84,36 +85,36 @@ const REGISTER_MAIN_THREAD: usize = 0x171e7e0;
 
 /// Session command callback wired by `0x20f810` around `0x14ca360`.
 const SESSION_COMMAND_CALLBACK: usize = 0x74c170;
-const SESSION_CALLBACK_CTX: usize = 0x830;
-const SESSION_CALLBACK_FN: usize = 0x838;
-const SESSION_HANDLER: usize = 0x58;
+const SESSION_CALLBACK_CTX: usize = GameSession::CALLBACK_CTX;
+const SESSION_CALLBACK_FN: usize = GameSession::CALLBACK_FN;
+const SESSION_HANDLER: usize = GameSession::HANDLER;
 const LOCAL_HANDLER_VTABLE: usize = 0x1d96178;
-const LOCAL_HANDLER_QUEUE: usize = 0x118;
-const LOCAL_HANDLER_LIST_COUNT: usize = 0xd8;
+const LOCAL_HANDLER_QUEUE: usize = LocalCommandHandler::QUEUE;
+const LOCAL_HANDLER_LIST_COUNT: usize = LocalCommandHandler::LIST_COUNT;
 const TBB_QUEUE_HEAD: usize = 0x0;
 const TBB_QUEUE_TAIL: usize = 0x80;
 const TBB_QUEUE_INVALID: usize = 0x110;
 
 /// World field toggled around mid-day frames (`0x769efb`, `0x769f24`).
-const WORLD_IN_MID_DAY: usize = 0x1e18;
-const IDLER_EVENTS: usize = 0x1208;
-const EVENT_LIST_TAIL: usize = 0x08;
-const EVENT_LIST_COUNT: usize = 0x10;
-const EVENT_LIST_ITERATING: usize = 0x14;
+const WORLD_IN_MID_DAY: usize = World::IN_MID_DAY;
+const IDLER_EVENTS: usize = InGameIdler::EVENTS;
+const EVENT_LIST_TAIL: usize = list::TAIL;
+const EVENT_LIST_COUNT: usize = list::COUNT;
+const EVENT_LIST_ITERATING: usize = list::CHANGING;
 // Corresponds to `MouseInput` (`core/native/src/objects/gui.rs`):
 // `EVENT_ACTION` = `kind`, `EVENT_SUBTYPE` = `button`, `EVENT_KIND` = `device`.
-const EVENT_ACTION: usize = 0x14;
-const EVENT_SUBTYPE: usize = 0x18;
-const EVENT_XREL: usize = 0x28;
-const EVENT_YREL: usize = 0x2c;
-const EVENT_KIND: usize = 0x50;
-const EVENT_HANDLED: usize = 0x54;
-const EVENT_PREV: usize = 0x58;
-const EVENT_NEXT: usize = 0x60;
-const EVENT_PENDING_DELETE: usize = 0x68;
-const EVENT_NODE_SIZE: usize = 0x70;
-const GUI_HOVERED: usize = 0x130;
-const GUI_ELEMENT_ALLOWS_WHEEL: usize = 0x8a;
+const EVENT_ACTION: usize = MouseInput::KIND;
+const EVENT_SUBTYPE: usize = MouseInput::BUTTON;
+const EVENT_XREL: usize = MouseInput::XREL;
+const EVENT_YREL: usize = MouseInput::YREL;
+const EVENT_KIND: usize = MouseInput::DEVICE;
+const EVENT_HANDLED: usize = MouseInput::HANDLED;
+const EVENT_PREV: usize = MouseInput::PREV;
+const EVENT_NEXT: usize = MouseInput::NEXT;
+const EVENT_PENDING_DELETE: usize = MouseInput::PENDING_DELETE;
+const EVENT_NODE_SIZE: usize = MouseInput::SIZE;
+const GUI_HOVERED: usize = GuiManager::CURRENT_HIT;
+const GUI_ELEMENT_ALLOWS_WHEEL: usize = GuiElement::ALLOWS_WHEEL;
 
 /// `CInGameIdler::CheckAutoSave` (`0x826bc0`), called at `0x8152e5` inside
 /// `CInGameIdler::Update`: shows `"AUTOSAVING"` for one frame (`idler+0x59c`)
@@ -122,11 +123,11 @@ const AUTOSAVE_CHECK: usize = 0x826bc0;
 type AutoSaveCheck = unsafe extern "C" fn(usize);
 static ORIGINAL_AUTOSAVE_CHECK: Function<AutoSaveCheck> = Function::new();
 const DO_AUTOSAVE: GameFunction<0> = GameFunction::at(DO_AUTOSAVE_RVA);
-const SESSION_ACTIVE_A: usize = 0x54;
-const SESSION_ACTIVE_B: usize = 0x55;
-const IDLER_AUTOSAVE_REQUESTED: usize = 0x588;
-const IDLER_AUTOSAVE_SHOWING: usize = 0x59c;
-const SETTINGS_CLOUD_AUTOSAVE: usize = 0x289;
+const SESSION_ACTIVE_A: usize = GameSession::ACTIVE_A;
+const SESSION_ACTIVE_B: usize = GameSession::ACTIVE_B;
+const IDLER_AUTOSAVE_REQUESTED: usize = InGameIdler::AUTOSAVE_REQUESTED;
+const IDLER_AUTOSAVE_SHOWING: usize = InGameIdler::AUTOSAVE_SHOWING;
+const SETTINGS_CLOUD_AUTOSAVE: usize = GameSettings::CLOUD_AUTOSAVE;
 
 /// Predicate tested against each live, visible GUI owner returned by a live
 /// scene hit-list query.
@@ -193,13 +194,13 @@ const HEAD_GOES_ON: usize = 0x8185ee;
 const HEAD_END: usize = 0x818661;
 /// The settings' global, which the head's first instruction reads.
 use eu4_harmony_core_native::objects::application::globals::SETTINGS;
-const APP_IDLER: usize = 0x40;
-const APP_QUITS: usize = 0x83;
-const APP_FOCUS: usize = 0xb8;
-const APP_PUMP_QUITS: usize = 0x2f8;
-const APP_MINIMIZED: usize = 0x2f9;
-const APP_SESSION: usize = 0x370;
-const GRAPHICS_PRESENT_OK: usize = 0x530;
+const APP_IDLER: usize = Application::IDLER;
+const APP_QUITS: usize = Application::QUITS;
+const APP_FOCUS: usize = Application::FOCUS;
+const APP_PUMP_QUITS: usize = Application::PUMP_QUITS;
+const APP_MINIMIZED: usize = Application::MINIMIZED;
+const APP_SESSION: usize = Application::SESSION;
+const GRAPHICS_PRESENT_OK: usize = GuiScene::PRESENT_OK;
 /// The console's debug country, whose values the debug text works out.
 const DEBUG_COUNTRY: usize = 0x2340040;
 /// First GUI scene pass walk gate (`0x14dd049`).
@@ -214,14 +215,14 @@ static ORIGINAL_FRAME_CHECK: Function<FrameCheck> = Function::new();
 const CAMERA_LENGTH: usize = 0x831192;
 const CAMERA_LENGTH_TAKEN: usize = 0x83119b;
 const CAMERA_UPDATE: GameFunction<5> = GameFunction::at(0x109bee0);
-const IDLER_FRAME_LENGTH: usize = 0x1658;
-const IDLER_MAP: usize = 0x11c0;
+const IDLER_FRAME_LENGTH: usize = InGameIdler::FRAME_LENGTH;
+const IDLER_MAP: usize = InGameIdler::MAP;
 const MAP_LENGTH: usize = 0x8188f4;
 const MAP_LENGTH_TAKEN: usize = 0x8188fd;
-const IDLER_CAMERA_A: usize = 0x68;
-const IDLER_CAMERA_B: usize = 0x60;
-const IDLER_HOLDS_CAMERA: usize = 0x1b80;
-const IDLER_HOLDS_CAMERA_2: usize = 0x3b0;
+const IDLER_CAMERA_A: usize = InGameIdler::CAMERA_A;
+const IDLER_CAMERA_B: usize = InGameIdler::CAMERA_B;
+const IDLER_HOLDS_CAMERA: usize = InGameIdler::HOLDS_CAMERA;
+const IDLER_HOLDS_CAMERA_2: usize = InGameIdler::TOOLTIPS;
 
 #[cfg(feature = "dev")]
 pub fn main_draw_point(before: fn(&mut Call)) -> Point {

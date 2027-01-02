@@ -12,6 +12,7 @@
 //! The cache wrapper (`0x776b90`) uses the same loop and update; it also
 //! wakes the thread after setting its closure's stop byte.
 use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::objects::{GameSession, LocalCommandHandler};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,8 +24,8 @@ use std::time::Duration;
 const UPDATE: usize = 0x5c4460;
 /// The object the update is handed points to, its member updated and the
 /// member's method.
-const UPDATED: usize = 0x58;
-const UPDATE_METHOD: usize = 0x40;
+const UPDATED: usize = GameSession::HANDLER;
+const UPDATE_METHOD: usize = LocalCommandHandler::UPDATE;
 /// How long the game's update sleeps.
 const SLEEP: Duration = Duration::from_millis(50);
 /// In `0x5cde60`, after the save is written: `mov byte ptr [rsp + 0x30], 1`,

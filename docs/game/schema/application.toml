@@ -3,10 +3,211 @@
 [structs.Application]
 doc = "The global application singleton (`CEU4Application`, at [`crate::objects::application::globals::APP`])."
 fields = [
+  { offset = 0x40, name = "idler", type = "usize", doc = "Active base idler pointer (`CIdler*`)." },
   { offset = 0x48, name = "switch_pending", type = "bool", doc = "Nonzero when an idler switch is pending on the next frame." },
+  { offset = 0x83, name = "quits", kind = "mut", type = "u8", doc = "Quit flag (`u8`; `+0x84` is the adjacent restart flag)." },
+  { offset = 0xb8, name = "focus", type = "bool", doc = "Nonzero while the application window has focus." },
+  { offset = 0x2f8, name = "pump_quits", type = "bool", doc = "Nonzero when the OS message pump requested quit." },
+  { offset = 0x2f9, name = "minimized", type = "bool", doc = "Nonzero while the application window is minimized." },
+  { offset = 0x348, name = "services", type = "Option<EngineServices>", doc = "Engine graphics/animation services holder." },
   { offset = 0x350, name = "main_menu_arg_a", type = "usize", doc = "First extra argument passed to the main menu constructor at startup." },
   { offset = 0x358, name = "main_menu_arg_b", type = "usize", doc = "Second extra argument passed to the main menu constructor at startup." },
   { offset = 0x360, name = "map", type = "Option<GraphicalMap>", doc = "The graphical map (`GraphicalMap*`)." },
+  { offset = 0x370, name = "session", type = "Option<GameSession>", doc = "Active game session (`CSession*`)." },
   { offset = 0x5d0, name = "continue_task", type = "usize", doc = "Startup task that populates [`Self::CONTINUE_INFO`]." },
   { offset = 0x5d8, name = "continue_info", type = "usize", doc = "Continue-game metadata copied by `0x210a80`." },
+]
+
+[structs.EngineServices]
+doc = "Engine graphics/animation services container (`Application::SERVICES`)."
+fields = [
+  { offset = 0x08, name = "anim_mgr", type = "Option<AnimationManager>", doc = "Animation manager (`CAnimationManager*`)." },
+  { offset = 0x18, name = "particle_mgr", type = "Option<ParticleSystemManager>", doc = "Particle system manager (`CPdxParticleSystemManager*`)." },
+]
+
+[structs.InputManager]
+doc = "Global input manager (`CInput`, at `0x23494e0` / `INPUT_GLOBAL`)."
+fields = [
+  { offset = 0x08, name = "mouse", type = "Option<Mouse>", doc = "Mouse cursor controller ([`Mouse`])." },
+]
+
+[vtables.Mouse]
+rva = "0x1da3530"
+doc = "CMouse vtable."
+slots = [
+  { offset = 0x20, name = "set_cursor", doc = "Vtable offset setting the active cursor index.", sig = "void(Mouse* self, i32 idx)", rva = "0x162e410" },
+]
+
+[structs.Mouse]
+doc = "Mouse cursor controller (`CMouse`, `InputManager::MOUSE`)."
+vtable = "Mouse"
+fields = [
+  { offset = 0xf0, name = "cursor_index", kind = "mut", type = "i32", doc = "Currently selected cursor slot index (`i32`)." },
+  { offset = 0x150, name = "cursors", kind = "sub", type = "InlineArray<usize, 28>", doc = "Inline table of 28 `SDL_Cursor*` handles." },
+]
+
+[structs.SdlCursor]
+doc = "SDL2 `SDL_Cursor` wrapper."
+fields = [
+  { offset = 0x08, name = "driverdata", kind = "mut", type = "usize", doc = "Win32 `HCURSOR` handle (`driverdata`)." },
+]
+
+[structs.ParallelWorkSet]
+doc = "Parallel short-task work set (`0xc0` bytes, allocated by `0x17a070`)."
+size = 0xc0
+fields = [
+  { offset = 0x10, name = "impl_ptr", type = "usize", doc = "Work-set implementation pointer." },
+  { offset = 0x38, name = "callback", type = "usize", doc = "Per-chunk worker callback pointer." },
+  { offset = 0x48, name = "done_count_ptr", type = "usize", doc = "Atomic completed-chunk counter pointer." },
+  { offset = 0x50, name = "exhausted", type = "u8", doc = "Nonzero once all chunks have been claimed." },
+  { offset = 0x58, name = "callback_done_ptr", type = "usize", doc = "Atomic callback-completion counter pointer." },
+  { offset = 0xa8, name = "end_idx", type = "i32", doc = "Exclusive upper item index (`i32`)." },
+]
+
+[structs.PdxSettings]
+doc = "Embedded `CPdxSettings` section inside [`GameSettings`]."
+size = 0x30
+fields = [
+  { offset = 0x18, name = "entries", kind = "addr", doc = "Settings entry list passed to `0x1574960`." },
+]
+
+[structs.GraphicsSettings]
+doc = "Graphics settings sub-object (`CGraphicsSettings`)."
+fields = [
+  { offset = 0xd5, name = "vsync", kind = "mut", type = "bool", doc = "Nonzero when vertical sync is enabled." },
+]
+
+[structs.AudioSettingsHolder]
+doc = "Audio subsystem settings holder (`[0x23494e8]`)."
+fields = [
+  { offset = 0x28, name = "settings", type = "Option<GameSettings>", doc = "Pointer to the active [`GameSettings`] singleton." },
+]
+
+[structs.AudioSound]
+doc = "Loaded audio asset used by [`AudioVoice`]."
+fields = [
+  { offset = 0x0c, name = "kind", type = "u32", doc = "Sound playback kind (`1` for streamed music)." },
+  { offset = 0x50, name = "path", kind = "addr", ghidra_type = "u8[128]", doc = "Inline 128-byte sound file path buffer." },
+]
+
+[structs.AudioVoice]
+doc = "Active SDL audio voice playing an [`AudioSound`]."
+fields = [
+  { offset = 0x08, name = "sound", type = "Option<AudioSound>", doc = "Backing sound asset pointer." },
+  { offset = 0x10, name = "position", kind = "mut", type = "i32", doc = "Current playback position (`i32`)." },
+  { offset = 0x40, name = "volume", type = "f32", doc = "Per-voice gain (`f32`)." },
+]
+
+[structs.GameSettings]
+doc = "Game settings object (`CEU4Settings` / `CSystemSettings`, at `application::globals::SETTINGS`)."
+fields = [
+  { offset = 0x10, name = "pdx_settings", kind = "addr", ghidra_type = "PdxSettings", doc = "Embedded `CPdxSettings` section." },
+  { offset = 0x40, name = "graphics", type = "Option<GraphicsSettings>", doc = "Graphics settings pointer ([`GraphicsSettings`])." },
+  { offset = 0xb4, name = "master_volume", type = "f32", doc = "Master audio volume (`f32`)." },
+  { offset = 0xb8, name = "volume_factor", type = "f32", doc = "Global volume scale factor (`f32`)." },
+  { offset = 0xbc, name = "effects_volume", type = "f32", doc = "Sound effects volume (`f32`)." },
+  { offset = 0xc0, name = "music_volume", type = "f32", doc = "Music volume (`f32`)." },
+  { offset = 0xc4, name = "ambient_volume", type = "f32", doc = "Ambient volume (`f32`)." },
+  { offset = 0xd0, name = "zoom_speed", type = "f32", doc = "Camera scroll zoom speed (`f32`)." },
+  { offset = 0x278, name = "camera_speed", type = "f32", doc = "Camera pan speed (`f32`)." },
+  { offset = 0x27c, name = "camera_tilt", type = "f32", doc = "Camera tilt factor (`f32`)." },
+  { offset = 0x289, name = "cloud_autosave", type = "bool", doc = "Nonzero when autosaves target Steam Cloud." },
+]
+
+[structs.StaticLogger]
+doc = "Static logger instance returned by `STATIC_LOGGER_INIT`."
+fields = [
+  { offset = 0x38, name = "active_flags", type = "u8", doc = "Active logging flags byte (`u8`)." },
+]
+
+[structs.LoggerTable]
+doc = "Global logger hash table (`[0x2349598]`)."
+fields = [
+  { offset = 0x04, name = "buckets", type = "u32", doc = "Bucket count (`u32`)." },
+  { offset = 0x08, name = "table", type = "usize", doc = "Backing bucket array pointer." },
+]
+
+[structs.DlcManager]
+doc = "Global DLC manager (`CDLCManager`)."
+fields = [
+  { offset = 0x08, name = "store", type = "usize", doc = "Store backend pointer ([`StoreBackend`])." },
+  { offset = 0xc0, name = "tree_head", type = "usize", doc = "Head of `std::map<std::string, CDLC>` tree." },
+]
+
+[structs.DlcMapNode]
+doc = "One `std::_Tree_node<pair<std::string, CDLC>>` in [`DlcManager::TREE_HEAD`]."
+fields = [
+  { offset = 0x40, name = "dlc", kind = "sub", type = "Dlc", doc = "Embedded [`Dlc`] payload." },
+  { offset = 0x370, name = "exempt", type = "bool", ghidra_omit = true, doc = "Nonzero when this DLC is exempt from verification (`Dlc + 0x330`)." },
+]
+
+[structs.Dlc]
+doc = "One DLC descriptor (`CDLC`, embedded at [`DlcMapNode::DLC`])."
+size = 0x340
+fields = [
+  { offset = 0xd0, name = "archive_path", kind = "sub", type = "NativeString", doc = "DLC archive path (`std::string`)." },
+  { offset = 0x140, name = "checksum", kind = "sub", type = "NativeString", doc = "Expected DLC checksum (`std::string`)." },
+  { offset = 0x2b0, name = "store_kind", type = "i32", doc = "Store distribution kind (`i32`)." },
+]
+
+[vtables.StoreBackend]
+doc = "Store backend interface vtable (`DlcManager::STORE`)."
+slots = [
+  { offset = 0xa8, name = "find_item_by_id", doc = "Vtable offset looking up a store item by numeric ID.", sig = "StoreItem*(StoreBackend* self, i32 id)" },
+]
+
+[structs.StoreBackend]
+doc = "Store backend object (`DlcManager::STORE`)."
+vtable = "StoreBackend"
+fields = []
+
+[vtables.StoreItem]
+doc = "Store item interface vtable returned by [`StoreBackend::FIND_ITEM_BY_ID`]."
+slots = [
+  { offset = 0x20, name = "is_owned", doc = "Vtable offset answering whether the store item is owned.", sig = "bool(StoreItem* self)" },
+]
+
+[structs.StoreItem]
+doc = "Store item object returned by [`StoreBackend::FIND_ITEM_BY_ID`]."
+vtable = "StoreItem"
+fields = []
+
+[structs.PhysfsStat]
+doc = "PhysFS `PHYSFS_Stat` metadata record."
+fields = [
+  { offset = 0x20, name = "file_type", kind = "mut", type = "u32", doc = "`PHYSFS_FileType` enum (`u32`)." },
+]
+
+[vtables.PhysfsArchiver]
+rva = "0x1c1d7a0"
+doc = "PhysFS `PHYSFS_Archiver` function table (folder archiver)."
+slots = [
+  { offset = 0x68, name = "stat", doc = "Function-table offset of `stat`.", sig = "i32(void* opaque, const char* path, PhysfsStat* stat)", rva = "0x1a07080" },
+]
+
+[structs.PhysfsArchiver]
+doc = "PhysFS archiver descriptor (`PHYSFS_Archiver`)."
+vtable = "PhysfsArchiver"
+fields = []
+
+[structs.PhysfsFileHandle]
+doc = "PhysFS internal `FileHandle` open-file node."
+fields = [
+  { offset = 0x38, name = "next_open", kind = "mut", type = "usize", doc = "Next node in PhysFS's open-files linked list." },
+]
+
+[structs.PhysfsZipEntry]
+doc = "PhysFS internal `ZIPentry` record."
+fields = [
+  { offset = 0x30, name = "state", type = "u32", doc = "Zip entry resolution state (`u32`)." },
+]
+
+[structs.SoundAsset]
+doc = "Streamed music sound sub-object (`CSound`, at `music + 0x10`)."
+fields = [
+  { offset = 0x40, name = "name", kind = "addr", doc = "Inline NUL-terminated sound filename buffer." },
+  { offset = 0xc8, name = "samples", kind = "mut", type = "u64", doc = "Decoded sample count (`u64`)." },
+  { offset = 0xd0, name = "nanoseconds", kind = "mut", type = "u64", doc = "Track duration in nanoseconds (`u64`)." },
+  { offset = 0xd8, name = "channels", kind = "mut", type = "u32", doc = "Audio channel count (`u32`)." },
+  { offset = 0xdc, name = "rate", kind = "mut", type = "u32", doc = "Audio sample rate in Hz (`u32`)." },
 ]

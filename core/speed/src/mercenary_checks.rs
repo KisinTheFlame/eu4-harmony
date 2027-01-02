@@ -20,7 +20,7 @@
 //! country's available-mercenary count before letting the game's original
 //! `0x8fcc00` + duplicate-check path run, and verifies at `0x411ba7` that the
 //! available list count did not change.
-use eu4_harmony_core_native::objects::Country;
+use eu4_harmony_core_native::objects::{Country, MercenaryCompany};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
@@ -35,11 +35,11 @@ const MERC_LOOP_NEXT: usize = 0x411ba7;
 const MERC_LOOP_DONE: usize = 0x411bb5;
 
 /// `country + 0x23f0`: data pointer to `CMercenaryCompany*` array of available companies.
-const COUNTRY_AVAILABLE_MERCS: usize = 0x23f0;
+const COUNTRY_AVAILABLE_MERCS: usize = Country::MERCENARY_COMPANIES;
 /// `country + 0x23fc`: `i32` count of entries in `country + 0x23f0`.
-const COUNTRY_AVAILABLE_MERCS_COUNT: usize = 0x23fc;
+const COUNTRY_AVAILABLE_MERCS_COUNT: usize = Country::MERCENARY_COMPANIES_COUNT;
 /// `company + 0x28`: pointer to `CMercenaryCompanyDefinition`.
-const MERC_COMPANY_DEF: usize = 0x28;
+const MERC_COMPANY_DEF: usize = MercenaryCompany::TEMPLATE;
 
 /// Returns `true` if `def` is already present in `country`'s available
 /// mercenary company list (`country + 0x23f0`, count at `+0x23fc`).

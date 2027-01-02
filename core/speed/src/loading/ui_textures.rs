@@ -27,7 +27,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::mid_hook;
-use eu4_harmony_core_native::objects::{gui::functions::SPRITE_TYPE_UNLOAD, Application, SpriteType};
+use eu4_harmony_core_native::objects::{gui::functions::SPRITE_TYPE_UNLOAD, Application, GraphicDatabase, InGameIdler, SpriteAnimationEntry, SpriteType};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::RefCell;
@@ -52,21 +52,21 @@ const PHYSFS_OPEN_READ: usize = 0x19f7f60;
 const PHYSFS_READ: usize = 0x19f8150;
 const PHYSFS_CLOSE: usize = 0x19f66c0;
 
-const IDLER_GRAPHIC_DB: usize = 0x11c0;
-const GRAPHIC_DB_BUCKET_COUNT: usize = 0xec;
-const GRAPHIC_DB_BUCKETS: usize = 0xf0;
-const GRAPHIC_OBJ_GROUP: usize = 0x40;
+const IDLER_GRAPHIC_DB: usize = InGameIdler::MAP;
+const GRAPHIC_DB_BUCKET_COUNT: usize = GraphicDatabase::BUCKET_COUNT;
+const GRAPHIC_DB_BUCKETS: usize = GraphicDatabase::BUCKETS;
+const GRAPHIC_OBJ_GROUP: usize = SpriteType::GROUP;
 const GRAPHIC_MAIN_MENU_GROUP: i32 = 1;
 
-const SPRITE_PRIMARY_TEX: usize = 0x70;
-const SPRITE_MASK_TEX: usize = 0x1e8;
-const SPRITE_ENTRIES_BEGIN: usize = 0x150;
-const SPRITE_ENTRIES_END: usize = 0x158;
-const SPRITE_ENTRY_STRIDE: usize = 0x98;
-const SPRITE_ENTRY_TEX1: usize = 0x10;
-const SPRITE_ENTRY_TEX2: usize = 0x30;
-const SPRITE_ENTRY_TEX1_PTR: usize = 0x80;
-const SPRITE_ENTRY_TEX2_PTR: usize = 0x88;
+const SPRITE_PRIMARY_TEX: usize = SpriteType::PRIMARY_TEX;
+const SPRITE_MASK_TEX: usize = SpriteType::MASK_TEX;
+const SPRITE_ENTRIES_BEGIN: usize = SpriteType::ENTRIES;
+const SPRITE_ENTRIES_END: usize = SpriteType::ENTRIES + 8;
+const SPRITE_ENTRY_STRIDE: usize = SpriteAnimationEntry::SIZE;
+const SPRITE_ENTRY_TEX1: usize = SpriteAnimationEntry::TEX1;
+const SPRITE_ENTRY_TEX2: usize = SpriteAnimationEntry::TEX2;
+const SPRITE_ENTRY_TEX1_PTR: usize = SpriteAnimationEntry::TEX1_PTR;
+const SPRITE_ENTRY_TEX2_PTR: usize = SpriteAnimationEntry::TEX2_PTR;
 
 const MAX_TEXTURE_FILE_BYTES: usize = 0x1000000; // 16 MiB (matches 0x16c2cb7)
 const MAX_CACHE_TOTAL_BYTES: usize = 32 * 1024 * 1024;

@@ -24,7 +24,7 @@ use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     campaign::{functions::STATIC_LOGGER_INIT, globals::RANDOM_FORBIDDEN},
-    Country, CountryTable, PtrVec,
+    Country, CountryTable, PtrVec, StaticLogger,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -36,7 +36,7 @@ const FILL_OPINION_CACHE: usize = 0x424380;
 const GET_OPINION: usize = 0x3839b0;
 
 const COUNTRY_TAG_KIND: usize = Country::TAG + 6;
-const COUNTRY_OPINION_CACHE: usize = 0x2380;
+const COUNTRY_OPINION_CACHE: usize = Country::OPINION_CACHE;
 const REBEL_KIND: u8 = 7;
 
 type FillOpinionCacheFn = unsafe extern "C" fn(usize, usize);
@@ -147,7 +147,7 @@ unsafe extern "C" fn fill_opinion_cache(countries_vec: usize, country_ptr_ptr: u
         // Preserve OOS sync-log path verbatim when sync logging is enabled.
         let m = eu4_harmony_core_native::hooked_memory();
         let logger = STATIC_LOGGER_INIT.call(&m, []).unwrap_or(0);
-        if logger != 0 && (unsafe { *((logger + 0x38) as *const u8) } & 1) != 0 {
+        if logger != 0 && (unsafe { *((logger + StaticLogger::ACTIVE_FLAGS) as *const u8) } & 1) != 0 {
             unsafe { ORIGINAL_FILL.get()(countries_vec, country_ptr_ptr) };
             return;
         }

@@ -16,7 +16,10 @@ use eu4_harmony_core_native::{
     game_string, game_text,
     hooks::Call,
     memory::Memory,
-    objects::{GameSession, MemoryStream},
+    objects::{
+        session::{Command, CommandLambda},
+        GameSession, MemoryStream, SaveReader, SaveWriter, TextLexer,
+    },
     points::{GameFunction, Point},
 };
 #[cfg(feature = "dev")]
@@ -32,19 +35,19 @@ use std::sync::Mutex;
 /// that passed its check, before it runs; the command is at the lambda's
 /// `+8`.
 const EXECUTE: usize = 0x14cea10;
-const LAMBDA_COMMAND: usize = 0x8;
+const LAMBDA_COMMAND: usize = CommandLambda::COMMAND;
 /// A command's slots: `+0` destroys it (`(command, flags)`, flag 1 freeing
 /// it), `+0x08` writes it as a block (`(command, writer)`), `+0x18` reads it
 /// (`(command, reader)`), `+0x40` its check (`(command)`, whether the game
 /// would carry it out now), `+0x50` its type token; `+0x4c` is its ID.
-const DESTROY: usize = 0x0;
+const DESTROY: usize = Command::DESTROY;
 const FREE: usize = 1;
-const WRITE_BLOCK: usize = 0x08;
-const READ_BLOCK: usize = 0x18;
-const CHECK: usize = 0x40;
-const TYPE: usize = 0x50;
+const WRITE_BLOCK: usize = Command::WRITE_BLOCK;
+const READ_BLOCK: usize = Command::READ_BLOCK;
+const CHECK: usize = Command::CHECK;
+const TYPE: usize = Command::TYPE;
 #[cfg(feature = "dev")]
-const ID: usize = 0x4c;
+const ID: usize = Command::ID;
 /// `(writer, token)`: writes a token as a key.
 const WRITE_KEY: GameFunction<2> = GameFunction::at(0x1709280);
 /// The token table: whether it is set up, its last index, and its names, one
@@ -63,7 +66,7 @@ const TEXT_TOKENIZER_DESTROY: GameFunction<2> = GameFunction::at(0x170ccb0);
 const READER: GameFunction<5> = GameFunction::at(0x17096f0);
 const END_READER: GameFunction<1> = GameFunction::at(0x1709950);
 const READ_TOKEN: GameFunction<1> = GameFunction::at(0x170ada0);
-const READER_TOKEN: usize = 0x30;
+const READER_TOKEN: usize = SaveReader::KEY_TOKEN;
 const MAKE: GameFunction<3> = GameFunction::at(0x14c6500);
 const FACTORY_VTABLE: usize = 0x1c448b8;
 /// The local handler's post, which writes, reads back and destroys every
@@ -89,11 +92,11 @@ const SESSION_EXECUTES: usize = 0x14caed8;
 /// A command's sender (i32) and tick (u16), its flag that it runs on one
 /// machine only (u8), and its slots called before and after it executes,
 /// `(command)`.
-const SENDER: usize = 0x38;
-const TICK: usize = 0x48;
-const ONE_MACHINE: usize = 0x4a;
-const BEFORE: usize = 0x68;
-const AFTER: usize = 0x70;
+const SENDER: usize = Command::SENDER;
+const TICK: usize = Command::TICK;
+const ONE_MACHINE: usize = Command::ONE_MACHINE;
+const BEFORE: usize = Command::BEFORE;
+const AFTER: usize = Command::AFTER;
 /// The highest tick a command carries.
 const TICK_LIMIT: u32 = 0x7fff;
 /// The flag that forbids the random generator, set to a command's
@@ -105,23 +108,25 @@ use eu4_harmony_core_native::objects::campaign::globals::RANDOM_FORBIDDEN;
 /// [`LAMBDA_COMMAND`], and the object's own address at `+0x38`; and `(object)`,
 /// which runs it.
 const LAMBDA_VTABLE: usize = 0x1d8c8b0;
-const LAMBDA_DESTROY: usize = 0x20;
-const LAMBDA_SELF: usize = 0x38;
-const LAMBDA_SIZE: usize = 0x40;
+const LAMBDA_DESTROY: usize = CommandLambda::DESTROY;
+const LAMBDA_SELF: usize = CommandLambda::SELF_PTR;
+const LAMBDA_SIZE: usize = CommandLambda::SIZE;
 const RUN_LAMBDA: GameFunction<1> = GameFunction::at(0x14d4e70);
 
 /// The writer: its depth, its stream, and whether it writes binary.
 mod writer {
-    pub const SIZE: usize = 0x20;
-    pub const STREAM: usize = 0x10;
-    pub const BINARY: usize = 0x18;
+    use super::SaveWriter;
+
+    pub const SIZE: usize = SaveWriter::SIZE;
+    pub const STREAM: usize = SaveWriter::STREAM;
+    pub const BINARY: usize = SaveWriter::BINARY;
 }
 /// The tokenizer's and the reader's sizes: the post makes the tokenizer in
 /// the 0x220 bytes before its reader, clearing its 0x204 from `+0x14`; the
 /// reader's own deleting destructor frees 0x6a8.
-const TOKENIZER_SIZE: usize = 0x220;
+const TOKENIZER_SIZE: usize = TextLexer::SIZE;
 const TOKENIZER_CLEARED: usize = 0x204;
-const READER_SIZE: usize = 0x6a8;
+const READER_SIZE: usize = SaveReader::SIZE;
 const READER_DELETE: usize = 0x17096b0;
 
 pub fn points() -> Vec<Point> {

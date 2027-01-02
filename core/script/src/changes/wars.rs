@@ -1,7 +1,7 @@
 //! Compare one war around a participant operation. The game recursively
 //! removes dependents. The outer operation sees the whole side change.
 use super::*;
-use eu4_harmony_core_native::objects::War;
+use eu4_harmony_core_native::objects::{PeaceTreaty, War};
 use std::cell::RefCell;
 
 #[derive(Default)]
@@ -87,8 +87,8 @@ fn begin(call: &mut Call) {
 
 // The game removes signatories and their dependents together. Read the
 // principals from this agreement, before it can empty either side.
-const FIRST: usize = 0x10;
-const SECOND: usize = 0x18;
+const FIRST: usize = PeaceTreaty::FIRST;
+const SECOND: usize = PeaceTreaty::SECOND;
 struct Settlement {
     first: Tag,
     second: Tag,

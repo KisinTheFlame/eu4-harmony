@@ -9,7 +9,7 @@ use super::{
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{gui::functions::ADD_MONTHS, Technology};
+use eu4_harmony_core_native::objects::{gui::functions::ADD_MONTHS, TechCategory, TechCategoryDatabase, Technology};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::technology::args;
 use eu4_harmony_remote::{
@@ -19,13 +19,13 @@ use eu4_harmony_remote::{
 
 /// The technology categories: `+0x18` and `+0x20` a vector of pointers.
 const CATEGORIES: usize = 0x242be50;
-const CATEGORY_LIST: usize = 0x18;
+const CATEGORY_LIST: usize = TechCategoryDatabase::LIST;
 /// A category's index, its levels (a vector of pointers, one a level, the
 /// first the level a country starts at) and its kind of monarch power.
-const INDEX: usize = 0x50;
-const CATEGORY_LEVELS: usize = 0x60;
-const CATEGORY_LEVELS_END: usize = 0x68;
-const KIND: usize = 0x78;
+const INDEX: usize = TechCategory::INDEX;
+const CATEGORY_LEVELS: usize = TechCategory::LEVELS;
+const CATEGORY_LEVELS_END: usize = TechCategory::LEVELS + 8;
+const KIND: usize = TechCategory::KIND;
 /// How many months until a country has `cost` points of a kind, at its
 /// monthly gain: `(country, &cost in thousandths, kind)`; 0 or less when it
 /// gains none.

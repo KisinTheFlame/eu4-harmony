@@ -7,6 +7,7 @@ use super::units::checks;
 use super::{action, with_state, Ctx, GResult, Session};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{Country, MercenaryCompany, MercenaryTemplate};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::mercenaries::args;
@@ -17,14 +18,14 @@ use eu4_harmony_remote::{
 };
 
 /// The companies the country may hire: an array of pointers, and its count.
-const COMPANIES: usize = 0x23f0;
-const COMPANIES_COUNT: usize = 0x23fc;
+const COMPANIES: usize = Country::MERCENARY_COMPANIES;
+const COMPANIES_COUNT: usize = Country::MERCENARY_COMPANIES_COUNT;
 /// A company's ID (type at `+0x10`, number at `+0x14`), and its template,
 /// whose key is a `std::string` at `+0x20`.
-const ID: usize = 0x10;
-const NUMBER: usize = 0x14;
-const TEMPLATE: usize = 0x28;
-const TEMPLATE_KEY: usize = 0x20;
+const ID: usize = MercenaryCompany::ID;
+const NUMBER: usize = MercenaryCompany::NUMBER;
+const TEMPLATE: usize = MercenaryCompany::TEMPLATE;
+const TEMPLATE_KEY: usize = MercenaryTemplate::KEY;
 /// `(company, text)`: its name; `(company, int[5], country)`: fills
 /// `[infantry, cavalry, artillery, total_regiments, manpower]`;
 /// `(company, int*, country, text or null)`: what hiring it costs and what it

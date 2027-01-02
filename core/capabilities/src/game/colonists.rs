@@ -37,7 +37,7 @@ const GROWTH: usize = 0x38a2;
 /// provinces or null) -> out`.
 const UPKEEP: GameFunction<5> = GameFunction::at(0x34b7a0);
 /// The country's factor of the colonial upkeep, thousandths.
-const UPKEEP_FACTOR: usize = 0xe14;
+const UPKEEP_FACTOR: usize = Country::COLONIST_UPKEEP_FACTOR;
 /// Whether the country may have a colonist promote settlement growth in the
 /// province, and why not: `(country, province, reasons or null) -> bool`,
 /// appending to `reasons`.

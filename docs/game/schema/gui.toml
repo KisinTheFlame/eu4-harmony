@@ -1,7 +1,15 @@
 # Verified gui object layouts for `core/native/src/objects/generated/gui.rs` and `cargo xtask decompile`.
 
+[vtables.ArmyPanel]
+rva = "0x1d87088"
+doc = "CArmyPanel vtable."
+slots = [
+  { offset = 0x08, name = "selected_army", doc = "Vtable offset returning the selected army.", sig = "Unit*(ArmyPanel* self)", rva = "0x129270" },
+]
+
 [structs.ArmyPanel]
 doc = "The selected-army panel (`classes::ARMY_PANEL`)."
+vtable = "ArmyPanel"
 fields = [
   { offset = 0x10, name = "interface", kind = "addr", doc = "Embedded second interface passed to rebuild (`panel + 0x10`)." },
   { offset = 0x38, name = "window", type = "Option<GuiWindow>", doc = "Panel window (`GuiWindow*`)." },
@@ -23,17 +31,39 @@ fields = [
   { offset = 0x32604, name = "shift", kind = "sub", type = "InlineArray<i32, 2>", doc = "`[x, y]` caret shift in GUI units (`[i32; 2]`)." },
 ]
 
+[vtables.GuiButton]
+rva = "0x1d58218"
+doc = "CButton vtable (extends GuiElement)."
+slots = [
+  { offset = 0x160, name = "set_double_click", doc = "Vtable offset of enabling/disabling double-click reporting.", sig = "void(GuiButton* self, bool enabled)", rva = "0x1593870" },
+  { offset = 0x170, name = "set_right_click", doc = "Vtable offset of enabling/disabling right-click reporting.", sig = "void(GuiButton* self, bool enabled)", rva = "0x1593860" },
+  { offset = 0x218, name = "set_country", doc = "Vtable offset setting a flag button's country (`(button, &tag, 1, 0)`).", sig = "void(GuiButton* self, Tag* tag, u8 a, u8 b)", rva = "0x10b56b0" },
+]
+
 [structs.GuiButton]
 doc = "A GUI button (`classes::BUTTON`)."
+vtable = "GuiButton"
 fields = [
   { offset = 0xc8, name = "signal", kind = "sub", type = "GuiSignal", doc = "Embedded click signal ([`GuiSignal`])." },
   { offset = 0x161, name = "right_click", type = "bool", doc = "Nonzero when the button reports right clicks." },
   { offset = 0x162, name = "double_click", type = "bool", doc = "Nonzero when the button reports double clicks." },
+  { offset = 0x188, name = "extra_node", type = "Option<SceneNode>", doc = "Secondary scene node attached to this button." },
+  { offset = 0x290, name = "node", type = "Option<SceneNode>", doc = "Primary scene node attached to this button." },
+]
+
+[vtables.GuiCallback]
+rva = "0x1cb80c8"
+doc = "CGuiCallback vtable."
+slots = [
+  { offset = 0x10, name = "clicked_method", doc = "Vtable offset of the left-click method.", sig = "void(GuiCallback* self)", rva = "0x836570" },
+  { offset = 0x58, name = "double_click_method", doc = "Vtable offset of the double-click method.", sig = "void(GuiCallback* self)", rva = "0x836590" },
+  { offset = 0x68, name = "right", doc = "Vtable offset of the right-click method.", sig = "void(GuiCallback* self)", rva = "0x836530" },
 ]
 
 [structs.GuiCallback]
 doc = "Callback object invoked by a [`GuiSignal`] (`0x78` bytes, `classes::CALLBACK`)."
 size = 0x78
+vtable = "GuiCallback"
 fields = [
   { offset = 0x08, name = "context", type = "usize", doc = "Context pointer forwarded to callback functions." },
   { offset = 0x40, name = "clicked", type = "usize", doc = "Function pointer invoked on left click (and double click when [`Self::DOUBLE_CLICKED`] is null)." },
@@ -41,15 +71,33 @@ fields = [
   { offset = 0x50, name = "double_clicked", type = "usize", doc = "Function pointer invoked on double click." },
 ]
 
+[vtables.GuiDialog]
+doc = "Base dialog vtable."
+slots = [
+  { offset = 0x50, name = "accept", doc = "Vtable offset invoked by the agree button.", sig = "void(GuiDialog* self)" },
+  { offset = 0x58, name = "decline", doc = "Vtable offset invoked by the decline button.", sig = "void(GuiDialog* self)" },
+  { offset = 0x60, name = "valid", doc = "Vtable offset answering whether the dialog is still valid to answer (`u8`).", sig = "bool(GuiDialog* self)" },
+]
+
 [structs.GuiDialog]
 doc = "Base dialog with agree and decline buttons."
+vtable = "GuiDialog"
 fields = [
   { offset = 0x08, name = "window", type = "Option<GuiWindow>", doc = "Dialog window (`GuiWindow*`)." },
   { offset = 0x114, name = "done", kind = "mut", type = "bool", doc = "Nonzero once answered and closing." },
 ]
 
+[vtables.GuiEditBox]
+rva = "0x1d91358"
+doc = "CEditBox vtable (extends GuiElement)."
+slots = [
+  { offset = 0xc0, name = "blur", doc = "Vtable offset releasing keyboard focus.", sig = "void(GuiEditBox* self)", rva = "0x15353f0" },
+  { offset = 0xd8, name = "place", doc = "Vtable offset reading screen place `(x, y)`.", sig = "void*(GuiEditBox* self, void* out)", rva = "0x15357a0" },
+]
+
 [structs.GuiEditBox]
 doc = "An edit box (`classes::EDIT_BOX`)."
+vtable = "GuiEditBox"
 fields = [
   { offset = 0xc8, name = "editor", kind = "sub", type = "GuiEditor", doc = "Embedded text editor ([`GuiEditor`])." },
   { offset = 0x1d0, name = "listener", kind = "addr", doc = "Embedded keyboard listener interface (`classes::EDIT_BOX_LISTENER`)." },
@@ -70,8 +118,18 @@ fields = [
   { offset = 0x2f0, name = "masked_text_len", type = "usize", doc = "Length field of masked-text string (`0` for ordinary boxes)." },
 ]
 
+[vtables.GuiEditor]
+rva = "0x1d915c0"
+doc = "CEditBox embedded editor vtable."
+slots = [
+  { offset = 0xd0, name = "select_left", doc = "Vtable offset selecting one character left.", sig = "void(GuiEditor* self)", rva = "0x1538560" },
+  { offset = 0xe0, name = "select_right", doc = "Vtable offset selecting one character right.", sig = "void(GuiEditor* self)", rva = "0x1538670" },
+  { offset = 0x208, name = "caret_moved", doc = "Vtable offset invoked after caret movement.", sig = "void(GuiEditor* self)", rva = "0x1535950" },
+]
+
 [structs.GuiEditor]
 doc = "Text editor embedded inside a [`GuiEditBox`] (`classes::EDITOR`)."
+vtable = "GuiEditor"
 fields = [
   { offset = 0x30, name = "text", kind = "sub", type = "NativeString", doc = "Text buffer (`std::string`)." },
   { offset = 0x54, name = "column", kind = "mut", type = "u16", doc = "Caret byte column within its line (`u16`)." },
@@ -92,12 +150,31 @@ fields = [
   { offset = 0xe4, name = "formatting", type = "bool", doc = "Nonzero when font formatting codes are parsed during width measurement." },
 ]
 
+[vtables.GuiElement]
+doc = "Base CGuiObject virtual dispatch table."
+slots = [
+  { offset = 0x48, name = "input", doc = "Vtable offset of the mouse input handler (takes [`MouseInput`]).", sig = "bool(GuiElement* self, MouseInput* input)" },
+  { offset = 0x80, name = "enable", doc = "Vtable offset of enable (`(element, bool)`).", sig = "void(GuiElement* self, bool enabled)" },
+  { offset = 0x88, name = "show", doc = "Vtable offset of show.", sig = "void(GuiElement* self)" },
+  { offset = 0x90, name = "hide", doc = "Vtable offset of hide.", sig = "void(GuiElement* self)" },
+  { offset = 0x98, name = "placed", doc = "Vtable offset of resolved place (`(element, out i64)`).", sig = "i64*(GuiElement* self, i64* out)" },
+  { offset = 0xa0, name = "name", doc = "Vtable offset returning the element name (`std::string*`).", sig = "StdString*(GuiElement* self)" },
+  { offset = 0xa8, name = "frame", doc = "Vtable offset setting frame index (`i32`, 1-based) or progress bar value (`0..=100`).", sig = "void(GuiElement* self, i32 frame)" },
+  { offset = 0xe8, name = "parent_node", doc = "Vtable offset returning the attached scene node parent.", sig = "void*(GuiElement* self)" },
+  { offset = 0x1b0, name = "index", doc = "Vtable offset setting flag country index (`i32`).", sig = "void(GuiElement* self, i32 index)" },
+  { offset = 0x288, name = "place", doc = "Vtable offset setting oriented place (`i64`, `x | (y << 32)`).", sig = "void(GuiElement* self, i64 place)" },
+]
+
 [structs.GuiElement]
 doc = "Base fields shared by GUI buttons, icons, and text boxes (`CGuiObject`)."
+vtable = "GuiElement"
 fields = [
+  { offset = 0x8a, name = "allows_wheel", type = "bool", doc = "Nonzero when this element handles mouse wheel events." },
+  { offset = 0x8f, name = "hit_state", kind = "mut", type = "u8", doc = "Hover/hit state byte (`u8`)." },
   { offset = 0x90, name = "animations", kind = "sub", type = "StructVec<GuiElementAnimation>", doc = "Animations attached to this element (`std::vector<GuiElementAnimation>`)." },
   { offset = 0xc4, name = "dead", type = "bool", doc = "Nonzero once the element is marked dead." },
   { offset = 0xc5, name = "visible", type = "bool", doc = "Nonzero while the element is visible." },
+  { offset = 0x168, name = "attached_node", type = "Option<SceneNode>", doc = "Attached scene node on icons and background elements." },
 ]
 
 [structs.GuiElementAnimation]
@@ -108,17 +185,82 @@ fields = [
   { offset = 0x08, name = "owned", type = "bool", doc = "Nonzero when the element deletes the animation on teardown." },
 ]
 
+[vtables.GuiListBox]
+doc = "CListBox virtual dispatch table."
+slots = [
+  { offset = 0x20, name = "add", doc = "Vtable offset adding a [`GuiListEntry`] row (`(list, entry, layout)`).", sig = "void(GuiListBox* self, GuiListEntry* entry, bool layout)" },
+  { offset = 0x48, name = "detach_entries", doc = "Vtable offset detaching rows from the list box.", sig = "void(GuiListBox* self)" },
+  { offset = 0x58, name = "entries", doc = "Vtable offset returning the first linked-list node of entries (`entry` at `+0`, `next` at `+0x10`).", sig = "void*(GuiListBox* self)" },
+  { offset = 0xb8, name = "clear", doc = "Vtable offset deleting every row (`(list)`).", sig = "void(GuiListBox* self)" },
+  { offset = 0xd8, name = "update_layout", doc = "Vtable offset refreshing list box row layout (`CListBox::UpdateLayout`).", sig = "void(GuiListBox* self)" },
+]
+
 [structs.GuiListBox]
 doc = "A list box inside a window."
+vtable = "GuiListBox"
 fields = [
   { offset = 0x08, name = "element", kind = "addr", ghidra_type = "void*", doc = "Embedded visual element interface (`Self::ELEMENT_CLASS`)." },
+  { offset = 0x60, name = "told", type = "usize", doc = "Owner/listener pointer propagated to elements by `SET_TOLD`." },
+  { offset = 0xe0, name = "entries_list", kind = "sub", type = "PtrList<GuiListEntry>", doc = "Embedded doubly-linked list (`crate::objects::list`) of row entries." },
 ]
+
+[vtables.GuiListBoxElement]
+rva = "0x1d90840"
+doc = "Embedded visual element interface on a list box (`GuiListBox::ELEMENT`)."
+slots = [
+  { offset = 0x220, name = "set_told", doc = "Vtable offset propagating listener pointer.", sig = "void(GuiListBoxElement* self, void* listener)", rva = "0xfbf490" },
+]
+
+[structs.GuiListBoxElement]
+doc = "Embedded visual element interface of a list box (vtable `0x1d90840`)."
+vtable = "GuiListBoxElement"
+fields = []
 
 [structs.GuiListEntry]
 doc = "One row owned by a [`GuiListBox`] (`0x50` bytes of game heap)."
 size = 0x50
 fields = [
+  { offset = 0x38, name = "part", kind = "addr", doc = "Embedded list-item sub-object (`entry + 0x38`)." },
   { offset = 0x40, name = "window", type = "Option<GuiWindow>", doc = "Window built for this row (`GuiWindow*`)." },
+]
+
+[vtables.GuiScrollList]
+rva = "0x1da4910"
+doc = "CList / scroll list vtable."
+slots = [
+  { offset = 0x78, name = "kill", doc = "Vtable offset destroying the scroll list.", sig = "void(GuiScrollList* self)", rva = "0x163d6f0" },
+]
+
+[structs.GuiScrollList]
+doc = "Scrollable GUI list (`CList`, vtable `0x1da4910`)."
+vtable = "GuiScrollList"
+fields = [
+  { offset = 0xf0, name = "signal", kind = "sub", type = "GuiConnectionSignal", doc = "Embedded connection signal ([`GuiConnectionSignal`])." },
+]
+
+[structs.GuiConnectionSignal]
+doc = "Embedded connection signal on [`GuiScrollList::SIGNAL`]."
+size = 0x18
+fields = [
+  { offset = 0x10, name = "connections", type = "usize", doc = "Head of connection linked list (`crate::objects::list`)." },
+]
+
+[structs.DiplomacyShieldEntry]
+doc = "Diplomacy view shield list entry (`0x198` bytes, vtable `0x1d3a778`)."
+size = 0x198
+fields = [
+  { offset = 0x68, name = "text_a", kind = "sub", type = "NativeString", doc = "First owned text field (`std::string`)." },
+  { offset = 0x88, name = "text_b", kind = "sub", type = "NativeString", doc = "Second owned text field (`std::string`)." },
+]
+
+[structs.DiplomacyShieldEntry2]
+doc = "Secondary diplomacy view shield list entry (`0x1d8` bytes, vtable `0x1d3a648`)."
+size = 0x1d8
+fields = [
+  { offset = 0x68, name = "text_a", kind = "sub", type = "NativeString", doc = "First owned text field (`std::string`)." },
+  { offset = 0x88, name = "text_b", kind = "sub", type = "NativeString", doc = "Second owned text field (`std::string`)." },
+  { offset = 0x198, name = "text_c", kind = "sub", type = "NativeString", doc = "Third owned text field (`std::string`)." },
+  { offset = 0x1b8, name = "text_d", kind = "sub", type = "NativeString", doc = "Fourth owned text field (`std::string`)." },
 ]
 
 [structs.GuiManager]
@@ -126,6 +268,7 @@ doc = "The GUI manager (`CGui`, at [`crate::objects::gui::globals::MANAGER`])."
 vtable = "GuiManager"
 fields = [
   { offset = 0xc0, name = "scene", type = "Option<GuiScene>", doc = "Scene in which windows are drawn ([`GuiScene`])." },
+  { offset = 0x130, name = "current_hit", kind = "mut", type = "usize", doc = "Currently hovered GUI element pointer (`GuiElement*`)." },
   { offset = 0x210, name = "focused_listener", type = "usize", doc = "Keyboard listener holding focus (an edit box's [`GuiEditBox::LISTENER`], or null).\nThe game may leave it set after the box lets go, so check [`GuiEditBox::FOCUSED`] too." },
 ]
 
@@ -137,25 +280,121 @@ fields = [
 ]
 
 [structs.GuiScene]
-doc = "The GUI scene (`GuiManager::SCENE`)."
+doc = "The GUI scene (`GuiManager::SCENE`, `CGraphics`)."
 fields = [
+  { offset = 0x48, name = "cursor", kind = "sub", type = "InlineArray<f32, 2>", doc = "Live cursor position `[x, y]` in GUI units (`[f32; 2]`)." },
+  { offset = 0x50, name = "prepared_cursor", kind = "sub", type = "InlineArray<f32, 2>", doc = "Prepared-frame cursor position `[x, y]` in GUI units (`[f32; 2]`)." },
+  { offset = 0x58, name = "hit_list", kind = "sub", type = "ValVec<usize>", doc = "Prepared hit-test node vector (`std::vector<Node*>`)." },
+  { offset = 0x70, name = "owner_list", kind = "sub", type = "ValVec<usize>", doc = "Prepared hit-owner vector (`std::vector<GuiElement*>`)." },
+  { offset = 0x88, name = "renderer", type = "Option<Renderer>", doc = "Direct3D 9 renderer (`Renderer*`)." },
+  { offset = 0x110, name = "root", kind = "addr", ghidra_type = "SceneNode", doc = "Embedded primary GUI scene root node." },
   { offset = 0x298, name = "draw_list", kind = "sub", type = "ValVec<usize>", doc = "Current frame's prepared GUI draw-order node vector (`std::vector<Node*>`)." },
+  { offset = 0x2b0, name = "second_root", kind = "addr", ghidra_type = "SceneNode", doc = "Embedded secondary GUI scene root node (tooltips)." },
+  { offset = 0x488, name = "viewport", kind = "sub", type = "InlineArray<i32, 2>", doc = "Active viewport dimensions `[width, height]` in pixels (`[i32; 2]`)." },
   { offset = 0x490, name = "size", kind = "sub", type = "InlineArray<i32, 2>", doc = "Screen width and height in GUI units (`[i32; 2]`)." },
   { offset = 0x4d8, name = "cursor_scale_x", type = "f32", doc = "Client cursor pixels to GUI units, horizontal (`f32`, `0x14debe0`)." },
   { offset = 0x4dc, name = "cursor_scale_y", type = "f32", doc = "Client cursor pixels to GUI units, vertical (`f32`, `0x14debe0`)." },
   { offset = 0x4e0, name = "clip_scale_x", type = "f32", doc = "GUI units to scissor-clip pixels, horizontal (`f32`, `0x14dda50`)." },
   { offset = 0x4e4, name = "clip_scale_y", type = "f32", doc = "GUI units to scissor-clip pixels, vertical (`f32`, `0x14dda50`)." },
+  { offset = 0x508, name = "settings", type = "Option<GraphicsSettings>", doc = "Graphics settings pointer ([`crate::objects::application::GraphicsSettings`])." },
+  { offset = 0x530, name = "present_ok", type = "bool", doc = "Nonzero when the D3D9 device is ready to present." },
+]
+
+[structs.GuiScrollbar]
+doc = "A GUI scrollbar element (vtable `0x1d93748`)."
+fields = [
+  { offset = 0x528, name = "container", kind = "addr", ghidra_type = "SceneNode", doc = "Embedded scrollbar scene-node container." },
+]
+
+[vtables.SceneNode]
+doc = "CSceneNode virtual dispatch table."
+slots = [
+  { offset = 0xe0, name = "detach", doc = "Vtable offset detaching this node from its parent.", sig = "void(SceneNode* self)", rva = "0x1562390" },
+  { offset = 0x168, name = "set_place", doc = "Vtable offset setting a scene node's placement.", sig = "void(SceneNode* self, i64 place)" },
+  { offset = 0x180, name = "get_size", doc = "Vtable offset querying a scene node's size.", sig = "i64*(SceneNode* self, i64* out)" },
+  { offset = 0x270, name = "children_visible", doc = "Vtable offset answering whether this node's children are visible.", sig = "bool(SceneNode* self)" },
+]
+
+[structs.SceneNode]
+doc = "GUI scene graph node (`CSceneNode`, base of [`GuiTextRenderer`])."
+vtable = "SceneNode"
+fields = [
+  { offset = 0xf0, name = "previous", type = "Option<SceneNode>", doc = "Previous sibling node pointer." },
+  { offset = 0xf8, name = "next", type = "Option<SceneNode>", doc = "Next sibling node pointer." },
+  { offset = 0x100, name = "first_child", type = "Option<SceneNode>", doc = "First child node pointer." },
+  { offset = 0x108, name = "last_child", type = "Option<SceneNode>", doc = "Last child node pointer." },
+  { offset = 0x110, name = "parent", type = "Option<SceneNode>", doc = "Parent node pointer." },
+  { offset = 0x178, name = "children_shown", type = "bool", doc = "Nonzero while child nodes of a window container are shown." },
+]
+
+[structs.TooltipManager]
+doc = "Tooltip manager (`InGameIdler::TOOLTIPS`)."
+fields = [
+  { offset = 0x08, name = "window", type = "Option<TooltipWindow>", doc = "Active tooltip window pointer." },
+  { offset = 0x20, name = "manager", type = "Option<GuiManager>", doc = "Owning GUI manager pointer." },
+]
+
+[structs.TooltipWindow]
+doc = "Tooltip popup window (`TooltipManager::WINDOW`, subclass of [`GuiElement`])."
+fields = [
+  { offset = 0xd0, name = "gui", type = "Option<SceneNode>", doc = "Embedded/attached tooltip scene node." },
+  { offset = 0x154, name = "place", kind = "mut", type = "u64", doc = "Packed `[x, y]` placement (`u64`)." },
+  { offset = 0x168, name = "orientation", type = "u32", doc = "Tooltip orientation enum (`u32`)." },
+  { offset = 0x16c, name = "anchor", kind = "addr", doc = "Anchor point passed to orientation resolver." },
+]
+
+[structs.TooltipHitResult]
+doc = "Output record written by GUI tooltip hit-testing (`0x14debe0`)."
+fields = [
+  { offset = 0x08, name = "element", type = "Option<GuiElement>", doc = "Hit GUI element pointer." },
+]
+
+[structs.GotoEntry]
+doc = "One search result row (`0x90` bytes) in the goto-province search list."
+size = 0x90
+fields = [
+  { offset = 0x00, name = "score", kind = "mut", type = "i32", doc = "Match priority score (`i32`)." },
+  { offset = 0x04, name = "province_id", type = "i32", doc = "Matching province ID (`i32`)." },
+  { offset = 0x08, name = "tag", type = "Tag", doc = "Matching country tag (`Tag`)." },
+  { offset = 0x10, name = "area_key", kind = "sub", type = "NativeString", doc = "Area key (`std::string`)." },
+  { offset = 0x30, name = "display_name", kind = "sub", type = "NativeString", doc = "Localized display name (`std::string`)." },
+  { offset = 0x50, name = "normalized_name", kind = "sub", type = "NativeString", doc = "Normalized base name (`std::string`)." },
+  { offset = 0x70, name = "normalized_dynamic_name", kind = "sub", type = "NativeString", doc = "Normalized dynamic name (`std::string`)." },
+]
+
+[structs.GotoSearchList]
+doc = "Result list populated by the goto-province search (`GotoEntry` vector + exact-match flag)."
+fields = [
+  { offset = 0x00, name = "entries", kind = "sub", type = "StructVec<GotoEntry>", doc = "Vector of matching [`GotoEntry`] rows." },
+  { offset = 0x18, name = "has_exact_match", kind = "mut", type = "bool", doc = "Nonzero when an exact match was found." },
+]
+
+[vtables.GuiSignal]
+rva = "0x1d581f8"
+doc = "CGuiSignal vtable."
+slots = [
+  { offset = 0x08, name = "subscribe", doc = "Vtable offset of subscribe (`(signal, callback)`).", sig = "void(GuiSignal* self, GuiCallback* callback)", rva = "0xfbe3f0" },
+  { offset = 0x10, name = "unsubscribe", doc = "Vtable offset of unsubscribe (`(signal, callback)`).", sig = "void(GuiSignal* self, GuiCallback* callback)", rva = "0xfbe370" },
 ]
 
 [structs.GuiSignal]
 doc = "A click signal (`classes::SIGNAL`): callbacks subscribed to a button."
+vtable = "GuiSignal"
 fields = [
   { offset = 0x08, name = "listeners", kind = "sub", type = "PtrList<GuiCallback>", doc = "Embedded doubly-linked listener list (`crate::objects::list`, `0x18` bytes)." },
   { offset = 0x20, name = "after_listeners", type = "usize", doc = "Pointer immediately after the listeners list (null on every bound button signal)." },
 ]
 
+[vtables.GuiTextBox]
+rva = "0x1d8fd10"
+doc = "CInstantTextBoxType / text box vtable."
+slots = [
+  { offset = 0x260, name = "place", doc = "Vtable offset setting a text box's place.", sig = "void(GuiTextBox* self, i64 place)", rva = "0x152af90" },
+]
+
 [structs.GuiTextBox]
 doc = "A text box (`classes::TEXT_BOX`)."
+vtable = "GuiTextBox"
 fields = [
   { offset = 0x118, name = "renderer", type = "Option<GuiTextRenderer>", doc = "Graphical text renderer node (`GuiTextRenderer*`)." },
   { offset = 0x170, name = "text", kind = "sub", type = "NativeString", doc = "Full un-truncated text (`std::string`)." },
@@ -163,8 +402,16 @@ fields = [
   { offset = 0x210, name = "animation", type = "usize", doc = "Owned animation pointer (present in [`GuiElement::ANIMATIONS`] only while playing)." },
 ]
 
+[vtables.GuiTextRenderer]
+rva = "0x1da1d40"
+doc = "CTextBoxRenderer vtable."
+slots = [
+  { offset = 0x1b8, name = "set_text", doc = "Vtable offset updating the displayed string on a text renderer node.", sig = "void(GuiTextRenderer* self)" },
+]
+
 [structs.GuiTextRenderer]
 doc = "A text box's graphical node (`classes::TEXT_RENDERER`)."
+vtable = "GuiTextRenderer"
 fields = [
   { offset = 0xdc, name = "world_tx", type = "f32", doc = "Accumulated scene transform X translation (`f32`, `0x14dd010`/`0x15f44e0`)." },
   { offset = 0xe0, name = "world_ty", type = "f32", doc = "Accumulated scene transform Y translation (`f32`, `0x14dd010`/`0x15f44e0`)." },
@@ -180,23 +427,54 @@ fields = [
   { offset = 0x281, name = "truncated", type = "bool", doc = "Set to `1` by `0x159f510` when `0x15f42c0` ellipsizes text (`...`)." },
 ]
 
+[vtables.GuiWindow]
+rva = "0x1d926b0"
+doc = "CWindowType / window vtable."
+slots = [
+  { offset = 0x30, name = "set_position", doc = "Vtable offset setting window position (`i64`, `x | (y << 32)`).", sig = "void(GuiWindow* self, i64 pos)", rva = "0x15472e0" },
+  { offset = 0x68, name = "find_button", doc = "Vtable offset finding a button by NUL-terminated name.", sig = "GuiButton*(GuiWindow* self, const char* name)", rva = "0x1548700" },
+  { offset = 0x98, name = "find_text", doc = "Vtable offset finding a text box by NUL-terminated name.", sig = "GuiTextBox*(GuiWindow* self, const char* name)", rva = "0x1548d30" },
+  { offset = 0xb8, name = "find_edit_box", doc = "Vtable offset finding an edit box by NUL-terminated name.", sig = "GuiEditBox*(GuiWindow* self, const char* name)", rva = "0x1549070" },
+  { offset = 0xc8, name = "find_icon", doc = "Vtable offset finding an icon by NUL-terminated name.", sig = "GuiElement*(GuiWindow* self, const char* name)", rva = "0x15492e0" },
+  { offset = 0x130, name = "kill", doc = "Vtable offset starting window teardown.", sig = "void(GuiWindow* self)", rva = "0x1547520" },
+  { offset = 0x1a8, name = "find_list_box", doc = "Vtable offset finding a [`GuiListBox`] by `std::string*` name.", sig = "GuiListBox*(GuiWindow* self, StdString* name)", rva = "0x1548420" },
+  { offset = 0x1c0, name = "find_window", doc = "Vtable offset finding a subwindow by `std::string*` name.", sig = "GuiWindow*(GuiWindow* self, StdString* name, bool report)", rva = "0x15481a0" },
+  { offset = 0x238, name = "update", doc = "Vtable offset updating a sliding window.", sig = "void(GuiWindow* self)", rva = "0x1546ac0" },
+]
+
 [structs.GuiWindow]
 doc = "A GUI window (`classes::WINDOW`)."
+vtable = "GuiWindow"
 fields = [
   { offset = 0x30, name = "gui", kind = "addr", doc = "Embedded `classes::WINDOW_GUI` interface." },
   { offset = 0xf4, name = "dead", type = "bool", doc = "Nonzero once killed by `WINDOW_KILL`." },
   { offset = 0xf5, name = "open", type = "bool", doc = "Nonzero while the window is open." },
   { offset = 0x520, name = "background", type = "Option<GuiButton>", doc = "Background button (`backGround` in `.gui`), or null when none." },
+  { offset = 0x528, name = "slide_done", type = "bool", doc = "Nonzero once a sliding window has finished its animation." },
+  { offset = 0x554, name = "slide_duration", type = "f32", doc = "Slide animation total duration (`f32`)." },
+  { offset = 0x558, name = "slide_elapsed", type = "f32", doc = "Slide animation elapsed time (`f32`)." },
   { offset = 0x598, name = "position", kind = "sub", type = "InlineArray<i32, 2>", doc = "Window position `[x, y]` in GUI units from screen top-left (`[i32; 2]`)." },
   { offset = 0x958, name = "subwindows", kind = "sub", type = "StructVec<SubwindowEntry>", doc = "Subwindow table (`std::vector<SubwindowEntry>`)." },
+  { offset = 0xa30, name = "node", type = "Option<SceneNode>", doc = "Window container scene node pointer." },
+]
+
+[vtables.MainMenu]
+rva = "0x1d5a8c8"
+doc = "CFrontEnd / main menu idler vtable."
+slots = [
+  { offset = 0x30, name = "take_over", doc = "Vtable offset activating the main menu idler.", sig = "void(MainMenu* self)", rva = "0x10d5bc0" },
 ]
 
 [structs.MainMenu]
 doc = "The main menu idler (`classes::MAIN_MENU`)."
+size = 0xb48
+vtable = "MainMenu"
 fields = [
   { offset = 0x330, offset_expr = "application::idler::APPLICATION", name = "application", type = "Option<Application>", doc = "The application pointer, as every idler keeps it." },
   { offset = 0x714, name = "launch_accepted", kind = "mut", type = "bool", doc = "Nonzero once the start of a game was accepted (its start command ran)." },
   { offset = 0x715, name = "launch", type = "bool", doc = "Nonzero when the game will start on the main menu's next frame." },
+  { offset = 0x720, name = "intro_elapsed", kind = "mut", type = "f32", doc = "Elapsed intro fade-in time in seconds (`f32`)." },
+  { offset = 0x7c8, name = "right_click_menu", kind = "mut", type = "Option<GuiWindow>", doc = "Main menu right-click context menu window." },
   { offset = 0x8e8, name = "pages", type = "usize", doc = "Array of page interface pointers indexed by page number." },
   { offset = 0x900, name = "page", type = "u32", doc = "Active page index (`u32`: [`Self::FIRST_PAGE`], [`Self::SETUP_PAGE`], etc.)." },
   { offset = 0x910, name = "continuing", kind = "mut", type = "bool", doc = "Nonzero when entering single-player setup to continue a save." },
@@ -216,27 +494,279 @@ fields = [
 ]
 
 [structs.MessageIconHolder]
-doc = "Holder of pending diplomatic message icons (`InGameIdler::MESSAGE_ICON_HOLDER`)."
+doc = "Holder of pending diplomatic message icons and topbar alerts (`CAlertManager`, `InGameIdler::MESSAGE_ICON_HOLDER`)."
+size = 0x7000
 fields = [
+  { offset = 0x28, name = "alerts", kind = "addr", doc = "Inline table of 114 [`AlertSlot`] entries (`AlertSlot::SIZE` bytes each)." },
+  { offset = 0x4af8, name = "round_robin", kind = "mut", type = "u32", doc = "Round-robin alert refresh cursor (`u32`)." },
   { offset = 0x4c78, name = "icons", kind = "sub", type = "PtrList<MessageIcon>", doc = "Embedded doubly-linked list (`crate::objects::list`) of [`MessageIcon`] pointers." },
 ]
 
+[structs.AlertSlot]
+doc = "One alert slot (`0xa8` bytes) inside [`MessageIconHolder::ALERTS`]."
+size = 0xa8
+fields = [
+  { offset = 0x18, name = "dismissed", type = "bool", doc = "Nonzero when dismissed (`mgr + 0x40 + i * 0xa8`)." },
+  { offset = 0x19, name = "disabled", type = "bool", doc = "Nonzero when disabled (`mgr + 0x41 + i * 0xa8`)." },
+  { offset = 0x20, name = "window", type = "Option<GuiWindow>", doc = "Alert icon window (`mgr + 0x48 + i * 0xa8`)." },
+  { offset = 0x30, name = "instant_text", kind = "sub", type = "NativeString", doc = "Instant tooltip text (`mgr + 0x58 + i * 0xa8`)." },
+  { offset = 0x50, name = "delayed_text", kind = "sub", type = "NativeString", doc = "Delayed tooltip text (`mgr + 0x78 + i * 0xa8`)." },
+  { offset = 0xa0, name = "priority", type = "i32", doc = "Alert priority (`mgr + 0xc8 + i * 0xa8`)." },
+]
+
+[structs.SaveListEntry]
+doc = "Save list row sub-object (`SaveGameEntry + 0x20`, `this` of `0x11bfbc0`)."
+fields = [
+  { offset = 0x260, name = "path", kind = "sub", type = "NativeString", doc = "Save file path (`std::string`)." },
+]
+
+[structs.SaveGameEntry]
+doc = "Save-list item in the load/save browser (vtable `0x1d65e28`)."
+fields = [
+  { offset = 0xa0, name = "is_dir", type = "bool", doc = "Nonzero when this row represents a directory." },
+  { offset = 0xa8, name = "meta", kind = "addr", doc = "Embedded `CSaveGameMeta` payload." },
+  { offset = 0x1a8, name = "is_cloud", type = "bool", doc = "Nonzero for Steam Cloud saves." },
+  { offset = 0x280, name = "path", kind = "sub", type = "NativeString", doc = "Save file path (`std::string`)." },
+]
+
+[structs.GraphicDatabase]
+doc = "Graphics sprite/mesh database (`InGameIdler::MAP` hash buckets)."
+fields = [
+  { offset = 0xec, name = "bucket_count", type = "u32", doc = "Hash bucket count (`u32`)." },
+  { offset = 0xf0, name = "buckets", type = "usize", doc = "Hash bucket array pointer." },
+]
+
+[structs.DiplomacyView]
+doc = "Diplomacy view panel (`CDiplomacyView`)."
+fields = [
+  { offset = 0x138, name = "tag", type = "Tag", doc = "Currently inspected country tag (`Tag`)." },
+]
+
 [structs.MouseInput]
-doc = "Mouse input event passed to [`GuiElement::INPUT`]."
+doc = "Intrusive input event node (`SInputEvent`, `0x70` bytes) passed to [`GuiElement::INPUT`]."
+size = 0x70
 fields = [
   { offset = 0x14, name = "kind", kind = "mut", type = "u32", doc = "Event kind (`u32`: [`Self::PRESSED`], [`Self::DOUBLE`], etc.)." },
-  { offset = 0x18, name = "button", type = "u32", doc = "Mouse button ID (`u32`: [`Self::RIGHT`] for right button)." },
+  { offset = 0x18, name = "button", type = "u32", doc = "Mouse button / subtype ID (`u32`: [`Self::RIGHT`] for right button)." },
+  { offset = 0x28, name = "xrel", kind = "mut", type = "i32", doc = "Relative X delta (`i32`)." },
+  { offset = 0x2c, name = "yrel", kind = "mut", type = "i32", doc = "Relative Y delta (`i32`)." },
   { offset = 0x50, name = "device", type = "u32", doc = "Input device ID (`u32`: [`Self::MOUSE`] for mouse)." },
+  { offset = 0x54, name = "handled", type = "u16", doc = "Nonzero once an input listener has consumed this event (`u16`)." },
+  { offset = 0x58, name = "prev", kind = "mut", type = "usize", doc = "Previous intrusive input-event node pointer." },
+  { offset = 0x60, name = "next", kind = "mut", type = "usize", doc = "Next intrusive input-event node pointer." },
+  { offset = 0x68, name = "pending_delete", type = "bool", doc = "Nonzero when marked for deferred deletion." },
+]
+
+[structs.MessagePopup]
+doc = "In-game message popup dialog (`CMessagePopup`, vtable `0x1cc1df8`)."
+fields = [
+  { offset = 0x10, name = "idler", type = "Option<InGameIdler>", doc = "Owning in-game idler pointer." },
+  { offset = 0x1c8, name = "message_type", type = "Option<MessageType>", doc = "Message type definition ([`MessageType`])." },
+]
+
+[structs.MessageType]
+doc = "Message type definition (`CMessageType`, `MessagePopup::MESSAGE_TYPE`)."
+fields = [
+  { offset = 0x58, name = "kind", type = "i32", doc = "Message popup category (`i32`)." },
+]
+
+[structs.TutorialHints]
+doc = "Tutorial hints controller."
+fields = [
+  { offset = 0xe0, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Hints window pointer." },
+]
+
+[structs.BuildInterface]
+doc = "Macro-builder build interface panel."
+fields = [
+  { offset = 0x08, name = "tabs", kind = "sub", type = "ValVec<usize>", doc = "Vector of 13 `BuildTab*` pointers." },
+]
+
+[vtables.BuildingTab]
+rva = "0x1d68050"
+doc = "Macro-builder building tab vtable."
+slots = [
+  { offset = 0x08, name = "dtor", rust_const = "DELETE_SLOT", doc = "Vtable offset deleting a build tab.", sig = "void(BuildingTab* self, u32 flags)", rva = "0x11ff8e0" },
+]
+
+[structs.BuildingTab]
+doc = "Macro-builder building tab (`0x790` bytes, vtable `0x1d68050`)."
+size = 0x790
+vtable = "BuildingTab"
+fields = [
+  { offset = 0x20, name = "list_box", type = "Option<GuiListBox>", doc = "Building list box pointer." },
+]
+
+[structs.Ledger]
+doc = "In-game ledger controller."
+fields = [
+  { offset = 0x38, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Ledger window pointer." },
+]
+
+[structs.GotoBox]
+doc = "Find / goto province search box controller."
+fields = [
+  { offset = 0x30, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Goto box window pointer." },
+]
+
+[structs.TradeInterface]
+doc = "Trade node interface controller (vtable `0x1d81c18`)."
+fields = [
+  { offset = 0xb0, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Trade company window pointer." },
+]
+
+[structs.SaveMenu]
+doc = "In-game save menu controller."
+fields = [
+  { offset = 0x30, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Save menu window pointer." },
+]
+
+[structs.DomesticMilitaryView]
+doc = "Domestic military view panel (vtable `0x1d47778`)."
+fields = [
+  { offset = 0x660, name = "unit_select", kind = "mut", type = "Option<GuiWindow>", doc = "Unit type selector window." },
+  { offset = 0x668, name = "doctrine_select", kind = "mut", type = "Option<GuiWindow>", doc = "Naval doctrine selector window." },
+]
+
+[structs.GovernmentView]
+doc = "Domestic government view panel (vtable `0x1d41a48`)."
+fields = [
+  { offset = 0x500, name = "reform_select", kind = "mut", type = "Option<ReformSelect>", doc = "Government reform selector panel." },
+]
+
+[vtables.ReformSelect]
+rva = "0x1d52598"
+doc = "Government reform selector vtable."
+slots = [
+  { offset = 0x08, name = "dtor", rust_const = "DELETE_SLOT", doc = "Vtable offset deleting the reform selector.", sig = "void(ReformSelect* self, u32 flags)", rva = "0x1056d90" },
+]
+
+[structs.ReformSelect]
+doc = "Government reform selector panel (vtable `0x1d52598`)."
+vtable = "ReformSelect"
+fields = [
+  { offset = 0x10, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Reform selector window." },
+]
+
+[structs.InGameLobby]
+doc = "Multiplayer in-game lobby controller."
+fields = [
+  { offset = 0xc0, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Lobby window pointer." },
+]
+
+[structs.HotJoinView]
+doc = "Multiplayer hot-join dialog controller."
+fields = [
+  { offset = 0x50, name = "map_manager", type = "Option<InGameIdler>", doc = "Owning map manager pointer." },
+  { offset = 0xc0, name = "request", kind = "mut", type = "Option<GuiWindow>", doc = "Hot-join request window." },
+  { offset = 0xc8, name = "lost", type = "Option<GuiWindow>", doc = "Hot-join lost window." },
+]
+
+[vtables.ProvinceView]
+rva = "0x1d79470"
+doc = "CProvinceView vtable."
+slots = [
+  { offset = 0x50, name = "update", doc = "Vtable offset updating the province view.", sig = "void(ProvinceView* self)", rva = "0x13468d0" },
+]
+
+[structs.ProvinceView]
+doc = "Province view panel (`CProvinceView`, vtable `0x1d79470`)."
+vtable = "ProvinceView"
+fields = [
+  { offset = 0xa0, name = "province_window", type = "Option<GuiWindow>", doc = "Main province view window." },
+  { offset = 0xa8, name = "top_section_window", type = "Option<GuiWindow>", doc = "Province view top section window." },
+  { offset = 0x2f0, name = "colonisation", kind = "mut", type = "Option<ColonisationPanel>", doc = "Attached colonisation panel." },
+]
+
+[structs.ColonisationPanel]
+doc = "Province colonisation panel (vtable `0x1d2a028`)."
+fields = [
+  { offset = 0x558, name = "window", type = "Option<GuiWindow>", doc = "Colonisation panel window." },
+]
+
+[structs.EndGameSummary]
+doc = "End-game summary screen (vtable `0x1d562b0`)."
+fields = [
+  { offset = 0x1b8, name = "stats", kind = "mut", type = "Option<SummaryStats>", doc = "Embedded/owned stats sub-panel." },
+]
+
+[structs.SummaryStats]
+doc = "End-game summary statistics sub-panel (vtable `0x1d284c8`)."
+fields = [
+  { offset = 0x28, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Summary statistics window." },
+]
+
+[structs.FlagshipDesigner]
+doc = "Flagship designer panel (`InGameIdler::FLAGSHIP_DESIGNER`)."
+fields = [
+  { offset = 0x570, name = "window", kind = "mut", type = "Option<GuiWindow>", doc = "Flagship designer window." },
+]
+
+[structs.WarOverview]
+doc = "Active war overview dialog (`CWarOverview`)."
+fields = [
+  { offset = 0x30, name = "window", type = "Option<GuiWindow>", doc = "Main war overview window." },
+  { offset = 0x40, name = "battles_window", type = "Option<GuiWindow>", doc = "Battles sub-window." },
+  { offset = 0x3a0, name = "us_sort_column", type = "u32", doc = "Our side participant sort column (`u32`)." },
+  { offset = 0x3a4, name = "us_sort_reverse", type = "bool", doc = "Our side participant sort reverse flag." },
+  { offset = 0x3a8, name = "them_sort_column", type = "u32", doc = "Enemy side participant sort column (`u32`)." },
+  { offset = 0x3ac, name = "them_sort_reverse", type = "bool", doc = "Enemy side participant sort reverse flag." },
+  { offset = 0x3b0, name = "battle_sort_column", type = "u32", doc = "Battles list sort column (`u32`)." },
+  { offset = 0x3b4, name = "battle_sort_reverse", type = "bool", doc = "Battles list sort reverse flag." },
+]
+
+[structs.WarParticipantItem]
+doc = "War overview participant row item (`waroverview_countryItem + 0x38`)."
+fields = [
+  { offset = 0x30, name = "tag", type = "Tag", doc = "Participant country tag (`Tag`)." },
+  { offset = 0x118, name = "war_enthusiasm", type = "i32", doc = "War enthusiasm (`i32`)." },
+  { offset = 0x178, name = "war_exhaustion", type = "i32", doc = "War exhaustion (`i32`)." },
+  { offset = 0x1c0, name = "stability", type = "i32", doc = "Stability (`i32`)." },
+  { offset = 0x1e8, name = "economy", type = "i32", doc = "Economy score (`i32`)." },
+  { offset = 0x210, name = "participation", type = "i32", doc = "War participation (`i32`)." },
+  { offset = 0x258, name = "is_war_leader", type = "bool", doc = "Nonzero when this participant is the side's war leader." },
+]
+
+[structs.WarBattleItem]
+doc = "War overview battle row item (`waroverview_battleItem + 0x38`)."
+fields = [
+  { offset = 0x18, name = "battle", type = "Option<BattleResult>", doc = "Settled battle result ([`crate::objects::country::BattleResult`])." },
+  { offset = 0x21, name = "won", type = "bool", doc = "Nonzero when our side won the battle." },
+  { offset = 0x28, name = "numbers", kind = "sub", type = "NativeString", doc = "Formatted casualty/force numbers (`std::string`)." },
+  { offset = 0x48, name = "score", type = "i32", doc = "Warscore contribution (`i32`)." },
+  { offset = 0x54, name = "index", type = "i32", doc = "Chronological battle index (`i32`)." },
+]
+
+[vtables.SpriteType]
+rva = "0x1d9cf40"
+doc = "CSpriteType vtable."
+slots = [
+  { offset = 0x48, name = "unload", doc = "Vtable offset of the group unload method (`functions::SPRITE_TYPE_UNLOAD`).", sig = "void(SpriteType* self)", rva = "0x156d730" },
 ]
 
 [structs.SpriteType]
 doc = "A sprite type defined in `.gfx` files (`classes::SPRITE_TYPE`, `spritetype.cpp`)."
+vtable = "SpriteType"
 fields = [
   { offset = 0x10, name = "name", kind = "sub", type = "NativeString", doc = "Sprite name (`GFX_...`, `std::string`)." },
-  { offset = 0x44, name = "loaded", kind = "mut", type = "bool", doc = "Nonzero while its graphics group has loaded it (`group` u32 sits at `+0x40`)." },
+  { offset = 0x40, name = "group", type = "i32", doc = "Graphics load group index (`i32`)." },
+  { offset = 0x44, name = "loaded", kind = "mut", type = "bool", doc = "Nonzero while its graphics group has loaded it." },
+  { offset = 0x70, name = "primary_tex", kind = "sub", type = "NativeString", doc = "Primary texture path (`std::string`)." },
+  { offset = 0x150, name = "entries", kind = "sub", type = "StructVec<SpriteAnimationEntry>", doc = "Animation overlay texture entries (`std::vector<SpriteAnimationEntry>`)." },
+  { offset = 0x1e8, name = "mask_tex", kind = "sub", type = "NativeString", doc = "Mask texture path (`std::string`)." },
   { offset = 0x258, name = "texture", type = "i32", doc = "Texture ID (`i32`, `-1` while unloaded)." },
   { offset = 0x288, name = "shown", type = "u32", doc = "Number of currently shown sprites referencing this type (`u32`)." },
   { offset = 0x28c, name = "lazy", type = "bool", doc = "Nonzero when loaded lazily on first shown sprite and unloaded on last hide." },
+]
+
+[structs.SpriteAnimationEntry]
+doc = "One animation overlay entry (`0x98` bytes) in [`SpriteType::ENTRIES`]."
+size = 0x98
+fields = [
+  { offset = 0x10, name = "tex1", kind = "sub", type = "NativeString", doc = "First overlay texture path (`std::string`)." },
+  { offset = 0x30, name = "tex2", kind = "sub", type = "NativeString", doc = "Second overlay texture path (`std::string`)." },
+  { offset = 0x80, name = "tex1_ptr", type = "usize", doc = "Loaded first overlay texture pointer." },
+  { offset = 0x88, name = "tex2_ptr", type = "usize", doc = "Loaded second overlay texture pointer." },
 ]
 
 [structs.SubwindowEntry]
@@ -254,10 +784,33 @@ fields = [
   { offset = 0x18, name = "bits", kind = "mut", type = "usize", doc = "Logical length in bits (`usize`)." },
 ]
 
+[vtables.InputRecorder]
+doc = "SDL event recorder interface vtable."
+slots = [
+  { offset = 0x20, name = "record", doc = "Vtable offset recording an SDL input event.", sig = "void(InputRecorder* self, void* event)" },
+]
+
+[structs.InputRecorder]
+doc = "Input recorder object (`events::RECORD`)."
+vtable = "InputRecorder"
+fields = []
+
+[vtables.CharEventTarget]
+doc = "Character input event target vtable."
+slots = [
+  { offset = 0x18, name = "post", doc = "Vtable offset posting typed character events.", sig = "void(CharEventTarget* self, void* event)" },
+]
+
+[structs.CharEventTarget]
+doc = "Character event target object (`events::POST`)."
+vtable = "CharEventTarget"
+fields = []
+
 [vtables.GuiManager]
 rva = "0x1d58108"
 doc = "CGui vtable."
 slots = [
-  { offset = 0x00, name = "dtor", sig = "void(GuiManager* self, u32 flags)" },
-  { offset = 0x48, name = "create_window", sig = "GuiWindow*(GuiManager* self, StdString* name)", rva = "0x14e9030" },
+  { offset = 0x00, name = "dtor", rust_omit = true, sig = "void(GuiManager* self, u32 flags)" },
+  { offset = 0x48, name = "create_window", doc = "Vtable offset of the method building a window from its definition (`functions::CREATE_WINDOW`).", sig = "GuiWindow*(GuiManager* self, StdString* name)", rva = "0x14e9030" },
+  { offset = 0x78, name = "graphics", doc = "Vtable offset returning the graphics scene (`GuiScene*`).", sig = "GuiScene*(GuiManager* self)" },
 ]

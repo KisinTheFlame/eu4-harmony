@@ -11,17 +11,17 @@
 //! See docs/game/interface/map-drawing-reads.md, "The frame's temporary highlights".
 use super::{is_prepared_draw, on_main};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::InGameIdler;
+use eu4_harmony_core_native::objects::{InGameIdler, MapMarks};
 use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
 use std::sync::Mutex;
 
-const MARKS: usize = 0xb8;
-const PROVINCES: usize = MARKS + 8;
-const PROVINCE_COUNT: usize = MARKS + 0x14;
-const COUNTRIES: usize = MARKS + 0x38;
-const COUNTRY_WORDS: usize = MARKS + 0x44;
-const COUNTRY_LIMIT: usize = 0x300;
+const MARKS: usize = InGameIdler::MARKS;
+const PROVINCES: usize = MARKS + MapMarks::PROVINCES;
+const PROVINCE_COUNT: usize = MARKS + MapMarks::PROVINCE_COUNT;
+const COUNTRIES: usize = MARKS + MapMarks::COUNTRIES;
+const COUNTRY_WORDS: usize = MARKS + MapMarks::COUNTRY_WORDS;
+const COUNTRY_LIMIT: usize = InGameIdler::COUNTRY_LIMIT;
 const TEMPORARY: u8 = 4;
 // The classifier reads no field beyond its two display flags at +0x30c/d.
 const READER_SIZE: usize = 0x310;
@@ -195,8 +195,8 @@ mid_hook! {
     READER_HOOK(ctx) -> Done = READER_GOES_ON => {
         let r11 = border_reader(ctx.r11);
         ctx.r11 = r11;
-        ctx.set_eax(u32::from(unsafe { *((r11 + 0x30d) as *const u8) }));
-        ctx.set_edx(u32::from(unsafe { *((r11 + 0x30c) as *const u8) }));
+        ctx.set_eax(u32::from(unsafe { *((r11 + InGameIdler::BORDER_DISPLAY_B) as *const u8) }));
+        ctx.set_edx(u32::from(unsafe { *((r11 + InGameIdler::BORDER_DISPLAY_A) as *const u8) }));
         Exit::Done
     }
 }

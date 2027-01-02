@@ -22,6 +22,7 @@ use crate::hazard::HazardCell;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string::{self, CLEAR_STORE, FIND_TEXT, LOCALISATION, LOCALISATION_ARENA, LOCALISATION_ARENA_END, LOCALIZE_AT};
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{LocalisationCollection, LocalisationEntry};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::ffi::c_char;
@@ -33,9 +34,9 @@ const LOAD_FOLDER: usize = 0x14b4320;
 /// `0x14b3bf0(lang_file, ...)`: clears/recreates `[0x2357b20]`.
 const INIT_STORE: usize = 0x14b3bf0;
 
-const COL_ENTRIES_BEGIN: usize = 0x20;
-const COL_ENTRIES_END: usize = 0x28;
-const ENTRY_SIZE: usize = 16;
+const COL_ENTRIES_BEGIN: usize = LocalisationCollection::ENTRIES;
+const COL_ENTRIES_END: usize = LocalisationCollection::ENTRIES + 8;
+const ENTRY_SIZE: usize = LocalisationEntry::SIZE;
 
 const FNV_OFFSET: u32 = 0x811c_9dc5;
 const FNV_PRIME: u32 = 0x0100_0193;

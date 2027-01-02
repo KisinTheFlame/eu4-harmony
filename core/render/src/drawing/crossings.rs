@@ -10,7 +10,7 @@ use super::sim::SimCrossing;
 use super::{drawing_on, on_sim_work, sim_holds, GATE};
 use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::Renderer;
+use eu4_harmony_core_native::objects::{Renderer, Unit, UnitPlace};
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -492,8 +492,8 @@ fn crossed(call: &mut Call) {
 
 /// A unit's place on the map, kept beside the unit at its `+0x1a8`, and the
 /// model the map's markers made for it (`+0x70`), which the drawing draws.
-const UNIT_PLACE: usize = 0x1a8;
-const PLACE_MODEL: usize = 0x70;
+const UNIT_PLACE: usize = Unit::PLACE;
+const PLACE_MODEL: usize = UnitPlace::MODEL;
 /// A unit's place worked out again from the unit (`0x1448880`): with its
 /// second argument set, it first lets the place's model go. The unit's
 /// constructor calls it so for a place just made, with no model yet; the
@@ -511,7 +511,7 @@ const UNIT_DESTROYED: usize = 0xd3b130;
 /// begins in a day (drawing into a texture) is a crossing, whatever led
 /// there; the drawing thread's own scenes are its frames. One the main
 /// thread begins with the lock held is not ([`renderer_called`]).
-const RENDERER_DECLARATION: usize = 0x108;
+const RENDERER_DECLARATION: usize = Renderer::DECLARATION;
 
 fn log_unexpected_scene(role: ThreadRole) {
     if drawing_on() && super::staged::is_active() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {

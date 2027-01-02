@@ -3,7 +3,7 @@
 //! stream sums its bytes otherwise than the memory stream the save was
 //! written from, so such a save never matched and turned achievements off.
 //! The file is summed as the save was.
-use eu4_harmony_core_native::objects::MemoryStream;
+use eu4_harmony_core_native::objects::{FileStream, MemoryStream};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::save_sum::SaveSum;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,8 +16,8 @@ const SAVE_CHECKSUM_SUM_DONE: usize = 0x14e3403;
 /// A file's stream (vtable [`MemoryStream::FILE_VTABLE`]): its sum of its bytes, its
 /// method at `+0x98`, and where it keeps the file.
 const FILE_STREAM_SUM: usize = 0x1710c00;
-const FILE_STREAM_SUM_METHOD: usize = 0x98;
-const FILE_STREAM_FILE: usize = 0x38;
+const FILE_STREAM_SUM_METHOD: usize = FileStream::SUM_SLOT;
+const FILE_STREAM_FILE: usize = FileStream::FILE_HOLDER;
 
 /// The game's file stream's sum, for the stub to tell a file's stream by.
 static FILE_STREAM_SUM_AT: AtomicUsize = AtomicUsize::new(0);

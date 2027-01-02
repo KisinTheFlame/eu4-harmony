@@ -32,7 +32,7 @@ use crate::campaign_cache::{province_has_core, subject_relation_type, FastMap, W
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     campaign::{functions::MAP_DISTANCE_SQ as MAP_STRAIGHT_DIST, globals::MAP},
-    Country, Map, Province, World,
+    Country, DefaultGov1, DefaultGov2, Government, Map, Province, ProvinceGeometry, SubjectType, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -54,21 +54,21 @@ const MAX_WITNESS_ENTRIES: usize = 32_768;
 
 const WORLD_PROVINCES_END: usize = World::PROVINCES + 8;
 
-const COUNTRY_GOV: usize = 0x1420;
-const SUBJECT_TYPE_LENDS_TRADE_RANGE: usize = 0x11f;
-const GOV_REFORM_FLAG_OFFSET: usize = 0x38;
-const DEFAULT_GOV_1_OFFSET: usize = 0x78;
-const DEFAULT_GOV_2_OFFSET: usize = 0x58;
+const COUNTRY_GOV: usize = Country::GOVERNMENT;
+const SUBJECT_TYPE_LENDS_TRADE_RANGE: usize = SubjectType::LENDS_TRADE_RANGE;
+const GOV_REFORM_FLAG_OFFSET: usize = Government::STACK;
+const DEFAULT_GOV_1_OFFSET: usize = DefaultGov1::REFORM_FLAG;
+const DEFAULT_GOV_2_OFFSET: usize = DefaultGov2::REFORM_FLAG;
 
 const PROVINCE_CORES_END: usize = Province::CORES + 8;
 
-const MAP_WIDTH: usize = 0x28;
-const MAP_HEIGHT: usize = 0x2c;
-const MAP_SPHERICAL: usize = 0x31;
-const MAP_PROVINCE_DATA: usize = 0x6c0;
+const MAP_WIDTH: usize = Map::GRID_WIDTH;
+const MAP_HEIGHT: usize = Map::GRID_HEIGHT;
+const MAP_SPHERICAL: usize = Map::SPHERICAL;
+const MAP_PROVINCE_DATA: usize = Map::STATIC_PROVINCES;
 const MAP_PROVINCE_DATA_END: usize = MAP_PROVINCE_DATA + 8;
-const MAP_PROVINCE_STRIDE: usize = 0x230;
-const MAP_PROVINCE_POS: usize = 0x7c;
+const MAP_PROVINCE_STRIDE: usize = ProvinceGeometry::SIZE;
+const MAP_PROVINCE_POS: usize = ProvinceGeometry::POS_XY;
 
 type TradeRangeCheckFn = unsafe extern "C" fn(usize, usize, *const i32) -> u8;
 static ORIGINAL_TRADE_RANGE_CHECK: Function<TradeRangeCheckFn> = Function::new();

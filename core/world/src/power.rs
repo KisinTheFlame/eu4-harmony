@@ -11,7 +11,11 @@ use super::{action, commands::Commands, conditions, GResult, Tag};
 use eu4_harmony_core_native::{
     game_string, game_text,
     memory::Memory,
-    objects::Country,
+    objects::{
+        country::PowerSpending,
+        script::{ScriptedFunction, ScriptedFunctionCondition, ScriptedFunctions},
+        Country,
+    },
     points::{GameFunction, Point},
 };
 use eu4_harmony_remote::choices::PowerKind;
@@ -25,14 +29,14 @@ const SPENDING_CLASS: usize = 0x1c55480;
 /// none), the object it is about (none here), the ID of none from
 /// [`NO_ID`], and whether it may leave the points below zero. The framework
 /// keeps one in a few bytes more, as its callers did before.
-const SPENDING: usize = 0x38;
+const SPENDING: usize = PowerSpending::SIZE;
 const ROOM: usize = SPENDING + 8;
 const OBJECT_MARK: u32 = 0x165;
-const KIND: usize = 0x10;
-const SKILL: usize = 0x14;
-const DATA: usize = 0x18;
-const SECOND: usize = 0x1c;
-const ABOUT_ID: usize = 0x28;
+const KIND: usize = PowerSpending::KIND;
+const SKILL: usize = PowerSpending::SKILL;
+const DATA: usize = PowerSpending::DATA;
+const SECOND: usize = PowerSpending::SECOND;
+const ABOUT_ID: usize = PowerSpending::ABOUT_ID;
 /// The ID of none, which the game copies into each spending it builds.
 pub const NO_ID: usize = 0x233fea8;
 /// A spending's cost in whole monarch points: `(spending, tag, text, 0)`.
@@ -55,14 +59,14 @@ pub const PROMOTE_MERCANTILISM: i32 = 26;
 /// part reads: a vector of conditions, data at `+0x18` and count at `+0x24`,
 /// each with a `potential` at `+0x30` and an `allow` at `+0xa8`.
 pub const FUNCTIONS: usize = 0x242bdd8;
-pub const CAN_REDUCE_INFLATION: usize = 0x78;
-pub const CAN_INCREASE_STABILITY: usize = 0xc8;
-pub const CAN_REDUCE_WAR_EXHAUSTION: usize = 0x68;
-pub const CAN_DECLARE_BANKRUPTCY: usize = 0x88;
-const FUNCTION_DATA: usize = 0x18;
-const FUNCTION_COUNT: usize = 0x24;
-const POTENTIAL: usize = 0x30;
-const ALLOW: usize = 0xa8;
+pub const CAN_REDUCE_INFLATION: usize = ScriptedFunctions::CAN_REDUCE_INFLATION;
+pub const CAN_INCREASE_STABILITY: usize = ScriptedFunctions::CAN_INCREASE_STABILITY;
+pub const CAN_REDUCE_WAR_EXHAUSTION: usize = ScriptedFunctions::CAN_REDUCE_WAR_EXHAUSTION;
+pub const CAN_DECLARE_BANKRUPTCY: usize = ScriptedFunctions::CAN_DECLARE_BANKRUPTCY;
+const FUNCTION_DATA: usize = ScriptedFunction::DATA;
+const FUNCTION_COUNT: usize = ScriptedFunction::COUNT;
+const POTENTIAL: usize = ScriptedFunctionCondition::POTENTIAL;
+const ALLOW: usize = ScriptedFunctionCondition::ALLOW;
 /// The most conditions one function is believed to hold.
 const MOST: usize = 1000;
 

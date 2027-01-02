@@ -1,6 +1,6 @@
 //! Deterministic Rust `native_object!` code generator from `docs/game/schema/*.toml`
 //! into `core/native/src/objects/generated/`.
-use super::model::{split_top_level_comma, strip_generic, FieldKind, SchemaBundle, SchemaStruct};
+use super::model::{split_top_level_comma, strip_generic, FieldKind, SchemaBundle, SchemaStruct, SchemaVtable};
 use crate::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -48,7 +48,7 @@ pub fn render_generated_files(bundle: &SchemaBundle) -> BTreeMap<String, String>
     files.insert(String::from("mod.rs"), mod_rs);
 
     for (module, structs) in by_module {
-        files.insert(format!("{module}.rs"), render_module(module, &structs, &struct_to_module));
+        files.insert(format!("{module}.rs"), render_module(module, &structs, &struct_to_module, &bundle.vtables));
     }
     files
 }
@@ -133,7 +133,7 @@ struct ModuleImports {
     cross_mod: BTreeMap<String, BTreeSet<String>>,
 }
 
-fn render_module(module: &str, structs: &[&SchemaStruct], struct_to_module: &BTreeMap<&str, &str>) -> String {
+fn render_module(module: &str, structs: &[&SchemaStruct], struct_to_module: &BTreeMap<&str, &str>, vtables: &BTreeMap<String, SchemaVtable>) -> String {
     let mut uncond = ModuleImports::default();
     let mut by_cfg: BTreeMap<String, ModuleImports> = BTreeMap::new();
 
@@ -223,6 +223,22 @@ fn render_module(module: &str, structs: &[&SchemaStruct], struct_to_module: &BTr
             out.push_str("    }\n");
         }
         out.push_str("}\n");
+
+        if let Some(vt) = vtables.get(&st.name).filter(|v| !v.analysis_only) {
+            let emitted: Vec<_> = vt.slots.iter().filter(|s| !s.rust_omit).collect();
+            if !emitted.is_empty() {
+                out.push_str(&format!("\nimpl {} {{\n", st.name));
+                for slot in emitted {
+                    if let Some(doc) = &slot.doc {
+                        push_doc_comments(&mut out, "    ", doc);
+                    }
+                    let cname = slot.rust_const.as_deref().map(str::to_string).unwrap_or_else(|| slot.name.to_ascii_uppercase());
+                    let off_str = format_hex_offset(slot.offset);
+                    out.push_str(&format!("    pub const {cname}: usize = {off_str};\n"));
+                }
+                out.push_str("}\n");
+            }
+        }
     }
     out
 }
@@ -261,7 +277,8 @@ fn emit_crate_use(out: &mut String, cfg: Option<&str>, imports: &ModuleImports) 
             let items: Vec<&str> = names.iter().map(String::as_str).collect();
             obj_parts.push(format_use_group(other_mod, &items, child_indent, child_prefix_len, child_suffix_len));
         }
-        obj_parts.sort();
+        // Match rustfmt's import sort order: lowercase modules before CamelCase items.
+        obj_parts.sort_by_key(|s| (s.chars().next().is_some_and(|c| c.is_ascii_uppercase()), s.clone()));
         let refs: Vec<&str> = obj_parts.iter().map(String::as_str).collect();
         crate_parts.push(format_use_group("objects", &refs, group_indent, group_prefix_len, group_suffix_len));
     }
@@ -342,12 +359,7 @@ fn collect_type_imports(raw: &str, current_module: &str, struct_to_module: &BTre
     }
     if let Some(&owner_mod) = struct_to_module.get(s) {
         if owner_mod != current_module {
-            if owner_mod == "common" {
-                // `objects/mod.rs` re-exports `generated::common::*` at `crate::objects::<Name>`.
-                imports.top_objs.insert(s.to_string());
-            } else {
-                imports.cross_mod.entry(owner_mod.to_string()).or_default().insert(s.to_string());
-            }
+            imports.cross_mod.entry(owner_mod.to_string()).or_default().insert(s.to_string());
         }
     }
 }

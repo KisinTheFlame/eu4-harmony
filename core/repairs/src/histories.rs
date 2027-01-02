@@ -37,7 +37,12 @@
 //! held it, as it does with one the diplomacy would not take, is not waited
 //! for.
 use super::waiting::{self, Moment, Waiting};
-use eu4_harmony_core_native::{hooks::Call, memory::Memory, objects::army_rva::FIND_ID, points::Point};
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::{army_rva::FIND_ID, BattleHistoryRecord, Country, DiplomacyHistoryRecord, DiplomaticRelation, MonarchHistoryRecord, Person, PersonHistoryRecord},
+    points::Point,
+};
 use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -55,8 +60,9 @@ const SMALL_RECORD_DELETE: usize = 0x29a7d0;
 const MONARCH_RECORD: usize = 0x1c51630;
 const HEIR_RECORD: usize = 0x1c51220;
 const QUEEN_RECORD: usize = 0x1c512f0;
-const MONARCH_PERSONS: [usize; 4] = [0x40, 0x48, 0x50, 0x58];
-const SMALL_PERSONS: [usize; 2] = [0x40, 0x48];
+const MONARCH_PERSONS: [usize; 4] =
+    [MonarchHistoryRecord::PERSONS, MonarchHistoryRecord::PERSONS + 8, MonarchHistoryRecord::PERSONS + 0x10, MonarchHistoryRecord::PERSONS + 0x18];
+const SMALL_PERSONS: [usize; 2] = [PersonHistoryRecord::PERSONS, PersonHistoryRecord::PERSONS + 8];
 /// `(person)`: the destructor every monarch, heir and queen goes through:
 /// it takes the person off the vector of all persons and off the registry.
 const PERSON_DESTRUCTOR: usize = 0xa48fa0;
@@ -72,31 +78,31 @@ const QUEEN_DELETE: usize = 0x296a40;
 /// battle's record ([`BATTLE_RECORD`]) holds its battle at [`BATTLE`].
 const BATTLE_RECORD_DELETE: usize = 0x4e2020;
 const BATTLE_RECORD: usize = 0x1d210b8;
-const BATTLE: usize = 0x40;
+const BATTLE: usize = BattleHistoryRecord::BATTLE;
 /// `(battle, flags)`: a battle's class and its deleting destructor.
 const BATTLE_CLASS: usize = 0x1c448d0;
 const BATTLE_DELETE: usize = 0x1dd060;
 /// The records of a diplomatic history, which share [`BATTLE_RECORD_DELETE`]
 /// and hold their relation at [`RELATION`].
 const DIPLOMACY_RECORDS: [usize; 6] = [0x1c7a960, 0x1c7ab00, 0x1c7abd0, 0x1c7a890, 0x1c7aa30, 0x1c7a7c0];
-const RELATION: usize = 0x40;
+const RELATION: usize = DiplomacyHistoryRecord::RELATION;
 /// `(kind) -> relation`: makes a relation of a kind, as the diplomatic
 /// history's reader does; `(relation)`: every relation's base destructor.
 const MAKE_RELATION: usize = 0xa5c220;
 const RELATION_DESTRUCTOR: usize = 0xa5bb00;
 /// A relation's flags, u8: [`PERMITTED`] lets its destructor go without an
 /// error, [`GIVEN`] is set as the diplomacy takes it.
-const PERMITTED: usize = 0x28;
-const GIVEN: usize = 0x29;
+const PERMITTED: usize = DiplomaticRelation::REMOVED;
+const GIVEN: usize = DiplomaticRelation::GIVEN;
 /// The vector of all persons (begin, end), which the characters' manager's
 /// clear (`0x7e9820`) deletes; and the null monarch, heir and queen, made
 /// once, which records hold until they are given a person.
 const ALL_PERSONS: usize = 0x23581a0;
 const NULL_PERSONS: [usize; 3] = [0x233ffa0, 0x233ffa8, 0x233ffb0];
 /// A person's ID, as the registry finds it.
-const ID: usize = 0x10;
+const ID: usize = Person::ID;
 /// A country's monarch, heir and queen.
-const COUNTRY_PERSONS: [usize; 3] = [0x1280, 0x1298, 0x12b0];
+const COUNTRY_PERSONS: [usize; 3] = [Country::RULER, Country::HEIR, Country::CONSORT];
 
 /// What a record held as it went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

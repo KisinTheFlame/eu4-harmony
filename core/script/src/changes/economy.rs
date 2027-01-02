@@ -3,7 +3,7 @@
 use super::*;
 use eu4_harmony_core_native::{
     memory::hooked_memory,
-    objects::{Institution, TradeNodeEntry},
+    objects::{Institution, Regiment, TradeNodeEntry},
 };
 use eu4_harmony_core_world::{self as world, envoys::HAS_MERCHANT};
 
@@ -185,7 +185,7 @@ eu4_harmony_core_native::mid_hook! {
     }
 }
 
-const SHIP_OWNER: usize = 0x50;
+const SHIP_OWNER: usize = Regiment::ORIGIN;
 fn casualties(call: &mut Call) {
     if !monitor::watches(Source::Ships) {
         return;

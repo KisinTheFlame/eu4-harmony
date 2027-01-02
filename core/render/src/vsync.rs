@@ -25,7 +25,10 @@
 //!   `settings.txt`) on the next main-menu frame (before any requested restart).
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::application::globals::SETTINGS;
+use eu4_harmony_core_native::objects::{
+    application::{globals::SETTINGS, GameSettings, GraphicsSettings, PdxSettings},
+    GfxCreateDeviceParams, GuiScene, Renderer,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -43,21 +46,21 @@ const SAVE_SETTINGS: GameFunction<1> = GameFunction::at(0x155a590);
 const ENSURE_PDX_GRAPHICS_SETTING: GameFunction<4> = GameFunction::at(0x1574960);
 
 /// `CGraphics::renderer` (`renderer*` stored at `0x14da36b`).
-const GRAPHICS_RENDERER: usize = 0x88;
+const GRAPHICS_RENDERER: usize = GuiScene::RENDERER;
 /// `CGraphics::graphics_settings` (`CGraphicsSettings*` read at `0x14d9b25`).
-const GRAPHICS_SETTINGS_PTR: usize = 0x508;
+const GRAPHICS_SETTINGS_PTR: usize = GuiScene::SETTINGS;
 /// Embedded `CPdxSettings` offset inside `CSystemSettings` (`0x155a5a0`).
-const SYSTEM_SETTINGS_PDX: usize = 0x10;
+const SYSTEM_SETTINGS_PDX: usize = GameSettings::PDX_SETTINGS;
 /// Entries list offset inside `CPdxSettings` passed to `0x1574960` (`0x15740fe`).
-const PDX_SETTINGS_ENTRIES: usize = 0x18;
+const PDX_SETTINGS_ENTRIES: usize = PdxSettings::ENTRIES;
 /// `CSystemSettings::graphics_settings` (`CGraphicsSettings*` read at `0x1572c49`).
-const SYSTEM_SETTINGS_GRAPHICS: usize = 0x40;
+const SYSTEM_SETTINGS_GRAPHICS: usize = GameSettings::GRAPHICS;
 /// `CGraphicsSettings::vsync` (`u8`, read at `0x14d9b36`).
-const GFX_SETTINGS_VSYNC: usize = 0xd5;
+const GFX_SETTINGS_VSYNC: usize = GraphicsSettings::VSYNC;
 /// `GfxCreateDevice` parameter struct's `vsync` byte (`0x16d9042`).
-const CREATE_PARAMS_VSYNC: usize = 0x1c;
+const CREATE_PARAMS_VSYNC: usize = GfxCreateDeviceParams::VSYNC;
 /// `D3DPRESENT_PARAMETERS.PresentationInterval` inside the DX9 renderer (`0x16d904a`).
-const RENDERER_PRESENTATION_INTERVAL: usize = 0x6c;
+const RENDERER_PRESENTATION_INTERVAL: usize = Renderer::PRESENTATION_INTERVAL;
 /// `D3DPRESENT_INTERVAL_IMMEDIATE`.
 const D3DPRESENT_INTERVAL_IMMEDIATE: u32 = 0x8000_0000;
 

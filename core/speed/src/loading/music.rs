@@ -16,6 +16,7 @@
 //! for a file in a folder, its size and time. The next start fills the
 //! numbers in from there while the file is as it was, and the game reads only
 //! what is new or changed.
+use eu4_harmony_core_native::objects::SoundAsset;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::collections::HashMap;
@@ -31,11 +32,11 @@ const READ_WHOLE: usize = 0x16a4c62;
 const READ_WHOLE_NEXT: usize = 0x16a4c6d;
 const READ: GameFunction<2> = GameFunction::at(0x16a9a40);
 /// The sound's name, which the game opens the file by, and what it keeps.
-const SOUND_NAME: usize = 0x40;
-const SOUND_SAMPLES: usize = 0xc8;
-const SOUND_NANOSECONDS: usize = 0xd0;
-const SOUND_CHANNELS: usize = 0xd8;
-const SOUND_RATE: usize = 0xdc;
+const SOUND_NAME: usize = SoundAsset::NAME;
+const SOUND_SAMPLES: usize = SoundAsset::SAMPLES;
+const SOUND_NANOSECONDS: usize = SoundAsset::NANOSECONDS;
+const SOUND_CHANNELS: usize = SoundAsset::CHANNELS;
+const SOUND_RATE: usize = SoundAsset::RATE;
 
 /// Where the numbers are kept, in the framework's folder of the user folder.
 const CACHE: &str = "music.txt";

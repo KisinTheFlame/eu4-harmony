@@ -1,9 +1,12 @@
 //! Distinguish the native truce deadline from paths that invalidate a
 //! relation. The discovery bitset has separate save deserialization.
 use super::*;
-use eu4_harmony_core_native::{memory::hooked_memory, objects::CountryRelation};
-pub(super) const OWNER: usize = 8;
-const FLAGS: usize = 0x45;
+use eu4_harmony_core_native::{
+    memory::hooked_memory,
+    objects::{diplomacy::SpyMission, CountryRelation},
+};
+pub(super) const OWNER: usize = CountryRelation::OWNER;
+const FLAGS: usize = CountryRelation::FLAGS;
 
 // Both the computed expiry and the maximum age shortcut converge
 // here. Entering a war clears the flag at a different store.
@@ -61,8 +64,8 @@ eu4_harmony_core_native::mid_hook! {
     }
 }
 
-const SPY_DATE: usize = 0x40;
-const DISCOVERED: usize = 0x29;
+const SPY_DATE: usize = CountryRelation::SPY_DATE;
+const DISCOVERED: usize = SpyMission::DISCOVERED;
 
 eu4_harmony_core_native::mid_hook! {
     SPY(ctx) -> Done = 0xaef343 => {

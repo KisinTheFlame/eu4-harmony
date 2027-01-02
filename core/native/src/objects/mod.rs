@@ -28,37 +28,22 @@ pub mod text;
 pub mod world;
 
 pub use crate::layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrTree, PtrVec, SizedNativeObject, StructVec, ValList, ValVec};
-pub use application::Application;
-pub use camera::{Camera, CameraViews};
-pub use console::ConsoleResult;
-pub use country::{
-    Age, AgeAbility, AiKing, Battle, BattleCountry, BattleSide, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, CountryRelation,
-    Dynasty, EstateEntry, GuruTeaching, IdeaGroup, IdeaGroupEntry, Leader, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier,
-    OpinionModifierType, Person, RebelFaction, RebelFactionType, Regiment, Religion, ReligionDatabase, ReligiousReformEntry, RouteOptions, Siege, SubjectEntry,
-    SubjectRelation, SubjectType, TechGroup, Technology, Unit, UnitType, War,
-};
-pub use diplomacy::{
-    AcceptanceFactor, ActionList, CasusBelli, ColonialRegion, ColonialRegionRef, DeclareWarAction, DiplomaticAction, DiplomaticCommand, PeaceAction, PeaceTerm,
-    PeaceTreaty, ScriptedTreaty, SendDiplomacyWindow, WarEntry, WarGoal, WarGoalList, WarGoalType, WarSide, WarSides,
-};
-pub use generated::common::MemoryStream;
-pub use gui::{
-    ArmyPanel, DiplomacyDialog, EditBoxShiftHolder, GuiButton, GuiCallback, GuiDialog, GuiEditBox, GuiEditor, GuiElement, GuiElementAnimation, GuiListBox,
-    GuiListEntry, GuiManager, GuiScale, GuiScene, GuiSignal, GuiTextBox, GuiTextRenderer, GuiWindow, MainMenu, MainMenuFirstPage, MessageIcon,
-    MessageIconHolder, MouseInput, SpriteType, SubwindowEntry, TransparencyMask,
-};
-pub use province::{
-    Adjacency, Building, BuildingSlot, CenterOfTrade, CenterOfTradeData, Construction, Culture, EdictDefinition, GreatProject, GreatProjectDef, HistoryEntry,
-    Institution, Map, ModifierSet, Province, ProvinceEdict, ProvinceGeometry, ProvinceState, Terrain, TradeGood, TradeNode, TradeNodeDefinition,
-    TradeNodeEntry,
-};
-pub use session::GameSession;
-pub use setup::GameSetup;
-pub use text::{BitmapFont, GraphicalMap, GraphicsContext, Renderer, TextTexture, TextureEntry, TextureManager};
-pub use world::{
-    Achievements, CountryManager, CountryTable, Event, EventOption, EventWindow, GreatProjects, InGameIdler, LoadRequest, MapModesPanel, MessageWindow,
-    Outliner, OutlinerCategory, PauseState, PendingEvent, ReligionState, ReligionStates, UnitView, World,
-};
+pub use camera::CameraViews;
+pub use generated::application::*;
+pub use generated::camera::*;
+pub use generated::common;
+pub use generated::common::*;
+pub use generated::console::*;
+pub use generated::country::*;
+pub use generated::diplomacy::*;
+pub use generated::gui::*;
+pub use generated::province::*;
+pub use generated::script;
+pub use generated::script::*;
+pub use generated::session::*;
+pub use generated::setup::*;
+pub use generated::text::*;
+pub use generated::world::*;
 
 /// The game's doubly linked lists: a header with the first and the last
 /// node, their count (i32) and a byte set while the list is being walked,
@@ -81,14 +66,7 @@ impl MemoryStream {
     pub const FILE_VTABLE: usize = 0x1dbfa98;
     pub const VTABLE: usize = 0x1dc0358;
     pub const ALT_VTABLE: usize = 0x1d92200;
-    pub const GET_CHAR_SLOT: usize = 0x08;
-    pub const READ_BYTES_SLOT: usize = 0x20;
     pub const MAKE: GameFunction<8> = GameFunction::at(0x171ebc0);
-    pub const WRITE_SLOT: usize = 0x50;
-    pub const IS_NOT_EOF_SLOT: usize = 0x58;
-    pub const SEEK_SLOT: usize = 0x60;
-    pub const POSITION_SLOT: usize = 0x80;
-    pub const SIZE_SLOT: usize = 0x88;
     pub const WRITE_FN: usize = 0x171f290;
 
     fn points() -> Vec<Point> {
@@ -172,11 +150,11 @@ pub mod saves_rva {
     pub static WRITE_CLOSE_ADDR: AtomicUsize = AtomicUsize::new(0);
     pub const SKIP_BLOCK: usize = 0x170a4e0;
     pub static SKIP_BLOCK_FN: Function<unsafe extern "C" fn(usize)> = Function::new();
-    pub const WRITER_DEPTH: usize = 0x8;
-    pub const READER_TOKENIZER: usize = 0x28;
-    pub const READER_VALUE_TYPE: usize = 0x440;
-    pub const TOKENIZER_NEXT: usize = 0x8;
-    pub const TOKEN_TYPE: usize = 0x14;
+    pub const WRITER_DEPTH: usize = super::SaveWriter::DEPTH;
+    pub const READER_TOKENIZER: usize = super::SaveReader::TOKENIZER;
+    pub const READER_VALUE_TYPE: usize = super::SaveReader::VALUE_TYPE;
+    pub const TOKENIZER_NEXT: usize = super::TextLexer::NEXT_TOKEN;
+    pub const TOKEN_TYPE: usize = super::TextLexer::TOKEN;
     pub const EQUALS: u32 = 1;
     pub const NUMBER: u32 = 0xc;
     pub const TOKEN_TEXT_LEN: usize = 512;

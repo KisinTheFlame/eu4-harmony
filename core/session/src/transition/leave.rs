@@ -99,7 +99,7 @@ const RESTART: usize = 0x14c2500;
 /// `(memory, Application::MAIN_MENU_ARGS, application)`: makes the main
 /// menu, of this size.
 const MAIN_MENU: GameFunction<4> = GameFunction::at(0x10d23c0);
-const MAIN_MENU_SIZE: usize = 0xb48;
+const MAIN_MENU_SIZE: usize = MainMenu::SIZE;
 /// `(application, &idler, keep)`: the application's idler switch, at its
 /// next frame; with `keep` clear it lets the idler it leaves go.
 const SWITCH_IDLER: GameFunction<3> = GameFunction::at(0x14c2530);
@@ -126,7 +126,7 @@ const GUI_START_MOVE_TIME: usize = 0x233e774;
 /// and returns whether it is still sliding out.
 const SLIDE_LOAD_SCREEN: usize = 0x11bbd10;
 /// Main menu intro elapsed timer (f32).
-const MAIN_MENU_INTRO_ELAPSED: usize = 0x720;
+const MAIN_MENU_INTRO_ELAPSED: usize = MainMenu::INTRO_ELAPSED;
 
 /// Whether the session is ironman.
 pub(super) fn ironman(m: &Memory) -> bool {

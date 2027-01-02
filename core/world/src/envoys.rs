@@ -2,15 +2,22 @@
 //! the country's pools of envoys, each kind's count and how many are free
 //! (docs/game/diplomacy/envoys.md).
 use super::GResult;
-use eu4_harmony_core_native::containers;
-use eu4_harmony_core_native::{game_text, memory::Memory, points::Point};
+use eu4_harmony_core_native::{
+    containers, game_text,
+    memory::Memory,
+    objects::{
+        country::{Envoy, EnvoyMission, EnvoyPool, EnvoyPools},
+        Country, TradeNode, TradeNodeEntry,
+    },
+    points::Point,
+};
 
 /// A country's envoys: a pointer to the pools, one per kind at its offset.
-pub const POOLS: usize = 0x1480;
+pub const POOLS: usize = Country::ENVOY_POOLS;
 /// A pool's envoys, a vector of pointers.
-pub const ENVOYS: usize = 0x20;
+pub const ENVOYS: usize = EnvoyPool::ENVOYS;
 /// An envoy is away while this byte is set.
-pub const AWAY: usize = 0x18;
+pub const AWAY: usize = Envoy::AWAY;
 /// The most envoys of a kind read.
 const MOST: usize = 1_000;
 
@@ -18,8 +25,8 @@ const MOST: usize = 1_000;
 /// colonists' is at 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Merchant = 0x08,
-    Missionary = 0x10,
+    Merchant = EnvoyPools::MERCHANTS as isize,
+    Missionary = EnvoyPools::MISSIONARIES as isize,
 }
 
 pub fn points() -> Vec<Point> {
@@ -171,15 +178,15 @@ pub mod checks {
     }
 }
 
-pub const MISSION: usize = 0x10;
+pub const MISSION: usize = Envoy::MISSION;
 
-pub const MISSION_NODE: usize = 0x80;
+pub const MISSION_NODE: usize = EnvoyMission::TRADE_NODE;
 
-pub const ENTRIES: usize = 0x18;
+pub const ENTRIES: usize = TradeNode::ENTRIES;
 
-pub const ENTRY_SIZE: usize = 0xc0;
+pub const ENTRY_SIZE: usize = TradeNodeEntry::SIZE;
 
-pub const HAS_MERCHANT: usize = 0xae;
+pub const HAS_MERCHANT: usize = TradeNodeEntry::HAS_MERCHANT;
 
 #[cfg(test)]
 mod tests {

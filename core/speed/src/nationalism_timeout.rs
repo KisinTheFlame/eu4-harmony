@@ -28,7 +28,7 @@ use crate::campaign_cache::{modifier_transforms_absent, province_has_core, read_
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     campaign::functions::{STATIC_LOGGER_INIT, SUBJECT_TYPE},
-    Country, CountryManager, ModifierType, Province, World,
+    Country, CountryManager, ModifierType, Province, StaticLogger, SubjectType, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -42,17 +42,17 @@ const DEFINE_NATIONALISM_YEARS: usize = 0x233f504;
 const MOD_YEARS_OF_NATIONALISM: i32 = 0xc2;
 const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * ModifierType::SIZE + crate::campaign_cache::MODIFIER_TRANSFORM_OFFSET;
 
-const LOGGER_ACTIVE_FLAG: usize = 0x38;
-const PROVINCE_PREV_OWNER_FIELD: usize = 0x460;
+const LOGGER_ACTIVE_FLAG: usize = StaticLogger::ACTIVE_FLAGS;
+const PROVINCE_PREV_OWNER_FIELD: usize = Province::PREV_OWNER;
 const PROVINCE_OWNER_HIST_END: usize = Province::OWNER_HISTORY + 8;
-const PROVINCE_PREV_OWNER_1_INIT: usize = 0x2dfa;
-const PROVINCE_PREV_OWNER_1_TAG: usize = 0x2dfc;
-const PROVINCE_PREV_OWNER_2_INIT: usize = 0x2e04;
-const PROVINCE_PREV_OWNER_2_TAG: usize = 0x2e06;
+const PROVINCE_PREV_OWNER_1_INIT: usize = Province::PREV_OWNER_1_INIT;
+const PROVINCE_PREV_OWNER_1_TAG: usize = Province::PREV_OWNER_1_TAG;
+const PROVINCE_PREV_OWNER_2_INIT: usize = Province::PREV_OWNER_2_INIT;
+const PROVINCE_PREV_OWNER_2_TAG: usize = Province::PREV_OWNER_2_TAG;
 
 const COUNTRY_HIST_TAIL: usize = Country::HISTORY_HEAD + 8;
 const COUNTRY_HIST_COUNT: usize = Country::HISTORY_HEAD + 0x10;
-const SUBJECT_TYPE_NO_NAT_SAME_CONT: usize = 0x144;
+const SUBJECT_TYPE_NO_NAT_SAME_CONT: usize = SubjectType::NO_NAT_SAME_CONT;
 
 const MAX_PROVINCE_ID: usize = 16_384;
 const CHUNK_SHIFT: usize = 10; // 1,024 provinces per chunk (64 KiB)

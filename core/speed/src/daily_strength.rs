@@ -33,7 +33,7 @@ use eu4_harmony_core_native::objects::{
         functions::{COUNTRY_ARMY_STRENGTH, STATIC_LOGGER_INIT},
         tag,
     },
-    Country, CountryCachedData, CountryTable, Leader, NamedModifier, Province, Technology, Unit, UnitType, World,
+    Country, CountryCachedData, CountryTable, Leader, NamedModifier, Province, Regiment, Technology, Unit, UnitType, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -47,28 +47,28 @@ const COUNTRY_LOOP_ENTRY: usize = 0x75b1f3;
 const COUNTRY_LOOP_BODY: usize = 0x75b1fc;
 const COUNTRY_LOOP_DONE: usize = 0x75b242;
 
-const WORLD_AI_ACTIVE: usize = 0x7484;
+const WORLD_AI_ACTIVE: usize = World::ACTIVE_GAME;
 
-const COUNTRY_HIRED_MERCS: usize = 0x17a0;
-const COUNTRY_HIRED_MERCS_COUNT: usize = 0x17ac;
-const COUNTRY_MAX_MORALE: usize = 0x9878;
+const COUNTRY_HIRED_MERCS: usize = Country::HIRED_MERCS;
+const COUNTRY_HIRED_MERCS_COUNT: usize = Country::HIRED_MERCS_COUNT;
+const COUNTRY_MAX_MORALE: usize = Country::MAX_MORALE;
 #[cfg(test)]
-const MODIFIERS_STATE: usize = Country::MODIFIERS + 8;
+const MODIFIERS_STATE: usize = Country::MODIFIERS + CountryCachedData::MODIFIERS;
 const MODIFIER_STATE_CALCULATING: i32 = 1;
 
-const TECH_FIRE_SHOCK_BEGIN: usize = 0x38;
-const TECH_TACTICS: usize = 0x58;
+const TECH_FIRE_SHOCK_BEGIN: usize = Technology::FIRE_SHOCK;
+const TECH_TACTICS: usize = Technology::TACTICS;
 const TECH_WORDS: usize = (TECH_TACTICS + 4 - TECH_FIRE_SHOCK_BEGIN) / 4;
 
-const UNIT_MERC_COMPANY: usize = 0x48;
-const UNIT_REBEL_FACTION: usize = 0x188;
-const UNIT_MERC_TAG: usize = 0x220;
-const UNIT_VTABLE_IS_ARMY: usize = 0x80;
-const UNIT_VTABLE_IS_MERC: usize = 0x90;
-const LEADER_MODIFIERS: usize = 0x68;
+const UNIT_MERC_COMPANY: usize = Unit::COMPANY;
+const UNIT_REBEL_FACTION: usize = Unit::REBEL_FACTION;
+const UNIT_MERC_TAG: usize = Unit::HIRED_BY;
+const UNIT_VTABLE_IS_ARMY: usize = Unit::IS_ARMY;
+const UNIT_VTABLE_IS_MERC: usize = Unit::IS_HIRED;
+const LEADER_MODIFIERS: usize = Leader::MODIFIERS;
 
-const REGIMENT_DRILL: usize = 0x30;
-const REGIMENT_SPECIAL_CAT: usize = 0x64;
+const REGIMENT_DRILL: usize = Regiment::DRILL;
+const REGIMENT_SPECIAL_CAT: usize = Regiment::SPECIAL_CATEGORY;
 
 const MOST_THREADS: usize = 8;
 const MIN_COUNTRIES_FOR_POOL: usize = 16;

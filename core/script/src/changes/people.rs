@@ -1,10 +1,13 @@
 //! Count removal through a death path only. A dismissal, a scripted
 //! removal and cleanup on country destruction can clear the same slots.
 use super::*;
-use eu4_harmony_core_native::{memory::hooked_memory, objects::campaign::functions};
+use eu4_harmony_core_native::{
+    memory::hooked_memory,
+    objects::{campaign::functions, Person},
+};
 use eu4_harmony_core_world as world;
 
-const PERSONALITIES: usize = 0x80;
+const PERSONALITIES: usize = Person::PERSONALITIES;
 
 struct Leaders {
     tag: Tag,

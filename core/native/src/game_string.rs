@@ -7,6 +7,7 @@
 use super::game_text;
 use crate::{
     memory::Memory,
+    objects::text::{LocalisationStore, LocalisationValue},
     points::{Function, GameFunction, Point},
 };
 use eu4_harmony_core_base::Result;
@@ -49,17 +50,17 @@ pub const LOCALIZE_AT: GameFunction<4> = GameFunction::at(0x14b34a0);
 /// of one, as its callers build an array of them on the stack.
 pub const VALUE_NEW: GameFunction<1> = GameFunction::at(0x8f670);
 pub const VALUE_DESTROY: GameFunction<1> = GameFunction::at(0x8ee90);
-pub const VALUE: usize = 0x68;
-const VALUE_KIND: usize = 0x28;
-pub const VALUE_TEXT: usize = 0x30;
+pub const VALUE: usize = LocalisationValue::SIZE;
+const VALUE_KIND: usize = LocalisationValue::KIND;
+pub const VALUE_TEXT: usize = LocalisationValue::TEXT;
 /// [`VALUE_KIND`] of a value given as text.
 const TEXT_KIND: u64 = 1;
 /// The localisation, its clear routine, its shared text arena bounds inside
 /// `[LOCALISATION]`, and its lookup `(table, hash)` of a key's text, which
 /// [`LOCALIZE_AT`] calls first.
 pub const LOCALISATION: usize = 0x2357b20;
-pub const LOCALISATION_ARENA: usize = 0x20;
-pub const LOCALISATION_ARENA_END: usize = 0x28;
+pub const LOCALISATION_ARENA: usize = LocalisationStore::ARENA_BEGIN;
+pub const LOCALISATION_ARENA_END: usize = LocalisationStore::ARENA_END;
 pub const CLEAR_STORE: usize = 0x16fb7c0;
 pub const FIND_TEXT: GameFunction<2> = GameFunction::at(0x16fb030);
 

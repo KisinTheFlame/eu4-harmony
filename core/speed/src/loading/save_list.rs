@@ -31,7 +31,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::zip::{crc32, directory, inflate, DEFLATED, LOCAL, STORED};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::MemoryStream;
+use eu4_harmony_core_native::objects::{GuiListBox, MemoryStream, SaveListEntry};
 use eu4_harmony_core_native::physfs::{self, find_plain_meta_stop};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -72,7 +72,7 @@ const LOAD_ENTRY_SETATTR: usize = 0x11bfbe8;
 const LOAD_ENTRY_FALLBACK: usize = 0x11bfbfc;
 const LOAD_ENTRY_HIT: usize = 0x11bfd6e;
 const PARSE_META_AND_COMPAT: usize = 0x11bf350;
-const ENTRY_PATH_OFFSET: usize = 0x260;
+const ENTRY_PATH_OFFSET: usize = SaveListEntry::PATH;
 const LOAD_ENTRY_MISSING_MODS_RSP: usize = 0x40;
 const LOAD_ENTRY_MISSING_DLCS_RSP: usize = 0x58;
 const LOAD_ENTRY_STREAM0_RSP: usize = 0x78;
@@ -82,7 +82,7 @@ const LOAD_ENTRY_STREAM3_RSP: usize = 0x90;
 const LOAD_ENTRY_STREAM_NAME_RSP: usize = 0x118;
 const LOAD_ENTRY_FILE_HOLDER_RSP: usize = 0x138;
 
-const LISTBOX_UPDATE_SLOT: usize = 0xd8;
+const LISTBOX_UPDATE_SLOT: usize = GuiListBox::UPDATE_LAYOUT;
 
 const META_MAX_BYTES: usize = 8 * 1024 * 1024;
 const META_CACHE_MAX_ENTRIES: usize = 4096;

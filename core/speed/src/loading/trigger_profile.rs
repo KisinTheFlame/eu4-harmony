@@ -36,6 +36,7 @@
 //!   implementation.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{Trigger, TriggerProfileManager, TriggerProfileMapNode, TriggerProfileNode, TriggerRegistry};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -66,16 +67,16 @@ const FREE_BUCKETS: usize = 0xc03b0;
 const FREE_LIST: usize = 0xc04d0;
 /// Offsets in `[0x2340010]`: two `std::unordered_set`s whose list sentinels
 /// sit at `+0x08` and `+0x48`, and bucket vectors at `+0x18` and `+0x58`.
-const REGISTRY_LIST1: usize = 0x08;
-const REGISTRY_BUCKETS1: usize = 0x18;
-const REGISTRY_LIST2: usize = 0x48;
-const REGISTRY_BUCKETS2: usize = 0x58;
-const REGISTRY_SIZE: usize = 0x80;
+const REGISTRY_LIST1: usize = TriggerRegistry::LIST1;
+const REGISTRY_BUCKETS1: usize = TriggerRegistry::BUCKETS1;
+const REGISTRY_LIST2: usize = TriggerRegistry::LIST2;
+const REGISTRY_BUCKETS2: usize = TriggerRegistry::BUCKETS2;
+const REGISTRY_SIZE: usize = TriggerRegistry::SIZE;
 /// Offsets in a trigger (`0xb9c160`, `0x205c14`, `0xb980f0`).
-const TRIGGER_CHILDREN: usize = 0x08;
-const TRIGGER_CHILD_COUNT: usize = 0x14;
-const TRIGGER_TYPE: usize = 0x50;
-const TRIGGER_COST: usize = 0x58;
+const TRIGGER_CHILDREN: usize = Trigger::CHILDREN;
+const TRIGGER_CHILD_COUNT: usize = Trigger::CHILD_COUNT;
+const TRIGGER_TYPE: usize = Trigger::KIND;
+const TRIGGER_COST: usize = Trigger::COST;
 /// Minimum trigger count to fan out across worker threads.
 const PARALLEL_THRESHOLD: usize = 2048;
 
@@ -84,14 +85,14 @@ const PARALLEL_THRESHOLD: usize = 2048;
 /// (`manager + 0x50`) and element count at `+0x10` (`manager + 0x58`). Each
 /// list node has `next` at `+0x00`, embedded `CTriggerProfileNode` at `+0x10`,
 /// and `u64` cost at `+0x58`.
-const MANAGER_HEAD: usize = 0x50;
-const MANAGER_COUNT: usize = 0x58;
-const ENTRY_NODE: usize = 0x10;
-const ENTRY_COST: usize = 0x58;
+const MANAGER_HEAD: usize = TriggerProfileManager::HEAD;
+const MANAGER_COUNT: usize = TriggerProfileManager::COUNT;
+const ENTRY_NODE: usize = TriggerProfileMapNode::NODE;
+const ENTRY_COST: usize = TriggerProfileMapNode::COST;
 /// Offsets in `CTriggerProfileNode` (`0xb9c210`, `0xb9ca00`): `+0x00` `u32`
 /// type ID, `+0x10` child-set list sentinel (`next` at `+0x00`, child
 /// `CTriggerProfileNode*` at `+0x10`), `+0x18` child count.
-const NODE_CHILDREN_HEAD: usize = 0x10;
+const NODE_CHILDREN_HEAD: usize = TriggerProfileNode::CHILDREN_HEAD;
 
 pub const SPEED_UP: SpeedUp = SpeedUp::new("trigger-profile", "loading", points, true);
 

@@ -28,7 +28,8 @@ use eu4_harmony_core_base::called_by_game;
 #[cfg(test)]
 use eu4_harmony_core_native::objects::campaign::tag;
 use eu4_harmony_core_native::objects::{
-    campaign::classes::ARMY as ARMY_VTABLE, Country, CountryManager, Leader, NamedModifier, Regiment, Technology, Unit, UnitType, World,
+    campaign::classes::ARMY as ARMY_VTABLE, Country, CountryManager, Leader, MercenaryCompany, MercenaryTemplate, ModifierSet, NamedModifier, Regiment,
+    Technology, Unit, UnitTask, UnitType, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -38,25 +39,25 @@ use std::sync::OnceLock;
 const ARMY_BASE_UPKEEP: usize = 0x34af20;
 const MAX_COUNTRIES: usize = 4096;
 
-const UNIT_VTABLE_LOCATION: usize = 0x60;
-const UNIT_VTABLE_IS_ARMY: usize = 0x80;
-const UNIT_VTABLE_IS_CONDOTTIERI: usize = 0x90;
-const TASK_VTABLE_KIND: usize = 0x50;
+const UNIT_VTABLE_LOCATION: usize = Unit::AS_ARMY;
+const UNIT_VTABLE_IS_ARMY: usize = Unit::IS_ARMY;
+const UNIT_VTABLE_IS_CONDOTTIERI: usize = Unit::IS_HIRED;
+const TASK_VTABLE_KIND: usize = UnitTask::KIND;
 const TASK_KIND_DRILLING: i32 = 0xf;
-const LOC_HIRED_MERC: usize = 0x48;
-const HIRED_MERC_DEF_WRAP: usize = 0x28;
-const HIRED_MERC_UPKEEP_MULT: usize = 0x60;
+const LOC_HIRED_MERC: usize = Unit::COMPANY;
+const HIRED_MERC_DEF_WRAP: usize = MercenaryCompany::TEMPLATE;
+const HIRED_MERC_UPKEEP_MULT: usize = MercenaryTemplate::UPKEEP_MULT;
 
-const REG_DRILL_OFFSET: usize = 0x30;
-const REG_UNIT_PTR: usize = 0x40;
-const REG_ORIGIN_TAG: usize = 0x50;
-const REG_DRILL_CATEGORY: usize = 0x60;
-const REG_CATEGORY: usize = 0x64;
-const SPECIAL_MOD_CATEGORY: usize = 0x154;
-const UNIT_MERC_OBJ: usize = 0x48;
-const MERC_OBJ_DEF: usize = 0x28;
-const MERC_DEF_MODIFIERS: usize = 0x88;
-const LEADER_MODS_PTR: usize = 0x68;
+const REG_DRILL_OFFSET: usize = Regiment::DRILL;
+const REG_UNIT_PTR: usize = Regiment::UNIT;
+const REG_ORIGIN_TAG: usize = Regiment::ORIGIN;
+const REG_DRILL_CATEGORY: usize = Regiment::DRILL_CATEGORY;
+const REG_CATEGORY: usize = Regiment::SPECIAL_CATEGORY;
+const SPECIAL_MOD_CATEGORY: usize = ModifierSet::SPECIAL_CATEGORY;
+const UNIT_MERC_OBJ: usize = Unit::COMPANY;
+const MERC_OBJ_DEF: usize = MercenaryCompany::TEMPLATE;
+const MERC_DEF_MODIFIERS: usize = MercenaryTemplate::MODIFIERS;
+const LEADER_MODS_PTR: usize = Leader::MODIFIERS;
 
 /// Country modifier IDs consulted by `0x34ac60`, `0x3c6970`, `0x348330`,
 /// `0x3c6650`, and `0xadcb50` for land armies (`0x1c571b0` / `0x1c571d0`

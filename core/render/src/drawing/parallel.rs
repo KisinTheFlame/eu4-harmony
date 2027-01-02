@@ -12,6 +12,7 @@
 //! background threads (`AudioUpdateThread`, SDL audio, search, `"Long Task"`).
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::threads::{current_thread_role, enter_work_set_worker, register_work_set, unregister_work_set_any, WorkSetDomain};
+use eu4_harmony_core_native::objects::application::ParallelWorkSet;
 use eu4_harmony_core_native::points::{Function, Point};
 
 /// Allocates a parallel work-set implementation (`0x17a070`), called solely
@@ -27,7 +28,7 @@ static ORIGINAL_WORK_SET_WAIT: Function<WorkSetWait> = Function::new();
 
 /// Offset of the work-set implementation pointer inside the work-set header
 /// passed to `0x1798a0` and `0x179e90` (`0x179eb3: mov rax, [rdi+0x10]`).
-const WORK_SET_IMPL_OFF: usize = 0x10;
+const WORK_SET_IMPL_OFF: usize = ParallelWorkSet::IMPL_PTR;
 
 /// Pool worker task entry point (`0x17a200`), referenced solely by `0x1798a0`.
 /// Receives a pointer whose first qword is the work-set implementation pointer.

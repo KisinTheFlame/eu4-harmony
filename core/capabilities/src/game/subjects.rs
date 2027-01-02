@@ -12,7 +12,10 @@ use super::commands::{write, Block};
 use super::{action, commands, countries, country, fail, modifiers, with_state, Country, Ctx, GResult, Session, Status, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{functions, tag};
+use eu4_harmony_core_native::objects::{
+    campaign::{functions, tag},
+    SubjectInteraction, SubjectType,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -101,10 +104,10 @@ const DIVERT_TRADE_LIBERTY: usize = 0x233dd4c;
 /// overlord may use it at all, (interaction, overlord's tag); and the bit of
 /// a subject's interactions going on that is its, (interaction), 0 for one
 /// that does not go on.
-const NAME: usize = 0x10;
-const CONDITIONS: usize = 0x28;
-const FOR_OVERLORD: usize = 0x30;
-const ONGOING: usize = 0x38;
+const NAME: usize = SubjectInteraction::NAME;
+const CONDITIONS: usize = SubjectInteraction::CONDITIONS;
+const FOR_OVERLORD: usize = SubjectInteraction::FOR_OVERLORD;
+const ONGOING: usize = SubjectInteraction::ONGOING;
 /// The `subject` command's check of an interaction, (command, reasons): the
 /// subject is the overlord's, its type allows the interaction, the command
 /// stops it only while it goes on, then the interaction's own conditions.
@@ -116,7 +119,7 @@ const TYPE_ALLOWS: GameFunction<2> = GameFunction::at(0xb22910);
 /// A country's overlord's valid byte, the tag's last; the subject's
 /// interactions going on, a bit set of u32 words.
 const OVERLORD_VALID: usize = Country::OVERLORD + tag::VALID / 8;
-const ONGOING_BITS: usize = 0x78;
+const ONGOING_BITS: usize = Country::ONGOING_BITS;
 /// The subjects view's button that gives a colonial subject its
 /// independence, offered with the interactions under this key.
 const RELEASE_COLONY: &str = "release_colony";
@@ -130,7 +133,7 @@ const RELEASE_CHECK: GameFunction<1> = GameFunction::at(0x2a2910);
 const MAY_RELEASE: GameFunction<2> = GameFunction::at(0x3ce0b0);
 /// A subject type's `can_release_and_play`, a byte: the subjects view
 /// offers releasing a subject of it.
-const CAN_RELEASE_AND_PLAY: usize = 0x142;
+const CAN_RELEASE_AND_PLAY: usize = SubjectType::CAN_RELEASE_AND_PLAY;
 /// What the player does releasing a colony, as its refusals say.
 const RELEASE: &str = "release this colony";
 /// The tokens `release_colony`'s writer writes the subject and the overlord
@@ -162,10 +165,10 @@ const SET_TRIBUTE_VTABLE: usize = 0x1c53090;
 const SET_TRIBUTE_CHECK_RVA: usize = 0x2bf050;
 const SET_TRIBUTE_COMMAND_TOKEN: u32 = 0x35c0;
 /// Current tribute type byte (`0..=5`, `6` unset) on `CCountry`.
-const COUNTRY_TRIBUTE_TYPE: usize = 0x28a6;
+const COUNTRY_TRIBUTE_TYPE: usize = Country::TRIBUTE_TYPE;
 /// Subject cooldown vector `{ token: u32, expiry: i32 }` begin/end on `CCountry`.
-const COUNTRY_COOLDOWNS_BEGIN: usize = 0xeb8;
-const COUNTRY_COOLDOWNS_END: usize = 0xec0;
+const COUNTRY_COOLDOWNS_BEGIN: usize = Country::COOLDOWNS;
+const COUNTRY_COOLDOWNS_END: usize = Country::COOLDOWNS + 8;
 /// Token for `tribute_type` (both the cooldown entry key and the command key).
 const TRIBUTE_TYPE_TOKEN: u32 = 0x35bf;
 /// Token for `subject_country` in `set_tribute_type`.

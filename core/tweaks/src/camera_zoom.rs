@@ -34,9 +34,10 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::settings::{ZoomCenter, DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, ZOOM_SMOOTHING_BOUNDS, ZOOM_STEP_BOUNDS};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::application::globals::SETTINGS;
+use eu4_harmony_core_native::objects::application::{globals::SETTINGS, GameSettings};
+use eu4_harmony_core_native::objects::camera::CameraView;
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
-use eu4_harmony_core_native::objects::{Camera, GuiScale, Map};
+use eu4_harmony_core_native::objects::{Camera, GuiScale, GuiScene, Map};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -70,25 +71,25 @@ const UPDATE_VIEW_RVA: usize = 0x1581930;
 const SCREEN_RAY_RVA: usize = 0x1581ff0;
 
 /// Camera fields on `CEU4Settings` (`[SETTINGS]`).
-const SETTINGS_ZOOM_SPEED: usize = 0xd0;
-const SETTINGS_CAMERA_SPEED: usize = 0x278;
-const SETTINGS_CAMERA_TILT: usize = 0x27c;
+const SETTINGS_ZOOM_SPEED: usize = GameSettings::ZOOM_SPEED;
+const SETTINGS_CAMERA_SPEED: usize = GameSettings::CAMERA_SPEED;
+const SETTINGS_CAMERA_TILT: usize = GameSettings::CAMERA_TILT;
 
 /// Viewport size (`[i32; 2]` width, height) on `[GRAPHICS]`.
-const GRAPHICS_VIEWPORT: usize = 0x488;
+const GRAPHICS_VIEWPORT: usize = GuiScene::VIEWPORT;
 
 /// Map ready flag (`u8`) on `[MAP]`.
-const MAP_READY: usize = 0x30;
+const MAP_READY: usize = Map::READY;
 
 /// Size of the camera view struct at [`Camera::MAIN_VIEW`] (up to the first wrap
 /// copy at [`Camera::LEFT_WRAP_VIEW`], copied verbatim by `0x109d330`).
-const CAMERA_VIEW_SIZE: usize = 0x218;
+const CAMERA_VIEW_SIZE: usize = CameraView::SIZE;
 /// Position, look-at and up vectors inside the camera view struct.
-const VIEW_POSITION: usize = 0x180;
-const VIEW_LOOK_AT: usize = 0x18c;
-const VIEW_UP: usize = 0x198;
-const CAMERA_MOVING: usize = 0x6f4;
-const CAMERA_SPEED_MULT: usize = 0x774;
+const VIEW_POSITION: usize = CameraView::POSITION;
+const VIEW_LOOK_AT: usize = CameraView::LOOK_AT;
+const VIEW_UP: usize = CameraView::UP;
+const CAMERA_MOVING: usize = Camera::MOVING;
+const CAMERA_SPEED_MULT: usize = Camera::SPEED_MULT;
 
 /// SDL 2.0.4's signed 16-bit vertical wheel delta accumulator (`0x173ac20`).
 const SDL_WHEEL_ACCUM: usize = 0x23349e8;

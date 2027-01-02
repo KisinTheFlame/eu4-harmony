@@ -34,11 +34,11 @@ use eu4_harmony_loc::Language;
 // A ruler, heir or consort: their given name (a `std::string`, regnal number
 // included), their dynasty, whose name is a `std::string` at +8, and their
 // culture.
-use eu4_harmony_core_native::objects::{Culture, Dynasty, Person};
+use eu4_harmony_core_native::objects::{province::CultureGroup, Culture, Dynasty, Person};
 /// A culture: its key as in common/cultures and its group; a group's key.
-const CULTURE_KEY: usize = 0x48;
-const CULTURE_GROUP: usize = 0x88;
-const GROUP_KEY: usize = 0x38;
+const CULTURE_KEY: usize = Culture::KEY;
+const CULTURE_GROUP: usize = Culture::GROUP;
+const GROUP_KEY: usize = CultureGroup::KEY;
 
 /// How a culture orders family and given names when the player language asks
 /// for family-first wording (`EU4HARMONY_NAME_FAMILY_FIRST`).

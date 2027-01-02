@@ -26,6 +26,7 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{Map, StdUnorderedMap, StringPtrMapNode};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::sync::atomic::{fence, AtomicPtr, AtomicU64, Ordering};
@@ -43,17 +44,17 @@ const LOAD_SUPERREGIONS_FN: usize = 0x883ba0;
 const RNW_RESTORE_MAP_FN: usize = 0x891a80;
 
 /// `CMap` offsets to the two `std::unordered_map<std::string, T*>` tables.
-const MAP_TABLE_590: usize = 0x590;
-const MAP_TABLE_650: usize = 0x650;
+const MAP_TABLE_590: usize = Map::REGIONS_BY_NAME;
+const MAP_TABLE_650: usize = Map::SUPERREGIONS_BY_NAME;
 
 /// MSVC `std::unordered_map` header offsets (verified at `0x417116` and `0x1fd1ad`).
-const UMAP_SENTINEL: usize = 0x08;
-const UMAP_COUNT: usize = 0x10;
-const UMAP_BUCKETS: usize = 0x18;
+const UMAP_SENTINEL: usize = StdUnorderedMap::SENTINEL;
+const UMAP_COUNT: usize = StdUnorderedMap::COUNT;
+const UMAP_BUCKETS: usize = StdUnorderedMap::BUCKETS;
 
 /// MSVC `std::_List_node<pair<const std::string, T*>>` offsets (verified at `0x417116` and `0x884426`).
-const NODE_KEY_STR: usize = 0x10;
-const NODE_VALUE: usize = 0x30;
+const NODE_KEY_STR: usize = StringPtrMapNode::KEY;
+const NODE_VALUE: usize = StringPtrMapNode::VALUE;
 
 const MAX_SNAPSHOT_ENTRIES: usize = 16_384;
 

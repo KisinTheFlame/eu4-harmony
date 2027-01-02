@@ -10,7 +10,7 @@ use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{GuiElement, GuiScene, InGameIdler};
+use eu4_harmony_core_native::objects::{GraphicalMap, GuiElement, GuiManager, GuiScene, InGameIdler, SceneNode, TooltipManager, TooltipWindow};
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -93,7 +93,7 @@ pub(super) fn points() -> Vec<Point> {
 /// before `update` runs. Its only caller in the game is `0x815949`.
 const UPDATE: usize = 0x6eb6e0;
 /// The idler's tooltips, which the update reads first (`0x6eb6e0`).
-const IDLER_TOOLTIPS: usize = 0x3b0;
+const IDLER_TOOLTIPS: usize = InGameIdler::TOOLTIPS;
 const UPDATE_AFTER_DRAWING: usize = 0x815946;
 const UPDATE_AFTER_DONE: usize = 0x81594e;
 /// Set by `staged::stage_or_fallback` when a staged frame already ran `tooltip::update`
@@ -117,8 +117,8 @@ mid_hook! {
         Exit::Done
     }
 }
-const IDLER_TOOLTIPS_TIME: usize = 0x310;
-const MAP_TOOLTIPS_ON: usize = 0x530;
+const IDLER_TOOLTIPS_TIME: usize = InGameIdler::SLIDE_TIME;
+const MAP_TOOLTIPS_ON: usize = GraphicalMap::TOOLTIPS_ON;
 /// In the tooltip's build and placing (`0x1415390`, `rsi` the tooltips,
 /// `r12` the cursor in pixels of the frame): `mov r11, [rsi + 8]; mov rax,
 /// [rbp + 0xa0]`, with the tooltip's place in GUI units at `[rbp + 0xa0]`
@@ -129,24 +129,24 @@ const PLACED_GOES_ON: usize = 0x14159dd;
 /// The tooltips' window holder, and in it the window's orientation, the
 /// anchor its place is turned by, the window's place kept, and the GUI object
 /// with the slots that set its place and give its size.
-const TOOLTIPS_WINDOW: usize = 0x8;
-const WINDOW_ORIENTATION: usize = 0x168;
-const WINDOW_ANCHOR: usize = 0x16c;
-const WINDOW_PLACE: usize = 0x154;
-const WINDOW_GUI: usize = 0xd0;
-const GUI_SET_PLACE: usize = 0x168;
-const GUI_SIZE: usize = 0x180;
+const TOOLTIPS_WINDOW: usize = TooltipManager::WINDOW;
+const WINDOW_ORIENTATION: usize = TooltipWindow::ORIENTATION;
+const WINDOW_ANCHOR: usize = TooltipWindow::ANCHOR;
+const WINDOW_PLACE: usize = TooltipWindow::PLACE;
+const WINDOW_GUI: usize = TooltipWindow::GUI;
+const GUI_SET_PLACE: usize = SceneNode::SET_PLACE;
+const GUI_SIZE: usize = SceneNode::GET_SIZE;
 /// A place turned by an orientation (`0x152dce0`: out, the orientation, the
 /// anchor, the place): the place plus what of the anchor the orientation
 /// takes. It writes only its out.
 const ORIENTED: usize = 0x152dce0;
 /// The tooltips' GUI manager and its slot that gives the [`GuiScene`] object.
-const TOOLTIPS_MANAGER: usize = 0x20;
-const MANAGER_GRAPHICS: usize = 0x78;
+const TOOLTIPS_MANAGER: usize = TooltipManager::MANAGER;
+const MANAGER_GRAPHICS: usize = GuiManager::GRAPHICS;
 /// Second GUI scene root embedded in `graphics` (`0x14dd540`, walked every frame).
-const SECOND_SCENE_ROOT: usize = 0x2b0;
+const SECOND_SCENE_ROOT: usize = GuiScene::SECOND_ROOT;
 /// Parent scene-node pointer (`CSceneNode + 0x110`, written by `0x1562420`).
-const NODE_PARENT: usize = 0x110;
+const NODE_PARENT: usize = SceneNode::PARENT;
 
 /// Width and height of a tooltip or screen in GUI logical units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

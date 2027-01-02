@@ -7,6 +7,7 @@ use super::{action, conditions, content, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{CountryMissions, Mission as NativeMission, MissionColumn, MissionSeries};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::missions::args;
 use eu4_harmony_remote::{choices::Choice, missions::Mission};
@@ -14,13 +15,13 @@ use eu4_harmony_remote::{choices::Choice, missions::Mission};
 /// The country's missions: a game array of columns from `+0x10`, 0x18-byte
 /// items, each a game array of mission series, each series with a game
 /// array of its missions.
-const MISSIONS: usize = 0x99d8;
-const COLUMNS: usize = 0x10;
-const COLUMN: usize = 0x18;
-const SERIES_MISSIONS: usize = 0x120;
+const MISSIONS: usize = Country::MISSIONS;
+const COLUMNS: usize = CountryMissions::COLUMNS;
+const COLUMN: usize = MissionColumn::SIZE;
+const SERIES_MISSIONS: usize = MissionSeries::MISSIONS;
 /// A mission: its key and its conditions (`trigger`).
-const KEY: usize = 0x10;
-const TRIGGER: usize = 0x70;
+const KEY: usize = NativeMission::KEY;
+const TRIGGER: usize = NativeMission::TRIGGER;
 /// `(country, mission) -> bool`, whether the country has completed it;
 /// `(mission, tag) -> bool`, whether it can complete it now.
 const COMPLETED: GameFunction<2> = GameFunction::at(0x1796c0);

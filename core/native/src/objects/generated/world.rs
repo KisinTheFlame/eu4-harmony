@@ -6,11 +6,27 @@ use crate::{
         application::Application,
         camera::Camera,
         campaign::Tag,
+        common::FlagSet,
         country::{Age, Country},
-        gui::{GuiDialog, GuiWindow, MessageIconHolder},
+        gui::{FlagshipDesigner, GuiDialog, GuiWindow, MessageIconHolder, TooltipManager},
+        province::ModifierSet,
+        script::EventScope,
+        text::GraphicalMap,
     },
 };
 use eu4_harmony_core_macros::native_object;
+
+native_object! {
+    /// One campaign achievement definition (`CAchievement`, `0x130` bytes).
+    pub struct Achievement (size = 0x130) {
+        /// Localized achievement name (`std::string`).
+        sub local_name: NativeString @ 0x30,
+        /// Localized achievement description (`std::string`).
+        sub local_desc: NativeString @ 0x50,
+        /// Platform achievement backend handle.
+        platform: Option<PlatformAchievement> @ 0x70,
+    }
+}
 
 native_object! {
     /// The campaign's achievements manager (`globals::ACHIEVEMENTS`).
@@ -25,6 +41,58 @@ native_object! {
         mut player_tag: Tag @ 0x80,
         /// Achievements saved while ineligible (`std::vector<i16>`).
         sub when_not: ValVec<i16> @ 0x88,
+    }
+}
+
+native_object! {
+    /// Per-thread AI threat evaluator returned by `0x178530`.
+    pub struct AiThreatEval {}
+}
+
+impl AiThreatEval {
+    /// Vtable offset evaluating unit strength.
+    pub const STRENGTH_EVAL: usize = 0x08;
+    /// Vtable offset evaluating province threat.
+    pub const PROV_THREAT: usize = 0x10;
+}
+
+native_object! {
+    /// Static definition of a celestial decree (`common/decrees`).
+    pub struct CelestialDecree {
+        /// Decree script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Meritocracy cost (`i32` thousandths).
+        cost: i32 @ 0x34,
+        /// Decree duration in days (`i32`).
+        duration: i32 @ 0x38,
+        /// Embedded content trigger block.
+        addr potential @ 0x260,
+    }
+}
+
+native_object! {
+    /// Global celestial decrees database (`0x242bb08`).
+    pub struct CelestialDecreeDatabase {
+        /// List head of `std::unordered_map` holding [`CelestialDecreeNode`]s.
+        list: usize @ 0x08,
+    }
+}
+
+native_object! {
+    /// One `std::unordered_map` node in [`CelestialDecreeDatabase::LIST`].
+    pub struct CelestialDecreeNode {
+        /// Celestial decree definition pointer.
+        decree: Option<CelestialDecree> @ 0x30,
+    }
+}
+
+native_object! {
+    /// Empire of China state (`CCelestialEmpire`, embedded at `World::CELESTIAL`, extends [`Empire`]).
+    pub struct CelestialEmpire (size = 0x80) {
+        /// Currently active celestial decree pointer.
+        in_force: Option<CelestialDecree> @ 0x68,
+        /// Date when [`Self::IN_FORCE`] was enacted (`i32`).
+        enacted: i32 @ 0x70,
     }
 }
 
@@ -46,6 +114,28 @@ native_object! {
 }
 
 native_object! {
+    /// Shared imperial state base (`CHolyRomanEmpire` at `World::HRE` and base of [`CelestialEmpire`]).
+    pub struct Empire (size = 0x560) {
+        /// Current emperor country tag (`Tag`).
+        emperor: Tag @ 0x10,
+        /// Imperial authority or Mandate (`i32` thousandths).
+        value: i32 @ 0x18,
+        /// Enacted imperial reforms (`CArray<CImperialReform*>`).
+        sub passed: PtrCArray<ImperialReform> @ 0x20,
+        /// Nonzero once the HRE has been dismantled.
+        gone: bool @ 0x50,
+        /// Number of HRE member princes (`i32`).
+        princes: i32 @ 0x5c,
+        /// Per-country HRE membership byte table indexed by `Country::MEMBER_INDEX`.
+        members: usize @ 0x78,
+        /// Nonzero once `Revoke the Privilegia` has been passed.
+        revoked: bool @ 0x504,
+        /// Active imperial incident pointer (`None` when none).
+        incident: Option<ImperialIncident> @ 0x548,
+    }
+}
+
+native_object! {
     /// A game event definition.
     pub struct Event {
         /// Numeric event ID (`u32`), used in event logs and trigger counters.
@@ -58,6 +148,14 @@ native_object! {
         sub options: PtrVec<EventOption> @ 0x790,
         /// Localisation key of the event title (`std::string`).
         sub title: NativeString @ 0x7e0,
+    }
+}
+
+native_object! {
+    /// One `std::unordered_map` node in the global event registry (`EVENTS`).
+    pub struct EventMapNode {
+        /// Event definition pointer.
+        event: Option<Event> @ 0x18,
     }
 }
 
@@ -76,8 +174,8 @@ native_object! {
     pub struct EventWindow {
         /// Event definition pointer.
         event: Option<Event> @ 0x48,
-        /// Embedded event scope (`CEventScope`, `0xd0` bytes).
-        addr scope @ 0x50,
+        /// Embedded event scope ([`crate::objects::script::EventScope`], `0xd0` bytes).
+        sub scope: EventScope @ 0x50,
         /// Matching pending event ID (`i32`).
         pending: i32 @ 0x120,
         /// Nonzero while the window is open.
@@ -96,36 +194,171 @@ native_object! {
 }
 
 native_object! {
+    /// Active HRE imperial incident (`Empire::INCIDENT`).
+    pub struct ImperialIncident {
+        /// Incident definition pointer.
+        definition: Option<ImperialIncidentDef> @ 0x00,
+        /// Embedded [`crate::objects::script::EventScope`].
+        addr scope @ 0x08,
+        /// Emperor's favored option index (`i32`).
+        favored: i32 @ 0xd8,
+        /// Incident resolution date (`i32`).
+        ends: i32 @ 0xe0,
+        /// Embedded `CArray` of [`IncidentVote`] records.
+        addr votes @ 0xe8,
+    }
+}
+
+native_object! {
+    /// Static definition of an HRE imperial incident (`common/imperial_incidents`).
+    pub struct ImperialIncidentDef {
+        /// Incident script key (`std::string`).
+        sub key: NativeString @ 0x08,
+        /// Associated event key (`std::string`).
+        sub event: NativeString @ 0x28,
+    }
+}
+
+native_object! {
+    /// Static definition of an HRE or Celestial imperial reform (`common/imperial_reforms`).
+    pub struct ImperialReform {
+        /// Reform script key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Embedded content trigger block.
+        addr potential @ 0xae8,
+        /// Empire token ID (`u32`).
+        empire: u32 @ 0xbdc,
+        /// GUI container name (`std::string`).
+        sub container: NativeString @ 0xc28,
+    }
+}
+
+native_object! {
+    /// Global imperial reforms database (`0x242bcd0`).
+    pub struct ImperialReformDatabase {
+        /// Ordered imperial reform definitions (`std::vector<CImperialReform*>`).
+        sub order: PtrVec<ImperialReform> @ 0x10,
+    }
+}
+
+native_object! {
     /// The in-game map manager / idler (`CInGameIdler`, vtable [`crate::objects::campaign::classes::MAP_MANAGER`]).
     pub struct InGameIdler {
         /// Current map mode (`i32`).
         mode: i32 @ 0x2c,
         /// Previous map mode (`i32`).
         previous_mode: i32 @ 0x30,
+        /// Nonzero when map-mode province colors need rebuilding.
+        mut colors_due: bool @ 0x34,
+        /// Timestamp/counter for scheduled map color rebuild (`i64`).
+        mut colors_at: i64 @ 0x38,
+        /// Current map mode argument (`u32`).
+        map_mode_arg: u32 @ 0x40,
+        /// Nonzero when a deferred map color refresh was requested.
+        mut colors_asked: bool @ 0x44,
+        /// Second camera update argument pointer.
+        camera_b: usize @ 0x60,
+        /// First camera update argument pointer.
+        camera_a: usize @ 0x68,
         /// Open popup windows (`list` of `GuiWindow*`).
         sub popups: PtrList<GuiWindow> @ 0x78,
         /// Per-frame active GUI windows (`list` of `GuiWindow*`).
         sub windows: PtrList<GuiWindow> @ 0x90,
+        /// Embedded map border-highlight marks ([`MapMarks`]).
+        sub marks: MapMarks @ 0xb8,
+        /// Country highlight bit limit for border classifier (`u32`).
+        country_limit: u32 @ 0x300,
+        /// First border classifier display flag (`u8`).
+        border_display_a: u8 @ 0x30c,
+        /// Second border classifier display flag (`u8`).
+        border_display_b: u8 @ 0x30d,
+        /// Elapsed frame time used by sliding windows and tooltips (`f32`).
+        slide_time: f32 @ 0x310,
         /// The application pointer, as every idler keeps it.
         application: Option<Application> @ application::idler::APPLICATION,
+        /// Embedded render-pass enable flag bytes (`+0..+5`, skipping `+3`).
+        addr passes @ 0x338,
         /// Open diplomatic dialogs (`list` of `GuiDialog*`).
         sub open_dialogs: PtrList<GuiDialog> @ 0x370,
+        /// Tooltip manager / secondary camera-hold controller ([`TooltipManager`]).
+        tooltips: Option<TooltipManager> @ 0x3b0,
         /// Pause state pointer (`PauseState*`).
         pause: Option<PauseState> @ 0x418,
+        /// Nonzero while map mode refresh is suppressed during load transition.
+        skip_map_mode_refresh: bool @ 0x460,
         /// Menubar message windows (`list` of `MessageWindow*`).
         sub message_windows: PtrList<MessageWindow> @ 0x4b8,
+        /// Nonzero when an autosave is queued.
+        mut autosave_requested: bool @ 0x588,
+        /// Nonzero while the autosaving banner is shown.
+        mut autosave_showing: bool @ 0x59c,
+        /// Embedded map ambient sound object.
+        addr sound @ 0x5a0,
         /// Minimap window pointer.
         minimap: Option<GuiWindow> @ 0x10e0,
         /// Panel button strip (`floating_buttons` window pointer).
         panel_buttons: Option<GuiWindow> @ 0x1198,
+        /// Graphical map / graphic database pointer.
+        map: Option<GraphicalMap> @ 0x11c0,
         /// Active map camera (`CCamera*`).
         camera: Option<Camera> @ 0x1200,
+        /// Embedded intrusive input event list header (`crate::objects::list`).
+        addr events @ 0x1208,
+        /// Papacy panel holder pointer.
+        papacy: usize @ 0x1298,
+        /// Country history panel holder pointer.
+        country_history: usize @ 0x12b8,
         /// Nonzero when returning to the main menu on the next frame.
         mut r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
         menu: Option<GuiWindow> @ 0x12f0,
         /// Diplomatic message icon holder ([`MessageIconHolder`]).
         message_icon_holder: Option<MessageIconHolder> @ 0x1400,
+        /// Diplomatic message icons container window.
+        mut message_icons_window: Option<GuiWindow> @ 0x1410,
+        /// Session-scoped outliner panel ([`Outliner`]).
+        mut outliner: Option<Outliner> @ 0x1418,
+        /// Flagship designer panel ([`FlagshipDesigner`]).
+        flagship_designer: Option<FlagshipDesigner> @ 0x1430,
+        /// In-game right-click context menu window.
+        mut right_click_menu: Option<GuiWindow> @ 0x1448,
+        /// Shortcut picker window inside the embedded picker at `+0x1460`.
+        mut shortcut_picker_window: Option<GuiWindow> @ 0x1468,
+        /// Latest frame delta time in seconds (`f32`).
+        frame_length: f32 @ 0x1658,
+        /// Primary camera-hold UI sub-object pointer.
+        holds_camera: usize @ 0x1b80,
+        /// Session-scoped map modes panel ([`MapModesPanel`]).
+        mut map_modes_panel: Option<MapModesPanel> @ 0x2448,
+        /// Selected unit view panel ([`UnitView`]).
+        mut unit_view: Option<UnitView> @ 0x5ba0,
+    }
+}
+
+impl InGameIdler {
+    /// Vtable offset of `CInGameIdler::Update`.
+    pub const UPDATE_SLOT: usize = 0x20;
+    /// Vtable offset of the method returning the session ([`crate::objects::GameSession`]).
+    pub const SESSION: usize = 0x80;
+    /// Vtable offset of the refresh method.
+    pub const REFRESH: usize = 0xc8;
+    /// Vtable offset of `CInGameIdler::ShowEvent`.
+    pub const SHOW_EVENT: usize = 0x108;
+    /// Vtable offset of the interface's daily refresh.
+    pub const DAILY_REFRESH: usize = 0x2a8;
+    /// Vtable offset of the interface's monthly refresh.
+    pub const MONTHLY_REFRESH: usize = 0x2b0;
+    /// Vtable offset answering whether the idler is currently in game.
+    pub const IS_IN_GAME: usize = 0x388;
+}
+
+native_object! {
+    /// One prince vote record (`0x0c` bytes) in [`ImperialIncident::VOTES`].
+    pub struct IncidentVote (size = 0xc) {
+        /// Voting prince country tag (`Tag`).
+        tag: Tag @ 0x00,
+        /// Chosen option index (`i32`).
+        option: i32 @ 0x08,
     }
 }
 
@@ -146,10 +379,58 @@ native_object! {
 }
 
 native_object! {
+    /// Embedded map border-highlight arrays inside [`InGameIdler::MARKS`].
+    pub struct MapMarks (size = 0x48) {
+        /// Province highlight byte array data pointer (`u8*`).
+        provinces: usize @ 0x08,
+        /// Province highlight array length (`i32`).
+        province_count: i32 @ 0x14,
+        /// Country highlight bitset data pointer (`u32*`).
+        countries: usize @ 0x38,
+        /// Country highlight bitset word count (`i32`).
+        country_words: i32 @ 0x44,
+    }
+}
+
+native_object! {
     /// The map modes panel (at `InGameIdler + 0x2448`).
     pub struct MapModesPanel {
         /// Backing GUI window pointer.
         window: Option<GuiWindow> @ 0x08,
+    }
+}
+
+native_object! {
+    /// Queued game message (`CMessage`, `0x90` bytes, vtable `0x1c426e0`).
+    pub struct Message (size = 0x90) {
+        /// Message parameter list destroyed by `0x1af710`.
+        addr params @ 0x10,
+        /// Message text (`std::string`).
+        sub text: NativeString @ 0x60,
+    }
+}
+
+native_object! {
+    /// Global message handler (`CMessageHandler`).
+    pub struct MessageHandler {
+        /// Nonzero while message dispatch is enabled.
+        enabled: bool @ 0x48,
+    }
+}
+
+native_object! {
+    /// Per-message-type display settings (`CMessageSettings`).
+    pub struct MessageSettings {
+        /// Show on map.
+        map: bool @ 0x10,
+        /// Show in message log.
+        log: bool @ 0x11,
+        /// Show as popup.
+        popup: bool @ 0x12,
+        /// Auto-pause on popup.
+        pause: bool @ 0x13,
+        /// Show as message icon.
+        icon: bool @ 0x14,
     }
 }
 
@@ -182,6 +463,16 @@ native_object! {
 }
 
 native_object! {
+    /// View interface held at [`Outliner::VIEW`].
+    pub struct OutlinerView {}
+}
+
+impl OutlinerView {
+    /// Vtable offset invoked when the outliner view is emptied.
+    pub const EMPTIED: usize = 0x48;
+}
+
+native_object! {
     /// The map manager's pause state (`InGameIdler::PAUSE`).
     pub struct PauseState {
         /// Nonzero when the player (or remote control/extension) paused the game.
@@ -204,6 +495,28 @@ native_object! {
 }
 
 native_object! {
+    /// Platform achievement handle (`Achievement::PLATFORM`, vtable `0x1da5598`).
+    pub struct PlatformAchievement {}
+}
+
+impl PlatformAchievement {
+    /// Vtable offset returning the platform achievement name.
+    pub const GET_NAME: usize = 0x30;
+    /// Vtable offset returning the platform achievement description.
+    pub const GET_DESC: usize = 0x38;
+}
+
+native_object! {
+    /// A popup window held in [`InGameIdler::POPUPS`].
+    pub struct PopupWindow {}
+}
+
+impl PopupWindow {
+    /// Vtable offset of a popup window's `Update` method answering whether it stays.
+    pub const UPDATE: usize = 0x18;
+}
+
+native_object! {
     /// One inline per-religion world state record (`0x50` bytes, in [`ReligionStates::DATA`]).
     pub struct ReligionState (size = 0x50) {
         /// Defender of the faith country tag (`Tag`).
@@ -216,6 +529,89 @@ native_object! {
     pub struct ReligionStates {
         /// Contiguous array of [`ReligionState`] records by religion index minus one.
         data: usize @ 0x30,
+    }
+}
+
+native_object! {
+    /// Static modifier sets table (`0x8ecec0`).
+    pub struct StaticModifiers {
+        /// `in_state` modifier set.
+        in_state: Option<ModifierSet> @ 0x310,
+        /// `core` modifier set.
+        core: Option<ModifierSet> @ 0x460,
+        /// `non_core` modifier set.
+        non_core: Option<ModifierSet> @ 0x470,
+        /// `colonial_core` modifier set.
+        colonial_core: Option<ModifierSet> @ 0x480,
+        /// `territory_core` modifier set.
+        territory_core: Option<ModifierSet> @ 0x490,
+        /// `territory_non_core` modifier set.
+        territory_non_core: Option<ModifierSet> @ 0x4a0,
+    }
+}
+
+native_object! {
+    /// One per-province threat vector (`0x18` bytes, `std::vector<ThreatEntry>`) in [`ThreatMap`].
+    pub struct ThreatBucket (size = 0x18) {}
+}
+
+native_object! {
+    /// One unit threat entry (`0x10` bytes) inside a [`ThreatBucket`].
+    pub struct ThreatEntry (size = 0x10) {
+        /// Arrival days (`i16`).
+        days: i16 @ 0x00,
+        /// Hop distance (`u8`).
+        dist: u8 @ 0x02,
+        /// Generation stamp (`u8`).
+        stamp: u8 @ 0x03,
+    }
+}
+
+native_object! {
+    /// Global AI threat map (`0x242ba00`).
+    pub struct ThreatMap {
+        /// Per-province land threat buckets (`std::vector<ThreatBucket>`).
+        sub land: StructVec<ThreatBucket> @ 0x00,
+        /// Per-province naval threat buckets (`std::vector<ThreatBucket>`).
+        sub naval: StructVec<ThreatBucket> @ 0x18,
+        /// Embedded `std::unordered_map` of unit stamps.
+        addr stamps @ 0x30,
+        /// Date of last threat map rebuild (`i32`).
+        date: i32 @ 0x70,
+        /// Nonzero once initialized.
+        initialized: bool @ 0x74,
+    }
+}
+
+native_object! {
+    /// Campaign timeline replay controller (`CTimeline`).
+    pub struct Timeline {
+        /// Timeline playback speed (`f32`).
+        speed: f32 @ 0x10,
+        /// Current timeline state pointer.
+        state: Option<TimelineState> @ 0x18,
+        /// Embedded default timeline state ([`TimelineState`]).
+        sub default_state: TimelineState @ 0x20,
+    }
+}
+
+native_object! {
+    /// Timeline events and snapshots storage (`CTimelineData`).
+    pub struct TimelineData {
+        /// Timeline event pointer vector (`begin@0x00, end@0x08, cap@0x10`).
+        sub events: ValVec<usize> @ 0x00,
+        /// Timeline state snapshots (`std::vector<TimelineState>`).
+        sub snapshots: StructVec<TimelineState> @ 0x18,
+    }
+}
+
+native_object! {
+    /// One timeline date snapshot (`CTimelineState`, `0x80` bytes).
+    pub struct TimelineState (size = 0x80) {
+        /// Snapshot date (`i32`).
+        date: i32 @ 0x00,
+        /// Per-province owner tag vector (`begin@0x08, end@0x10`).
+        sub owners: ValVec<Tag> @ 0x08,
     }
 }
 
@@ -236,6 +632,24 @@ native_object! {
     /// its presence alone does not indicate an active campaign
     /// (`docs/game/day/safe-points.md`).
     pub struct World {
+        /// Global script flags ([`crate::objects::FlagSet`]).
+        sub global_flags: FlagSet @ 0xb38,
+        /// Embedded Mersenne Twister random generator (`CRandomGenerator`).
+        addr generator @ 0xb90,
+        /// Embedded Holy Roman Empire state ([`Empire`]).
+        sub hre: Empire @ 0x15d0,
+        /// Convenience alias for `hre.gone` (`0x15d0 + 0x50`).
+        hre_gone: bool @ 0x1620,
+        /// Convenience alias for `hre.princes` (`0x15d0 + 0x5c`).
+        hre_princes: i32 @ 0x162c,
+        /// Convenience alias for `hre.members` (`0x15d0 + 0x78`).
+        hre_members: usize @ 0x1648,
+        /// Convenience alias for `hre.incident` (`0x15d0 + 0x548`).
+        hre_incident: Option<ImperialIncident> @ 0x1b18,
+        /// Embedded Empire of China state ([`CelestialEmpire`]).
+        sub celestial: CelestialEmpire @ 0x1b40,
+        /// Per-country advisor pool table (`AdvisorPool**` indexed by country tag index).
+        advisor_pools: usize @ 0x1c30,
         /// All province pointer slots (`std::vector<CProvince*>` begin).
         province_slots_begin: usize @ 0x1c90,
         /// All province pointer slots (`std::vector<CProvince*>` end).
@@ -254,6 +668,10 @@ native_object! {
         countries: usize @ 0x1d08,
         /// Number of active countries in [`Self::COUNTRIES`] (`i32`).
         countries_count: i32 @ 0x1d14,
+        /// Active country tags array (`Tag*` data of `CArray` at `+0x1d18`).
+        active_tags: usize @ 0x1d20,
+        /// Number of active tags in [`Self::ACTIVE_TAGS`] (`i32`).
+        active_tags_count: i32 @ 0x1d2c,
         /// Per-country human-player flags (`std::vector<i32>`, indexed by country tag index).
         sub humans: ValVec<i32> @ 0x1d48,
         /// Date of the player's last alliance-family offer (`i32`).
@@ -266,8 +684,12 @@ native_object! {
         mut peace_offer_from: Tag @ 0x1da0,
         /// Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`).
         date: i32 @ 0x1dd0,
+        /// Previous day's game date (`i32`).
+        prev_date: i32 @ 0x1dd4,
         /// Nonzero once the player chose to play past [`crate::objects::campaign::globals::END_DATE`].
         mut play_on: bool @ 0x1dd8,
+        /// Campaign start date (`i32`).
+        start_date: i32 @ 0x1df4,
         /// Frame-time accumulator (`f32` seconds since last posted `DailyTick`).
         mut day_accumulator: f32 @ 0x1df8,
         /// The in-game map manager / idler (`CInGameIdler*`).
@@ -276,6 +698,8 @@ native_object! {
         mut speed: i32 @ 0x1e08,
         /// Nonzero while `CWorld::DailyUpdate` is running.
         mut daily_update: bool @ 0x1e10,
+        /// Nonzero while mid-day simulation is running.
+        mut in_mid_day: bool @ 0x1e18,
         /// Active wars array (`CWar**` data pointer).
         wars: usize @ 0x1e30,
         /// Number of active wars (`i32`).
@@ -288,6 +712,10 @@ native_object! {
         pending_events: usize @ 0x1ea0,
         /// Number of pending events (`i32`).
         pending_event_count: i32 @ 0x1eac,
+        /// Inline `TradeNode` storage array data pointer (`CArray` at `+0x21a8`).
+        trade_nodes: usize @ 0x21b0,
+        /// Number of trade nodes in [`Self::TRADE_NODES`] (`i32`).
+        trade_node_count: i32 @ 0x21bc,
         /// Institution appearance flags (`std::vector<i32>`).
         sub institutions: ValVec<i32> @ 0x22a0,
         /// Nonzero while fog of war is active.
@@ -308,9 +736,22 @@ native_object! {
         mut multiplayer: i32 @ 0x747c,
         /// Nonzero when ironman saves to Steam Cloud rather than local disk.
         mut cloud_ironman: bool @ 0x7481,
+        /// Nonzero when AI strategy daily updates are skipped.
+        skip_ai_strategy: bool @ 0x7483,
+        /// Nonzero once an active in-game session is running (checked by `CEventWindow` and `CWorld::DailyUpdate`).
+        active_game: bool @ 0x7484,
         /// Nonzero while `CWorld::Clear` (`0x74a260`) is clearing the world.
         mut clearing: bool @ 0x7485,
+        /// Active save-loader pointer (`0` outside save loading).
+        save_loader: usize @ 0x74c8,
         /// Nonzero when the game allows an observer with no country to run time.
         observer_runs_time: bool @ 0x74dc,
+        /// Nonzero while world message dispatch is active.
+        messages_active: bool @ 0x74e0,
     }
+}
+
+impl World {
+    /// Vtable offset returning the active country count.
+    pub const COUNTRY_COUNT: usize = 0x40;
 }

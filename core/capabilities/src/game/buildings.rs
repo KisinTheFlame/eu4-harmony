@@ -10,7 +10,7 @@ use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::functions::{FINISH_BUILDING, FINISH_BUILDING_BYTES};
-use eu4_harmony_core_native::objects::{Building, Construction, Province, PtrVec};
+use eu4_harmony_core_native::objects::{Building, BuildingDatabase, Construction, Province, PtrVec};
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::buildings::{
@@ -24,13 +24,13 @@ use std::collections::{BTreeSet, HashSet};
 /// The building database, made by its getter: its buildings by index, a
 /// vector of pointers at `+0x10`, index 0 the placeholder for none.
 const DATABASE: usize = 0x242ba88;
-const BY_INDEX: usize = 0x10;
+const BY_INDEX: usize = BuildingDatabase::BY_INDEX;
 /// `CBuilding` fields read for `catalog` and `candidates`: the lower-tier
 /// building it replaces (`+0x20`), its base cost in thousandths (`+0x740`),
 /// how many trade goods it applies to (`+0x75c`), and whether it is excluded
 /// from generic `"manufactory"` resolution (`+0x77b`).
-const OBSOLETES: usize = 0x20;
-const BASE_COST: usize = 0x740;
+const OBSOLETES: usize = Building::OBSOLETES;
+const BASE_COST: usize = Building::BASE_COST;
 /// Whether a country may build a building in a province: (country,
 /// building, province, reasons, 0, 0, 0), as the build command asks it but
 /// with the reasons; and its price, (country, out, building, province), the

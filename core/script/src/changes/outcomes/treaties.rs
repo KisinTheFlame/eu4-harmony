@@ -1,13 +1,16 @@
 //! Record one event for a directed relation. The two countries' local
 //! references to a subsidy are linked before the world accepts the record.
 use super::*;
-use eu4_harmony_core_native::objects::{CountryRelation, DiplomaticAction};
+use eu4_harmony_core_native::objects::{
+    diplomacy::{DiplomaticRelation, FabricateClaimAction},
+    CountryRelation, DiplomaticAction,
+};
 
-const FLAGS: usize = 0x46;
-const SENDER: usize = 0x10;
-const RECIPIENT: usize = 0x18;
-const REMOVED: usize = 0x28;
-const FABRICATION_TARGET: usize = 0x40;
+const FLAGS: usize = CountryRelation::FLAGS_46;
+const SENDER: usize = DiplomaticRelation::SENDER;
+const RECIPIENT: usize = DiplomaticRelation::RECIPIENT;
+const REMOVED: usize = DiplomaticRelation::REMOVED;
+const FABRICATION_TARGET: usize = FabricateClaimAction::TARGET;
 
 fn embargo(call: &mut Call) {
     if !monitor::watches(Source::Treaties) {

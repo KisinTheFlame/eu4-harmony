@@ -12,23 +12,23 @@
 //!   fallback classification (`needs_unicode_fallback` /
 //!   `needs_token_normalization`), peeked-token reuse (`take_peeked` /
 //!   `ensure_peeked`), and token writeback (`commit_token`).
-use crate::objects::MemoryStream;
+use crate::objects::{MemoryStream, TextLexer, Token};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 /// `CTextLexer` field offsets: `STREAM` and `PEEKED` are verified by
 /// `unicode::ingest`, `TOK_TYPE` and `TOK_QUOTED` by `loading::fast_lexer`,
 /// and `LAST_RESULT`/`TOK_TEXT` sit contiguously inside the embedded `CToken`.
-pub const STREAM: usize = 0x08;
-pub const LAST_RESULT: usize = 0x10;
-pub const TOK_TYPE: usize = 0x14;
-pub const TOK_TEXT: usize = 0x18;
+pub const STREAM: usize = TextLexer::STREAM;
+pub const LAST_RESULT: usize = TextLexer::LAST_RESULT;
+pub const TOK_TYPE: usize = TextLexer::TOKEN;
+pub const TOK_TEXT: usize = TextLexer::TOKEN + Token::TEXT;
 pub const TOK_TEXT_SIZE: usize = 0x200;
-pub const TOK_QUOTED: usize = 0x218;
-pub const PEEKED: usize = 0x21c;
+pub const TOK_QUOTED: usize = TextLexer::TOKEN + Token::IS_QUOTED;
+pub const PEEKED: usize = TextLexer::PEEKED;
 
 /// Size of the embedded `CToken` struct starting at `TOK_TYPE` (`4*128 + 8`).
-pub const TOKEN_SIZE: usize = 520;
+pub const TOKEN_SIZE: usize = Token::SIZE;
 /// Token kind written at `TOK_TYPE` when `lexer_next` returns 0 (EOF).
 pub const TOK_EOF: i32 = 0x13;
 

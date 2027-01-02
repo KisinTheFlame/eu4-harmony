@@ -5,18 +5,18 @@ use super::{geography, modifiers, with_state, Country, GResult, Session, Status,
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Province, ValVec};
+use eu4_harmony_core_native::objects::{AreaDefinition, Province, ProvinceGeometry, StaticModifiers, ValVec};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     provinces::{args, AreaSnapshot, StateKind},
     CountryTag, ProvinceId,
 };
 
-const MAP_AREA: usize = 0x40;
-const AREA_KEY: usize = 0x48;
-const AREA_PROVINCES: usize = 0x88;
-const TERRITORIAL_CORES: usize = 0x4a8;
-const AREAS_CURRENT: usize = 0x98b8;
+const MAP_AREA: usize = ProvinceGeometry::AREA;
+const AREA_KEY: usize = AreaDefinition::KEY;
+const AREA_PROVINCES: usize = AreaDefinition::PROVINCES;
+const TERRITORIAL_CORES: usize = Province::TERRITORIAL_CORES;
+const AREAS_CURRENT: usize = Country::AREAS_CURRENT;
 const STATICS: GameFunction<0> = GameFunction::at(0x8ecec0);
 const COST_FACTOR: GameFunction<4> = GameFunction::at(0xa2e0f0);
 const COST: GameFunction<4> = GameFunction::at(0xa2e6f0);
@@ -30,12 +30,12 @@ const FLAT: i32 = 0x1a0;
 const AREA_FLAT: i32 = 0x1a1;
 const STATEWIDE: i32 = 0x1a2;
 const MIN_FACTOR: i32 = 10;
-const IN_STATE: usize = 0x310;
-const CORE: usize = 0x460;
-const NON_CORE: usize = 0x470;
-const COLONIAL_CORE: usize = 0x480;
-const TERRITORY_CORE: usize = 0x490;
-const TERRITORY_NON_CORE: usize = 0x4a0;
+const IN_STATE: usize = StaticModifiers::IN_STATE;
+const CORE: usize = StaticModifiers::CORE;
+const NON_CORE: usize = StaticModifiers::NON_CORE;
+const COLONIAL_CORE: usize = StaticModifiers::COLONIAL_CORE;
+const TERRITORY_CORE: usize = StaticModifiers::TERRITORY_CORE;
+const TERRITORY_NON_CORE: usize = StaticModifiers::TERRITORY_NON_CORE;
 
 pub(super) fn points() -> Vec<Point> {
     vec![

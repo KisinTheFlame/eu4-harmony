@@ -12,7 +12,9 @@ use super::{
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::TradeNodeEntry;
+use eu4_harmony_core_native::objects::{
+    Envoy, EnvoyMission, TradeNode, TradeNodeDefinition, TradeNodeEntry, TradingPolicy as NativeTradingPolicy, TradingPolicyDatabase,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},
@@ -21,8 +23,8 @@ use eu4_harmony_remote::{
 
 /// The trade nodes' and their countries' fields are trade's: a node's own
 /// index, i32, and the province where a node's definition lies, i32.
-const INDEX: usize = 0x120;
-const LOCATION: usize = 0xdc;
+const INDEX: usize = TradeNode::INDEX;
+const LOCATION: usize = TradeNodeDefinition::LOCATION;
 /// Whether the country may send a merchant to the node, and the rules, the
 /// ones that hold too: `(country, location, text, already there counts,
 /// needs a free one, _) -> bool`.
@@ -32,21 +34,21 @@ const MAY_SEND: GameFunction<6> = GameFunction::at(0x3532c0);
 const MAY_STEER: GameFunction<3> = GameFunction::at(0xb5b290);
 /// An envoy's ID, i32, and its mission; a mission's trade node, and its
 /// phase, i32, [`RETURNING`] once the merchant is recalled.
-const ENVOY_ID: usize = 0x44;
-const MISSION: usize = eu4_harmony_core_world::envoys::MISSION;
-const MISSION_NODE: usize = eu4_harmony_core_world::envoys::MISSION_NODE;
-const PHASE: usize = 0x98;
+const ENVOY_ID: usize = Envoy::ID;
+const MISSION: usize = Envoy::MISSION;
+const MISSION_NODE: usize = EnvoyMission::TRADE_NODE;
+const PHASE: usize = EnvoyMission::PHASE;
 const RETURNING: i32 = 2;
 /// A merchant's mission's kind, u8: 0 collect, 1 steer.
-const MISSION_KIND: usize = 0x9c;
+const MISSION_KIND: usize = EnvoyMission::MISSION_KIND;
 /// The trading policies: `() -> database`, its policies an array of
 /// pointers and their count, i32.
 const POLICIES: GameFunction<0> = GameFunction::at(0xd38b60);
-const POLICY_LIST: usize = 0x48;
-const POLICY_COUNT: usize = 0x54;
+const POLICY_LIST: usize = TradingPolicyDatabase::LIST;
+const POLICY_COUNT: usize = TradingPolicyDatabase::COUNT;
 /// A policy's key (`std::string`) and its index, i32.
-const POLICY_KEY: usize = 0x10;
-const POLICY_INDEX: usize = 0x50;
+const POLICY_KEY: usize = NativeTradingPolicy::KEY;
+const POLICY_INDEX: usize = NativeTradingPolicy::INDEX;
 /// Whether the country may choose the policy in the node, and why not:
 /// `(node, tag, policy, reasons) -> bool`, appending to `reasons`.
 const MAY_CHOOSE: GameFunction<4> = GameFunction::at(0xb5c6a0);

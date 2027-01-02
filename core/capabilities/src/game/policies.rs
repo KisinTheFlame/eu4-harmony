@@ -7,6 +7,7 @@ use super::{action, conditions, content, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{Policy as NativePolicy, PolicyDatabase};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::policies::args;
 use eu4_harmony_remote::{choices::Choice, policies::Policy};
@@ -14,12 +15,12 @@ use eu4_harmony_remote::{choices::Choice, policies::Policy};
 /// The policies' database, made on first use by its getter: the policies at
 /// `+0x10`, a `std::vector` of pointers.
 const DATABASE: usize = 0x242bd78;
-const POLICIES: usize = 0x10;
+const POLICIES: usize = PolicyDatabase::POLICIES;
 /// A policy: its key, its category (0 administrative, 1 diplomatic, 2
 /// military), and its conditions for being offered (`potential`).
-const KEY: usize = 0x158;
-const CATEGORY: usize = 0x178;
-const POTENTIAL: usize = 0x180;
+const KEY: usize = NativePolicy::KEY;
+const CATEGORY: usize = NativePolicy::CATEGORY;
+const POTENTIAL: usize = NativePolicy::POTENTIAL;
 /// `(country + Country::ACTIVE_POLICIES, policy, reasons) -> bool`: whether the country may
 /// enable the policy, writing why not into the `std::string` reasons.
 const CHECK: GameFunction<3> = GameFunction::at(0x958e10);

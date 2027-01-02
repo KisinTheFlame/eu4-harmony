@@ -16,6 +16,7 @@
 //! run before the loading window is built, or observe a lost device always go
 //! through the game's function unchanged.
 use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::objects::GuiScene;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,7 +26,7 @@ use std::time::Duration;
 /// status text and presents a frame.
 const UPDATE_LOADING_SCREEN: usize = 0x11bb4f0;
 /// `graphics + 0x530`: device-ready byte read at `0x11bb516`.
-const DEVICE_READY_OFFSET: usize = 0x530;
+const DEVICE_READY_OFFSET: usize = GuiScene::PRESENT_OK;
 /// `[0x242bef8]`: pointer to the loading screen GUI window checked at `0x11bb551`.
 const LOADING_SCREEN_GUI: usize = 0x242bef8;
 /// Minimum interval between consecutive throttled redraws (10 Hz max).

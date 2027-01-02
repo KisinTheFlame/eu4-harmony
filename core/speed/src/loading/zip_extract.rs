@@ -21,7 +21,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::zip::{crc32, crc32_combine, inflate, DEFLATED, STORED};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::MemoryStream;
+use eu4_harmony_core_native::objects::{MemoryStream, ZipCentralEntry, ZipReader};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::ffi::CStr;
@@ -31,21 +31,21 @@ use std::time::Duration;
 
 const EXTRACT_ENTRY: usize = 0x153bce0;
 
-const ZIP_SOURCE_STREAM: usize = 0x00;
-const ZIP_ENTRIES_PTR: usize = 0x10;
-const ZIP_ENTRY_COUNT: usize = 0x32;
+const ZIP_SOURCE_STREAM: usize = ZipReader::SOURCE_STREAM;
+const ZIP_ENTRIES_PTR: usize = ZipReader::ENTRIES;
+const ZIP_ENTRY_COUNT: usize = ZipReader::ENTRY_COUNT;
 
-const ENTRY_VERSION: usize = 0x06;
-const ENTRY_FLAGS: usize = 0x08;
-const ENTRY_METHOD: usize = 0x0a;
-const ENTRY_TIME: usize = 0x0c;
-const ENTRY_DATE: usize = 0x0e;
-const ENTRY_CRC: usize = 0x10;
-const ENTRY_PACKED: usize = 0x14;
-const ENTRY_UNPACKED: usize = 0x18;
-const ENTRY_NAME_LEN: usize = 0x1c;
-const ENTRY_LOCAL_OFFSET: usize = 0x2a;
-const ENTRY_NAME_PTR: usize = 0x30;
+const ENTRY_VERSION: usize = ZipCentralEntry::VERSION;
+const ENTRY_FLAGS: usize = ZipCentralEntry::FLAGS;
+const ENTRY_METHOD: usize = ZipCentralEntry::METHOD;
+const ENTRY_TIME: usize = ZipCentralEntry::TIME;
+const ENTRY_DATE: usize = ZipCentralEntry::DATE;
+const ENTRY_CRC: usize = ZipCentralEntry::CRC;
+const ENTRY_PACKED: usize = ZipCentralEntry::PACKED;
+const ENTRY_UNPACKED: usize = ZipCentralEntry::UNPACKED;
+const ENTRY_NAME_LEN: usize = ZipCentralEntry::NAME_LEN;
+const ENTRY_LOCAL_OFFSET: usize = ZipCentralEntry::LOCAL_OFFSET;
+const ENTRY_NAME_PTR: usize = ZipCentralEntry::NAME_PTR;
 
 const LOCAL_HEADER_SIG: u32 = 0x0403_4b50;
 const DATA_DESCRIPTOR_SIG: u32 = 0x0807_4b50;

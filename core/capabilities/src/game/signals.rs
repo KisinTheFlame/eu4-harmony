@@ -35,9 +35,9 @@ const DEFEAT_B: usize = 0x22b5a0;
 /// returns to [`UNIT_TAKEN_OUT`].
 const RESULTS: usize = 0x239ff0;
 /// The combat's logged ID, kind method (1 land, 2 naval, 3 siege) and side losses.
-const COMBAT_NUMBER: usize = 0x14;
-const COMBAT_KIND: usize = 0x60;
-const SIDE_LOSSES: usize = 0x1c;
+const COMBAT_NUMBER: usize = NativeBattle::NUMBER;
+const COMBAT_KIND: usize = NativeBattle::KIND;
+const SIDE_LOSSES: usize = BattleSide::LOSSES;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {

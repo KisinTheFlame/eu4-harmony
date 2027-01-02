@@ -40,7 +40,7 @@ use eu4_harmony_core_native::{
     game_string,
     layout::NativeObject,
     memory::Memory,
-    objects::{campaign::Tag, GuiWindow, Province, ProvinceGeometry},
+    objects::{campaign::Tag, list, BattleResult, GuiListBox, GuiWindow, Province, ProvinceGeometry, WarBattleItem, WarOverview, WarParticipantItem},
     points::{Function, GameFunction, Point},
 };
 use std::cmp::Ordering;
@@ -58,45 +58,45 @@ const THEM_WAR_EXHAUSTION_BUTTON_LEA: usize = 0x149299f;
 const THEM_WAR_EXHAUSTION_BUTTON_NAME: usize = 0x1d89580;
 
 /// `CWarOverview` field offsets.
-const OVERVIEW_WINDOW: usize = 0x30;
-const OVERVIEW_BATTLES_WINDOW: usize = 0x40;
-const US_SORT_COLUMN: usize = 0x3a0;
-const US_SORT_REVERSE: usize = 0x3a4;
-const THEM_SORT_COLUMN: usize = 0x3a8;
-const THEM_SORT_REVERSE: usize = 0x3ac;
-const BATTLE_SORT_COLUMN: usize = 0x3b0;
-const BATTLE_SORT_REVERSE: usize = 0x3b4;
+const OVERVIEW_WINDOW: usize = WarOverview::WINDOW;
+const OVERVIEW_BATTLES_WINDOW: usize = WarOverview::BATTLES_WINDOW;
+const US_SORT_COLUMN: usize = WarOverview::US_SORT_COLUMN;
+const US_SORT_REVERSE: usize = WarOverview::US_SORT_REVERSE;
+const THEM_SORT_COLUMN: usize = WarOverview::THEM_SORT_COLUMN;
+const THEM_SORT_REVERSE: usize = WarOverview::THEM_SORT_REVERSE;
+const BATTLE_SORT_COLUMN: usize = WarOverview::BATTLE_SORT_COLUMN;
+const BATTLE_SORT_REVERSE: usize = WarOverview::BATTLE_SORT_REVERSE;
 
 /// `listBoxType` (`0x1d90ea0`) display-list and layout offsets.
 const LIST_BOX_CLASS: usize = 0x1d90ea0;
-const LIST_BOX_HEAD: usize = 0xe0;
-const LIST_BOX_TAIL: usize = 0xe8;
-const LIST_BOX_LAYOUT: usize = 0xd8;
+const LIST_BOX_HEAD: usize = GuiListBox::ENTRIES_LIST;
+const LIST_BOX_TAIL: usize = GuiListBox::ENTRIES_LIST + list::TAIL;
+const LIST_BOX_LAYOUT: usize = GuiListBox::UPDATE_LAYOUT;
 const LIST_BOX_LAYOUT_FN: usize = 0x1531850;
 
 /// Doubly-linked node offsets in `[listbox + LIST_BOX_HEAD]`.
-const NODE_ITEM: usize = 0x00;
-const NODE_PREV: usize = 0x08;
-const NODE_NEXT: usize = 0x10;
+const NODE_ITEM: usize = list::ITEM;
+const NODE_PREV: usize = list::PREVIOUS;
+const NODE_NEXT: usize = list::NEXT;
 
 /// Offsets from the participant `entry + 0x38` list-item subobject stored at `[node + 0]`.
-const ITEM_TAG: usize = 0x30;
-const ITEM_WAR_ENTHUSIASM: usize = 0x118;
-const ITEM_WAR_EXHAUSTION: usize = 0x178;
-const ITEM_STABILITY: usize = 0x1c0;
-const ITEM_ECONOMY: usize = 0x1e8;
-const ITEM_PARTICIPATION: usize = 0x210;
-const ITEM_IS_WAR_LEADER: usize = 0x258;
+const ITEM_TAG: usize = WarParticipantItem::TAG;
+const ITEM_WAR_ENTHUSIASM: usize = WarParticipantItem::WAR_ENTHUSIASM;
+const ITEM_WAR_EXHAUSTION: usize = WarParticipantItem::WAR_EXHAUSTION;
+const ITEM_STABILITY: usize = WarParticipantItem::STABILITY;
+const ITEM_ECONOMY: usize = WarParticipantItem::ECONOMY;
+const ITEM_PARTICIPATION: usize = WarParticipantItem::PARTICIPATION;
+const ITEM_IS_WAR_LEADER: usize = WarParticipantItem::IS_WAR_LEADER;
 
 /// Offsets from the battle `entry + 0x38` list-item subobject (`waroverview_battleItem`)
 /// stored at `[node + 0]`, and into its referenced `CBattleResult`.
-const BATTLE_PTR: usize = 0x18;
-const BATTLE_WON: usize = 0x21;
-const BATTLE_NUMBERS: usize = 0x28;
-const BATTLE_SCORE: usize = 0x48;
-const BATTLE_INDEX: usize = 0x54;
-const BATTLE_RESULT_PROVINCE: usize = 0x110;
-const BATTLE_RESULT_NAME: usize = 0x118;
+const BATTLE_PTR: usize = WarBattleItem::BATTLE;
+const BATTLE_WON: usize = WarBattleItem::WON;
+const BATTLE_NUMBERS: usize = WarBattleItem::NUMBERS;
+const BATTLE_SCORE: usize = WarBattleItem::SCORE;
+const BATTLE_INDEX: usize = WarBattleItem::INDEX;
+const BATTLE_RESULT_PROVINCE: usize = BattleResult::PROVINCE;
+const BATTLE_RESULT_NAME: usize = BattleResult::BATTLE_NAME;
 
 /// Upper bound on rows walked in one list to guard against corrupted cycles.
 const MAX_LIST_ENTRIES: usize = 10_000;

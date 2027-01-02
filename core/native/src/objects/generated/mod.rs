@@ -8,6 +8,7 @@ pub mod country;
 pub mod diplomacy;
 pub mod gui;
 pub mod province;
+pub mod script;
 pub mod session;
 pub mod setup;
 pub mod text;

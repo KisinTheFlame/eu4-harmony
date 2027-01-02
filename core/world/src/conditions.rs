@@ -8,6 +8,7 @@ use super::{GResult, Tag};
 use eu4_harmony_core_native::{
     game_string, game_text,
     memory::Memory,
+    objects::script::EventScope,
     points::{GameFunction, Point},
 };
 
@@ -24,12 +25,12 @@ pub const EVALUATE: GameFunction<2> = GameFunction::at(0xb98200);
 /// A content trigger's lines: `(trigger, out, scope, negated, indent, mode)`.
 pub const LINES: GameFunction<6> = GameFunction::at(0xb97cd0);
 /// The scope's size.
-const SCOPE_SIZE: usize = 0xd0;
+const SCOPE_SIZE: usize = EventScope::SIZE;
 /// [`LINES`]'s mode for the conditions that do not hold only.
 const FAILING: usize = 2;
 /// A scope's `FROM`, a pointer to another scope, the scope itself when it
 /// has none ([`SCOPE`] starts it so).
-const FROM: usize = 0x18;
+const FROM: usize = EventScope::FROM;
 
 pub fn points() -> Vec<Point> {
     vec![

@@ -27,7 +27,9 @@
 //! computed list.
 use crate::campaign_cache::{tag_idx, verify_or_cache_identity_relations, WorldEpoch};
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Country, CountryDiplomacy, CountryRelation, TradeNode, World};
+use eu4_harmony_core_native::objects::{
+    campaign::globals::WORLD, Country, CountryDiplomacy, CountryRelation, DiplomaticRelation, TradeNode, TradeNodeMember, TradeTransferEntry, World,
+};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 
@@ -35,27 +37,27 @@ const UPDATE_TRADE_NODES: usize = 0x38b070;
 const DUMMY_TRADE_NODE: usize = 0xb60b80;
 
 /// `CWorld` trade-nodes `CArray<CTradeNode>`: data pointer `+0x21b0`, count `+0x21bc`, element stride `0x138`.
-const WORLD_TRADE_NODES: usize = 0x21b0;
-const WORLD_TRADE_NODES_COUNT: usize = 0x21bc;
-const TRADE_NODE_STRIDE: usize = 0x138;
+const WORLD_TRADE_NODES: usize = World::TRADE_NODES;
+const WORLD_TRADE_NODES_COUNT: usize = World::TRADE_NODE_COUNT;
+const TRADE_NODE_STRIDE: usize = TradeNode::SIZE;
 
 /// `CTradeNode` member array (`begin` `+0x40`, `end` `+0x48`, 12-byte stride, `CTag` at `+0`).
-const TRADE_NODE_MEMBERS_BEGIN: usize = 0x40;
-const TRADE_NODE_MEMBERS_END: usize = 0x48;
-const TRADE_NODE_MEMBER_STRIDE: usize = 0xc;
+const TRADE_NODE_MEMBERS_BEGIN: usize = TradeNode::MEMBERS;
+const TRADE_NODE_MEMBERS_END: usize = TradeNode::MEMBERS + 8;
+const TRADE_NODE_MEMBER_STRIDE: usize = TradeNodeMember::SIZE;
 
 /// `CCountryDiplomacy` trade-power transfer map (`+0xe0` data, `+0xec` count; 16-byte entries:
 /// `i32 key` at `+0`, `usize obj` at `+8`, `CTag receiver` at `obj + 0x18`).
-const DIPLO_TRADE_TRANSFERS: usize = 0xe0;
-const DIPLO_TRADE_TRANSFERS_COUNT: usize = 0xec;
-const DIPLO_TRANSFER_ENTRY_STRIDE: usize = 0x10;
-const DIPLO_TRANSFER_ENTRY_OBJ: usize = 0x08;
-const TRADE_TRANSFER_RECEIVER_TAG: usize = 0x18;
+const DIPLO_TRADE_TRANSFERS: usize = CountryDiplomacy::TRADE_TRANSFERS;
+const DIPLO_TRADE_TRANSFERS_COUNT: usize = CountryDiplomacy::TRADE_TRANSFERS_COUNT;
+const DIPLO_TRANSFER_ENTRY_STRIDE: usize = TradeTransferEntry::SIZE;
+const DIPLO_TRANSFER_ENTRY_OBJ: usize = TradeTransferEntry::OBJ;
+const TRADE_TRANSFER_RECEIVER_TAG: usize = DiplomaticRelation::RECIPIENT;
 
 /// `CCountry` active trade-nodes vector (`std::vector<CTradeNode*>`).
-const COUNTRY_TRADE_NODES_BEGIN: usize = 0x2368;
-const COUNTRY_TRADE_NODES_END: usize = 0x2370;
-const COUNTRY_TRADE_NODES_CAP: usize = 0x2378;
+const COUNTRY_TRADE_NODES_BEGIN: usize = Country::TRADE_NODES;
+const COUNTRY_TRADE_NODES_END: usize = Country::TRADE_NODES + 8;
+const COUNTRY_TRADE_NODES_CAP: usize = Country::TRADE_NODES + 0x10;
 
 type UpdateTradeNodesFn = unsafe extern "C" fn(usize);
 static ORIGINAL_UPDATE_TRADE_NODES: Function<UpdateTradeNodesFn> = Function::new();

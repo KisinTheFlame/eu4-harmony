@@ -8,6 +8,7 @@ use super::{action, conditions, content, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{Decision as NativeDecision, DecisionDatabase};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::decisions::args;
@@ -16,14 +17,14 @@ use eu4_harmony_remote::{choices::Choice, decisions::Decision};
 /// The decisions' database: `+0x10` and `+0x18` the decisions in load
 /// order, a `std::vector` of pointers.
 const DATABASE: usize = 0x242bb18;
-const ORDER: usize = 0x10;
+const ORDER: usize = DecisionDatabase::ORDER;
 /// A decision's fields.
-const KEY: usize = 0x10;
+const KEY: usize = NativeDecision::KEY;
 /// The content trigger for whether the view lists it.
-const POTENTIAL: usize = 0x30;
+const POTENTIAL: usize = NativeDecision::POTENTIAL;
 /// The content trigger for whether the player can take it.
-const ALLOW: usize = 0xa8;
-const MAJOR: usize = 0x20c;
+const ALLOW: usize = NativeDecision::ALLOW;
+const MAJOR: usize = NativeDecision::MAJOR;
 /// The most decisions read.
 const MOST: usize = 10_000;
 

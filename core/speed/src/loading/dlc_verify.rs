@@ -26,6 +26,7 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{map, Dlc, DlcManager, DlcMapNode, StoreBackend, StoreItem};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::collections::HashMap;
@@ -45,21 +46,21 @@ const HASH_DLC: usize = 0x1509d20;
 const STORE_ID: usize = 0x15049c0;
 
 /// Offsets in `CDLCManager` (`0x150b8f9`, `0x150b922`).
-const MGR_STORE: usize = 0x08;
-const MGR_TREE_HEAD: usize = 0xc0;
+const MGR_STORE: usize = DlcManager::STORE;
+const MGR_TREE_HEAD: usize = DlcManager::TREE_HEAD;
 /// Offsets in the RB-tree node (`0x150bd13`, `0x150bd58`).
-const NODE_PARENT: usize = 0x08;
-const NODE_RIGHT: usize = 0x10;
-const NODE_IS_NIL: usize = 0x19;
-const NODE_DLC: usize = 0x40;
-const NODE_EXEMPT: usize = 0x370;
+const NODE_PARENT: usize = map::PARENT;
+const NODE_RIGHT: usize = map::RIGHT;
+const NODE_IS_NIL: usize = map::NIL;
+const NODE_DLC: usize = DlcMapNode::DLC;
+const NODE_EXEMPT: usize = DlcMapNode::EXEMPT;
 /// Offsets in `CDLC` (`0x150a86e`, `0x150aed5`, `0x150aebf`).
-const DLC_ARCHIVE_PATH: usize = 0xd0;
-const DLC_CHECKSUM: usize = 0x140;
-const DLC_STORE_KIND: usize = 0x2b0;
+const DLC_ARCHIVE_PATH: usize = Dlc::ARCHIVE_PATH;
+const DLC_CHECKSUM: usize = Dlc::CHECKSUM;
+const DLC_STORE_KIND: usize = Dlc::STORE_KIND;
 /// Store backend vtable slots (`0x150b103`, `0x150b11b`).
-const STORE_VT_FIND: usize = 0xa8;
-const ITEM_VT_OWNED: usize = 0x20;
+const STORE_VT_FIND: usize = StoreBackend::FIND_ITEM_BY_ID;
+const ITEM_VT_OWNED: usize = StoreItem::IS_OWNED;
 
 pub const SPEED_UP: SpeedUp = SpeedUp::new("dlc-verify", "loading", points, true);
 

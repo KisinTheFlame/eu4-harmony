@@ -8,7 +8,7 @@ use super::{action, conditions, fail, with_state, Ctx, GResult, Session, Status,
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{list, Construction, Country, Culture, EdictDefinition, Province, ProvinceEdict, ProvinceState};
+use eu4_harmony_core_native::objects::{list, Construction, Country, Culture, EdictDatabase, EdictDefinition, Province, ProvinceEdict, ProvinceState};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::provinces::args;
 use eu4_harmony_remote::ProvinceId;
@@ -163,12 +163,12 @@ const LOCALIZE_TWO: GameFunction<6> = GameFunction::at(0x8edc0);
 
 /// A state's country tag; its edict and the edict's key are the province's
 /// ([`Province::STATE`]).
-const STATE_TAG: usize = 0x1c;
+const STATE_TAG: usize = ProvinceState::OWNER;
 /// The edicts' database, its edicts by index a vector of pointers at
 /// `+0x10`; an edict's index (its key is [`Province::EDICT_KEY`]).
 const EDICTS: usize = 0x242bdc8;
-const EDICTS_LIST: usize = 0x10;
-const EDICT_INDEX: usize = 0x2d0;
+const EDICTS_LIST: usize = EdictDatabase::LIST;
+const EDICT_INDEX: usize = EdictDefinition::INDEX;
 /// The most edicts believed.
 const MOST_EDICTS: usize = 1000;
 /// The kinds of a core's and a culture's construction.

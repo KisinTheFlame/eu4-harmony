@@ -74,9 +74,194 @@ fields = [
   { offset = 0x07, name = "valid", type = "u8" },
 ]
 
-[structs.UnitTask]
+[structs.StdMapNode]
+size = 0x28
 analysis_only = true
+fields = [
+  { offset = 0x00, name = "left", type = "StdMapNode*" },
+  { offset = 0x08, name = "parent", type = "StdMapNode*" },
+  { offset = 0x10, name = "right", type = "StdMapNode*" },
+  { offset = 0x19, name = "is_nil", type = "u8" },
+  { offset = 0x20, name = "value", type = "u64" },
+]
+
+[vtables.UnitTask]
+rva = "0x1d1e800"
+doc = "CUnitMission / idle task virtual dispatch table."
+slots = [
+  { offset = 0x50, name = "get_type", rust_const = "KIND", doc = "Vtable offset of `CUnitMission::GetType` (`0x50`).", sig = "i32(UnitTask* self)" },
+  { offset = 0x78, name = "idle_78", doc = "Idle task shared vtable slot (`0x78`)." },
+  { offset = 0x80, name = "idle_80", doc = "Idle task shared vtable slot (`0x80`)." },
+]
+
+[structs.UnitTask]
+doc = "Unit task / mission (`CUnitMission`, vtable `classes::IDLE_TASK`)."
+vtable = "UnitTask"
 fields = []
+
+[structs.Token]
+doc = "Game parser token (`CToken`, `0x208` bytes): kind, 512-byte text buffer, and quoted flag."
+size = 0x208
+fields = [
+  { offset = 0x00, name = "kind", kind = "mut", type = "i32", doc = "Token kind (`i32`, e.g. EOF `0x13`)." },
+  { offset = 0x04, name = "text", kind = "addr", ghidra_type = "u8[512]", doc = "Inline 512-byte NUL-terminated token text buffer." },
+  { offset = 0x204, name = "is_quoted", kind = "mut", type = "u8", doc = "Nonzero when the token was quoted." },
+]
+
+[vtables.TextLexer]
+rva = "0x1dbf958"
+doc = "CTextLexer vtable."
+slots = [
+  { offset = 0x00, name = "dtor", rust_const = "DESTROY", doc = "Vtable offset of the lexer destructor.", sig = "void(TextLexer* self, u32 flags)", rva = "0x170ccb0" },
+  { offset = 0x08, name = "next_token", rust_const = "NEXT_TOKEN", doc = "Vtable offset advancing to the next token (`bool(TextLexer*)`).", sig = "bool(TextLexer* self)" },
+]
+
+[structs.TextLexer]
+doc = "Text tokenizer (`CTextLexer`, `0x220` bytes, vtable `0x1dbf958`)."
+size = 0x220
+vtable = "TextLexer"
+fields = [
+  { offset = 0x08, name = "stream", type = "Option<MemoryStream>", doc = "Backing stream pointer (`MemoryStream*`)." },
+  { offset = 0x10, name = "last_result", kind = "mut", type = "i32", doc = "Last `next_token` return value (`i32`)." },
+  { offset = 0x14, name = "token", kind = "sub", type = "Token", doc = "Embedded current token ([`Token`])." },
+  { offset = 0x21c, name = "peeked", kind = "mut", type = "u8", doc = "Nonzero when [`Self::TOKEN`] was peeked ahead." },
+]
+
+[structs.SaveWriter]
+doc = "Save/command block writer (`CWriter`, `0x20` bytes, vtable `commands_rva::WRITER_VTABLE`)."
+size = 0x20
+fields = [
+  { offset = 0x08, name = "depth", type = "i32", doc = "Current nested block depth (`i32`)." },
+  { offset = 0x10, name = "stream", kind = "mut", type = "usize", doc = "Backing output stream pointer." },
+  { offset = 0x18, name = "binary", kind = "mut", type = "bool", doc = "Nonzero when writing binary token format." },
+]
+
+[structs.SaveReader]
+doc = "Save/command block reader (`CReader`, `0x6a8` bytes)."
+size = 0x6a8
+fields = [
+  { offset = 0x28, name = "tokenizer", type = "Option<TextLexer>", doc = "Tokenizer reading tokens from the stream ([`TextLexer`])." },
+  { offset = 0x30, name = "key_token", kind = "sub", type = "Token", doc = "Current entry key token (`u32` kind at `+0x30`, text at `+0x34`)." },
+  { offset = 0x440, name = "value_type", type = "u32", doc = "Current value token type (`u32`)." },
+]
+
+[vtables.FileStream]
+rva = "0x1dbfa98"
+doc = "CFileStream vtable."
+slots = [
+  { offset = 0x00, name = "dtor", rust_const = "DESTROY", doc = "Vtable offset of the file stream destructor.", sig = "void(FileStream* self, u32 flags)", rva = "0x1710510" },
+  { offset = 0x80, name = "position", rust_const = "POSITION_SLOT", doc = "Vtable offset returning stream position.", sig = "i64(FileStream* self)", rva = "0x1710c10" },
+  { offset = 0x88, name = "size", rust_const = "SIZE_SLOT", doc = "Vtable offset returning stream size.", sig = "i32(FileStream* self)", rva = "0x1710bd0" },
+  { offset = 0x98, name = "checksum_sum", rust_const = "SUM_SLOT", doc = "Vtable offset computing stream checksum sum.", sig = "u32(FileStream* self, i32 count)", rva = "0x1710c00" },
+]
+
+[structs.History]
+doc = "Embedded history list container (`CHistory`, `0x40` bytes; e.g. `Country` holds two consecutive instances at `+0x11a8` and `+0x11e8`, and `Province` holds one at `+0x30`)."
+size = 0x40
+fields = [
+  { offset = 0x20, name = "children", kind = "addr", ghidra_type = "List", doc = "Embedded doubly-linked list (`crate::objects::list`) of history records." },
+]
+
+[structs.TriggerBlock]
+doc = "Embedded content trigger block (`CTrigger`)."
+fields = [
+  { offset = 0x38, name = "reader", kind = "addr", doc = "Embedded reader sub-object inside a content trigger block." },
+]
+
+[structs.FlagSet]
+doc = "Embedded script flag table (`CFlags`, `0x40` bytes)."
+size = 0x40
+fields = [
+  { offset = 0x10, name = "ids", kind = "sub", type = "ValVec<u16>", doc = "Set flag IDs (`std::vector<u16>`)." },
+  { offset = 0x28, name = "days", kind = "sub", type = "ValVec<i32>", doc = "Per-flag set date (`std::vector<i32>`)." },
+]
+
+[structs.VariableSet]
+doc = "Embedded script variable map wrapper (`CVariables`)."
+size = 0x50
+fields = [
+  { offset = 0x10, name = "map", kind = "addr", doc = "Embedded `std::unordered_map<std::string, int>` (list head at `+0x18`)." },
+  { offset = 0x18, name = "head", type = "usize", ghidra_omit = true, doc = "List head pointer of the underlying `unordered_map`." },
+]
+
+[structs.VariableNode]
+doc = "One `std::unordered_map` node in [`VariableSet::MAP`]."
+fields = [
+  { offset = 0x10, name = "name", kind = "sub", type = "NativeString", doc = "Variable name (`std::string`)." },
+  { offset = 0x30, name = "value", type = "i32", doc = "Fixed-point thousandths variable value (`i32`)." },
+]
+
+[structs.StdUnorderedMap]
+doc = "MSVC `std::unordered_map` / `std::unordered_set` header layout."
+size = 0x40
+fields = [
+  { offset = 0x08, name = "sentinel", type = "usize", doc = "Sentinel node pointer of the backing `_List`." },
+  { offset = 0x10, name = "count", type = "usize", doc = "Number of elements (`usize`)." },
+  { offset = 0x18, name = "buckets", type = "usize", doc = "Bucket pointer vector begin." },
+]
+
+[structs.StringPtrMapNode]
+doc = "MSVC `std::_List_node<pair<const std::string, T*>>` node."
+fields = [
+  { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Entry key (`std::string`)." },
+  { offset = 0x30, name = "value", type = "usize", doc = "Entry value pointer." },
+]
+
+[structs.SaveDescription]
+doc = "Save file loader descriptor (`CSaveGame`)."
+fields = [
+  { offset = 0x28, name = "zipped", type = "bool", doc = "Nonzero when the save archive is ZIP-compressed." },
+]
+
+[structs.SaveValueHolder]
+doc = "Static value-writer wrapper (`0x20` bytes, `0x2458bf0` / `0x2458e80`)."
+size = 0x20
+fields = [
+  { offset = 0x10, name = "value", kind = "mut", type = "usize", doc = "Wrapped value pointer/scalar." },
+  { offset = 0x18, name = "byte_flag", kind = "mut", type = "u8", doc = "Trailing flag byte (`u8`)." },
+]
+
+[structs.ZipReader]
+doc = "Engine ZIP archive reader (`CZipReader`)."
+fields = [
+  { offset = 0x00, name = "source_stream", type = "usize", doc = "Backing source stream pointer." },
+  { offset = 0x10, name = "entries", type = "usize", doc = "Central directory [`ZipCentralEntry`] array pointer." },
+  { offset = 0x32, name = "entry_count", type = "u16", doc = "Number of central directory entries (`u16`)." },
+]
+
+[structs.ZipCentralEntry]
+doc = "One parsed ZIP central-directory entry in [`ZipReader::ENTRIES`]."
+fields = [
+  { offset = 0x06, name = "version", type = "u16", doc = "Version needed to extract (`u16`)." },
+  { offset = 0x08, name = "flags", type = "u16", doc = "General purpose bit flags (`u16`)." },
+  { offset = 0x0a, name = "method", type = "u16", doc = "Compression method (`u16`)." },
+  { offset = 0x0c, name = "time", type = "u16", doc = "DOS modification time (`u16`)." },
+  { offset = 0x0e, name = "date", type = "u16", doc = "DOS modification date (`u16`)." },
+  { offset = 0x10, name = "crc", type = "u32", doc = "CRC-32 checksum (`u32`)." },
+  { offset = 0x14, name = "packed", type = "u32", doc = "Compressed size (`u32`)." },
+  { offset = 0x18, name = "unpacked", type = "u32", doc = "Uncompressed size (`u32`)." },
+  { offset = 0x1c, name = "name_len", type = "u16", doc = "Filename byte length (`u16`)." },
+  { offset = 0x2a, name = "local_offset", type = "u32", doc = "Offset of local file header (`u32`)." },
+  { offset = 0x30, name = "name_ptr", type = "usize", doc = "Filename string pointer." },
+]
+
+[vtables.OnAction]
+doc = "COnAction virtual dispatch table."
+slots = [
+  { offset = 0x40, name = "has_work", doc = "Vtable offset answering whether this on_action has registered events/effects.", sig = "bool(OnAction* self)" },
+]
+
+[structs.OnAction]
+doc = "An `on_actions` dispatch entry (`COnAction`)."
+vtable = "OnAction"
+fields = []
+
+[structs.FileStream]
+doc = "File-backed stream (`CFileStream`, vtable `MemoryStream::FILE_VTABLE`)."
+vtable = "FileStream"
+fields = [
+  { offset = 0x38, name = "file_holder", type = "usize", doc = "Pointer to PhysFS file handle holder." },
+]
 
 [structs.CModifierSetBase]
 size = 0xc0
@@ -93,14 +278,16 @@ fields = [
 rva = "0x1dc0358"
 doc = "Primary vtable for MemoryStream."
 slots = [
-  { offset = 0x00, name = "dtor", sig = "void(MemoryStream* self, u32 flags)" },
-  { offset = 0x08, name = "get_char", sig = "u8(MemoryStream* self)", rva = "0x171ee10" },
-  { offset = 0x20, name = "read_bytes", sig = "bool(MemoryStream* self, void* dst, i32 len)", rva = "0x171eed0" },
-  { offset = 0x50, name = "write_bytes", sig = "void(MemoryStream* self, const void* src, usize len)", rva = "0x171f290" },
-  { offset = 0x58, name = "is_not_eof", sig = "bool(MemoryStream* self)", rva = "0x153d4b0" },
-  { offset = 0x60, name = "seek", sig = "bool(MemoryStream* self, i32 offset)", rva = "0x171efb0" },
-  { offset = 0x80, name = "position", sig = "i64(MemoryStream* self)", rva = "0x153d4a0" },
-  { offset = 0x88, name = "size", sig = "i32(MemoryStream* self)", rva = "0x1f0d70" },
+  { offset = 0x00, name = "dtor", rust_omit = true, sig = "void(MemoryStream* self, u32 flags)" },
+  { offset = 0x08, name = "get_char", rust_const = "GET_CHAR_SLOT", sig = "u8(MemoryStream* self)", rva = "0x171ee10" },
+  { offset = 0x18, name = "set_mode", rust_const = "SET_MODE_SLOT", sig = "void(MemoryStream* self, u32 mode)", rva = "0x171ed90" },
+  { offset = 0x20, name = "read_bytes", rust_const = "READ_BYTES_SLOT", sig = "bool(MemoryStream* self, void* dst, i32 len)", rva = "0x171eed0" },
+  { offset = 0x50, name = "write_bytes", rust_const = "WRITE_SLOT", sig = "void(MemoryStream* self, const void* src, usize len)", rva = "0x171f290" },
+  { offset = 0x58, name = "is_not_eof", rust_const = "IS_NOT_EOF_SLOT", sig = "bool(MemoryStream* self)", rva = "0x153d4b0" },
+  { offset = 0x60, name = "seek", rust_const = "SEEK_SLOT", sig = "bool(MemoryStream* self, i32 offset)", rva = "0x171efb0" },
+  { offset = 0x70, name = "to_start", rust_const = "TO_START_SLOT", sig = "void(MemoryStream* self)" },
+  { offset = 0x80, name = "position", rust_const = "POSITION_SLOT", sig = "i64(MemoryStream* self)", rva = "0x153d4a0" },
+  { offset = 0x88, name = "size", rust_const = "SIZE_SLOT", sig = "i32(MemoryStream* self)", rva = "0x1f0d70" },
 ]
 
 [structs.MemoryStream]

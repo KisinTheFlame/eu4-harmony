@@ -27,7 +27,7 @@ use eu4_harmony_core_native::game_heap;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::objects::{
     text::{FontGlyph, HighGlyph},
-    BitmapFont, GraphicsContext,
+    BitmapFont, GraphicsContext, KerningMapNode, StdUnorderedMap,
 };
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{Function, Point};
@@ -44,10 +44,10 @@ const KERNING_EMPLACE: usize = 0x15a0890;
 
 /// Offset of the packed `(first, second, amount)` value inside an MSVC
 /// `std::unordered_map<u32, Kerning>` node (`+0x10` is the `u32` key).
-const KERNING_NODE_VAL: usize = 0x14;
-const KERNING_NODE_KEY: usize = 0x10;
-const KERNING_MAP_HEAD: usize = 0x08;
-const KERNING_MAP_SIZE: usize = 0x10;
+const KERNING_NODE_VAL: usize = KerningMapNode::VAL;
+const KERNING_NODE_KEY: usize = KerningMapNode::KEY;
+const KERNING_MAP_HEAD: usize = StdUnorderedMap::SENTINEL;
+const KERNING_MAP_SIZE: usize = StdUnorderedMap::COUNT;
 
 type LoadFntFn = unsafe extern "C" fn(usize);
 type KerningEmplaceFn = unsafe extern "C" fn(usize, *mut [usize; 2], *const u32) -> *mut [usize; 2];

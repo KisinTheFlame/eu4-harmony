@@ -22,12 +22,12 @@
 //! makes `xmm1 - xmm2 == 0.0 <= 0.0001`, taking the existing degenerate-segment
 //! path at `0x144857d` (snapping position to `spline[0]` and skipping the
 //! heading update at `0x14485d1`).
-use eu4_harmony_core_native::{memory::Memory, mid_hook::MidContext, points::Point};
+use eu4_harmony_core_native::{memory::Memory, mid_hook::MidContext, objects::UnitPlace, points::Point};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `CUnitPlace` cached route province vector (`std::vector<int>` begin / end).
-const PROVINCE_LIST_BEGIN: usize = 0x58;
-const PROVINCE_LIST_END: usize = 0x60;
+const PROVINCE_LIST_BEGIN: usize = UnitPlace::PROVINCES;
+const PROVINCE_LIST_END: usize = UnitPlace::PROVINCES + 0x8;
 
 /// Inside `0x1447cf0`: checks cached route province list length (`[rdi+0x60] - [rdi+0x58]`).
 const PROVINCE_LIST_CHECK: usize = 0x1447f11;

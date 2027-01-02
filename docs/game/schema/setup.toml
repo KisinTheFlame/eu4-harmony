@@ -9,5 +9,13 @@ fields = [
   { offset = 0x358, name = "cloud_save", kind = "mut", type = "bool", doc = "Nonzero when the selected save lives in Steam Cloud." },
   { offset = 0x35c, name = "save_index", kind = "mut", type = "i32", doc = "Save list selection index (`i32`, `-1` for none)." },
   { offset = 0xc48, name = "save_player", kind = "mut", type = "Tag", doc = "Country tag played by the selected save (`Tag`)." },
+  { offset = 0x2ca8, name = "start_panel", kind = "mut", type = "Option<SetupStartPanel>", doc = "Start-game confirmation panel ([`SetupStartPanel`])." },
   { offset = 0x2cb0, name = "started", type = "bool", doc = "Nonzero once a game start has been triggered (cleared only by the constructor)." },
+]
+
+[structs.SetupStartPanel]
+doc = "Single-player setup start panel (`GameSetup::START_PANEL`, vtable `0x1d7ff70`)."
+fields = [
+  { offset = 0x280, name = "ironman", type = "bool", doc = "Nonzero when ironman mode is selected on the start panel." },
+  { offset = 0x298, name = "ironman_chooser", kind = "mut", type = "usize", doc = "Open ironman save-file chooser dialog pointer." },
 ]

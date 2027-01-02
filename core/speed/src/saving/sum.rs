@@ -29,7 +29,7 @@ use std::ops::Range;
 /// summed.
 const SUM: usize = 0x171f3f0;
 /// The stream's method that moves to its start, which the sum calls first.
-const TO_START: usize = 0x70;
+const TO_START: usize = MemoryStream::TO_START_SLOT;
 
 /// Below this many bytes the game's own sum is as fast.
 const FEWEST: usize = 4 << 20;

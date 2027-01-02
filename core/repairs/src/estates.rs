@@ -17,7 +17,7 @@ use super::waiting::{Kind, Moment, Waiting};
 use eu4_harmony_core_native::{
     containers,
     memory::Memory,
-    objects::{Country, CountryManager},
+    objects::{Country, CountryManager, EstateEntry},
     points::{GameFunction, Point},
 };
 use std::{
@@ -26,10 +26,10 @@ use std::{
 };
 
 /// The size of an entry of a country's estates ([`Country::ESTATES`]).
-const ESTATE_SIZE: usize = 0xa8;
+const ESTATE_SIZE: usize = EstateEntry::SIZE;
 /// An estate's class, and its two vectors of modifiers (begin, end).
 const ESTATE: usize = 0x1c56838;
-const MODIFIERS: [usize; 2] = [0x58, 0x70];
+const MODIFIERS: [usize; 2] = [EstateEntry::LOYALTY_MODIFIERS, EstateEntry::INFLUENCE_MODIFIERS];
 /// An estate's modifier's class, and its deleting destructor.
 const MODIFIER: usize = 0x1cacf28;
 const MODIFIER_DELETE: GameFunction<2> = GameFunction::at(0x7158b0);

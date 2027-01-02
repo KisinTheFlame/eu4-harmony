@@ -57,9 +57,6 @@ impl GuiScale {
 }
 
 impl GuiManager {
-    /// Vtable offset of the method building a window from its definition (`functions::CREATE_WINDOW`).
-    pub const CREATE_WINDOW: usize = 0x48;
-
     /// Reads the live GUI manager singleton from [`globals::MANAGER`].
     #[inline]
     pub fn current(m: &Memory) -> Result<Option<Self>> {
@@ -73,43 +70,6 @@ impl GuiScene {
     pub const FIRST_SCENE_WALK_START: usize = 0x14dd051;
 }
 
-impl GuiElement {
-    /// Vtable offset of the mouse input handler (takes [`MouseInput`]).
-    pub const INPUT: usize = 0x48;
-    /// Vtable offset of enable (`(element, bool)`).
-    pub const ENABLE: usize = 0x80;
-    /// Vtable offset of show.
-    pub const SHOW: usize = 0x88;
-    /// Vtable offset of hide.
-    pub const HIDE: usize = 0x90;
-    /// Vtable offset of resolved place (`(element, out i64)`).
-    pub const PLACED: usize = 0x98;
-    /// Vtable offset returning the element name (`std::string*`).
-    pub const NAME: usize = 0xa0;
-    /// Vtable offset setting frame index (`i32`, 1-based) or progress bar value (`0..=100`).
-    pub const FRAME: usize = 0xa8;
-    /// Vtable offset setting flag country index (`i32`).
-    pub const INDEX: usize = 0x1b0;
-    /// Vtable offset setting oriented place (`i64`, `x | (y << 32)`).
-    pub const PLACE: usize = 0x288;
-}
-
-impl GuiSignal {
-    /// Vtable offset of subscribe (`(signal, callback)`).
-    pub const SUBSCRIBE: usize = 0x08;
-    /// Vtable offset of unsubscribe (`(signal, callback)`).
-    pub const UNSUBSCRIBE: usize = 0x10;
-}
-
-impl GuiButton {
-    /// Vtable offset of enabling/disabling double-click reporting.
-    pub const SET_DOUBLE_CLICK: usize = 0x160;
-    /// Vtable offset of enabling/disabling right-click reporting.
-    pub const SET_RIGHT_CLICK: usize = 0x170;
-    /// Vtable offset setting a flag button's country (`(button, &tag, 1, 0)`).
-    pub const SET_COUNTRY: usize = 0x218;
-}
-
 impl MouseInput {
     pub const PRESSED: u32 = 3;
     pub const DOUBLE: u32 = 5;
@@ -119,50 +79,28 @@ impl MouseInput {
     pub const MOUSE: u32 = 0;
 }
 
-impl GuiCallback {
-    /// Vtable offset of the left-click method.
-    pub const CLICKED_METHOD: usize = 0x10;
-    /// Vtable offset of the double-click method.
-    pub const DOUBLE_CLICK_METHOD: usize = 0x58;
-    /// Vtable offset of the right-click method.
-    pub const RIGHT: usize = 0x68;
-}
-
 /// The game's input: an object that records SDL's events and one that the
 /// characters typed are posted to, by vtable offset of their methods
 /// (docs/game/interface/text-input.md §1).
 pub mod events {
-    pub const RECORD: usize = 0x20;
-    pub const POST: usize = 0x18;
+    use super::{CharEventTarget, InputRecorder};
+
+    pub const RECORD: usize = InputRecorder::RECORD;
+    pub const POST: usize = CharEventTarget::POST;
 }
 
 impl GuiWindow {
     /// Offset of `subwindows` vector end pointer (`Self::SUBWINDOWS + 8`).
     pub const SUBWINDOWS_END: usize = Self::SUBWINDOWS + 8;
-
-    /// Vtable offset setting window position (`i64`, `x | (y << 32)`).
-    pub const SET_POSITION: usize = 0x30;
-    /// Vtable offset finding a button by NUL-terminated name.
-    pub const FIND_BUTTON: usize = 0x68;
-    /// Vtable offset finding a text box by NUL-terminated name.
-    pub const FIND_TEXT: usize = 0x98;
-    /// Vtable offset finding an edit box by NUL-terminated name.
-    pub const FIND_EDIT_BOX: usize = 0xb8;
-    /// Vtable offset finding an icon by NUL-terminated name.
-    pub const FIND_ICON: usize = 0xc8;
-    /// Vtable offset starting window teardown.
-    pub const KILL: usize = 0x130;
-    /// Vtable offset finding a [`GuiListBox`] by `std::string*` name.
-    pub const FIND_LIST_BOX: usize = 0x1a8;
-    /// Vtable offset finding a subwindow by `std::string*` name.
-    pub const FIND_WINDOW: usize = 0x1c0;
 }
 
 /// A window's interface, [`classes::WINDOW_GUI`], at [`GuiWindow::GUI`]: its
 /// methods that show and hide the window, by vtable offset.
 pub mod window_gui {
-    pub const SHOW: usize = 0x88;
-    pub const HIDE: usize = 0x90;
+    use super::GuiElement;
+
+    pub const SHOW: usize = GuiElement::SHOW;
+    pub const HIDE: usize = GuiElement::HIDE;
 }
 
 impl GuiListBox {
@@ -172,18 +110,6 @@ impl GuiListBox {
     pub const SHOW: usize = 0x1533224;
     /// RVA of the visual interface hide thunk (`sub rcx, 8; jmp ...`).
     pub const HIDE: usize = 0x153320c;
-
-    /// Vtable offset adding a [`GuiListEntry`] row (`(list, entry, layout)`).
-    pub const ADD: usize = 0x20;
-    /// Vtable offset returning the first linked-list node of entries (`entry` at `+0`, `next` at `+0x10`).
-    pub const ENTRIES: usize = 0x58;
-    /// Vtable offset deleting every row (`(list)`).
-    pub const CLEAR: usize = 0xb8;
-}
-
-impl ArmyPanel {
-    /// Vtable offset returning the selected army.
-    pub const SELECTED_ARMY: usize = 0x08;
 }
 
 impl MainMenu {
@@ -207,9 +133,6 @@ impl TransparencyMask {
 }
 
 impl SpriteType {
-    /// Vtable offset of the group unload method (`functions::SPRITE_TYPE_UNLOAD`).
-    pub const UNLOAD: usize = 0x48;
-
     /// Reads the unload method pointer from this sprite type's vtable without SEH overhead.
     ///
     /// # Safety
@@ -221,13 +144,6 @@ impl SpriteType {
 }
 
 impl GuiDialog {
-    /// Vtable offset invoked by the agree button.
-    pub const ACCEPT: usize = 0x50;
-    /// Vtable offset invoked by the decline button.
-    pub const DECLINE: usize = 0x58;
-    /// Vtable offset answering whether the dialog is still valid to answer (`u8`).
-    pub const VALID: usize = 0x60;
-
     /// Calls the dialog's `VALID` vtable slot, returning whether it still accepts an answer.
     #[inline]
     pub fn is_valid(self, m: &Memory) -> Result<bool> {
@@ -248,27 +164,14 @@ impl DiplomacyDialog {
     pub const ANSWER_MONTHS: usize = 2;
 }
 
-impl GuiEditor {
-    /// Vtable offset selecting one character left.
-    pub const SELECT_LEFT: usize = 0xd0;
-    /// Vtable offset selecting one character right.
-    pub const SELECT_RIGHT: usize = 0xe0;
-    /// Vtable offset invoked after caret movement.
-    pub const CARET_MOVED: usize = 0x208;
-}
-
 impl GuiEditBox {
     /// Pair of horizontal caret insets summed by `UpdateCaret`.
     pub const INSET_X: [usize; 2] = [Self::INSET_X_OUTER, Self::INSET_X_INNER];
     /// Pair of vertical caret insets summed by `UpdateCaret`.
     pub const INSET_Y: [usize; 2] = [Self::INSET_Y_OUTER, Self::INSET_Y_INNER];
 
-    /// Vtable offset releasing keyboard focus.
-    pub const BLUR: usize = 0xc0;
-    /// Vtable offset reading screen place `(x, y)`.
-    pub const PLACE: usize = 0xd8;
     /// Vtable offset on [`Self::TEXT_NODE`] updating displayed string.
-    pub const TEXT_NODE_SET_TEXT: usize = 0x1b8;
+    pub const TEXT_NODE_SET_TEXT: usize = GuiTextRenderer::SET_TEXT;
 }
 
 /// The functions the methods above are, by RVA.

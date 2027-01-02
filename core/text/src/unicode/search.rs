@@ -16,6 +16,7 @@ use super::{
 };
 use eu4_harmony_core_base::{called_by_game, lang};
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::objects::gui::{GotoEntry as NativeGotoEntry, GotoSearchList as NativeGotoSearchList};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_loc::Language;
 
@@ -27,13 +28,13 @@ const LEDGER_AFTER: usize = 0x11989bf;
 const MSG_FIND_CALL: usize = 0x825aa2;
 const MSG_AFTER: usize = 0x825aa7;
 
-const LIST_END: usize = 0x08;
-const LIST_HAS_EXACT: usize = 0x18;
-const ENTRY_SIZE: usize = 0x90;
-const ENTRY_AREA_KEY: usize = 0x10;
-const ENTRY_DISPLAY_NAME: usize = 0x30;
-const ENTRY_NORMALIZED_NAME: usize = 0x50;
-const ENTRY_DYNAMIC_NAME: usize = 0x70;
+const LIST_END: usize = NativeGotoSearchList::ENTRIES + 8;
+const LIST_HAS_EXACT: usize = NativeGotoSearchList::HAS_EXACT_MATCH;
+const ENTRY_SIZE: usize = NativeGotoEntry::SIZE;
+const ENTRY_AREA_KEY: usize = NativeGotoEntry::AREA_KEY;
+const ENTRY_DISPLAY_NAME: usize = NativeGotoEntry::DISPLAY_NAME;
+const ENTRY_NORMALIZED_NAME: usize = NativeGotoEntry::NORMALIZED_NAME;
+const ENTRY_DYNAMIC_NAME: usize = NativeGotoEntry::NORMALIZED_DYNAMIC_NAME;
 
 type GotoSearch = unsafe extern "C" fn(*mut GotoSearchList, *const u8, u8);
 static ORIGINAL_GOTO_SEARCH: Function<GotoSearch> = Function::new();

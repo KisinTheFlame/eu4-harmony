@@ -1,0 +1,160 @@
+# Verified script engine object layouts for `core/native/src/objects/generated/script.rs` and `cargo xtask decompile`.
+
+[structs.EventScope]
+doc = "Script evaluation scope (`CEventScope`, `0xd0` bytes), verified against\n`0x6f7360` (`CEventScope::Write`) and `0x6f4f40` (`CEventManager::TriggerEvent`)."
+size = 0xd0
+fields = [
+  { offset = 0x10, name = "root", type = "usize", ghidra_type = "EventScope*", doc = "`ROOT` scope pointer (`usize`); equals the scope's own address when unset." },
+  { offset = 0x18, name = "from", kind = "mut", type = "usize", ghidra_type = "EventScope*", doc = "`FROM` scope pointer (`usize`); equals the scope's own address when unset." },
+  { offset = 0x20, name = "prev", type = "usize", ghidra_type = "EventScope*", doc = "`PREV` scope pointer (`usize`); equals the scope's own address when unset." },
+  { offset = 0x28, name = "province", type = "i32", doc = "Province ID (`i32`, `0` when unset)." },
+  { offset = 0x2c, name = "tag", type = "Tag", doc = "Primary country tag (`Tag`, unaligned)." },
+  { offset = 0x44, name = "override_tag", type = "Tag", doc = "Override country tag (`Tag`, unaligned), used when [`Self::OVERRIDE_VALID`] is nonzero." },
+  { offset = 0x4b, name = "override_valid", type = "bool", ghidra_omit = true, doc = "Nonzero (`u8`) when [`Self::OVERRIDE_TAG`] overrides [`Self::TAG`] (byte 7 of `override_tag`)." },
+]
+
+[structs.CompleteMissionEffect]
+doc = "Script `complete_mission` effect (`CCompleteMissionEffect`)."
+fields = [
+  { offset = 0x38, name = "mission", type = "usize", doc = "Resolved `CMission*` pointer (null when the key was unknown)." },
+  { offset = 0x40, name = "key", kind = "sub", type = "NativeString", doc = "Raw mission key string (`std::string`)." },
+]
+
+[structs.HasConstructionTrigger]
+doc = "Script `has_construction` trigger (`CHasConstructionTrigger`)."
+fields = [
+  { offset = 0x68, name = "kind", type = "u8", doc = "Construction kind enum (`8` for great project)." },
+  { offset = 0x78, name = "project", kind = "mut", type = "Option<GreatProjectDef>", doc = "Target great project definition pointer." },
+]
+
+[structs.AcceptRebelDemandsCommand]
+doc = "Command accepting rebel faction demands."
+fields = [
+  { offset = 0x50, name = "scope", kind = "sub", type = "EventScope", doc = "Embedded event scope ([`EventScope`])." },
+]
+
+[structs.ScriptedFunctionCondition]
+doc = "One condition entry inside a [`ScriptedFunction`]."
+fields = [
+  { offset = 0x30, name = "potential", kind = "addr", doc = "Embedded potential trigger block." },
+  { offset = 0xa8, name = "allow", kind = "addr", doc = "Embedded allow trigger block." },
+]
+
+[structs.ScriptedFunction]
+doc = "A `common/scripted_functions` entry."
+fields = [
+  { offset = 0x10, name = "conditions", kind = "sub", type = "PtrCArray<ScriptedFunctionCondition>", doc = "Embedded `CArray` of condition pointers." },
+  { offset = 0x18, name = "data", type = "usize", ghidra_omit = true, doc = "Convenience alias for `conditions.data` (`+0x18`)." },
+  { offset = 0x24, name = "count", type = "i32", ghidra_omit = true, doc = "Convenience alias for `conditions.count` (`+0x24`)." },
+]
+
+[structs.ScriptedFunctions]
+doc = "Global scripted functions table (at `0x242bdd8`)."
+fields = [
+  { offset = 0x68, name = "can_reduce_war_exhaustion", type = "Option<ScriptedFunction>", doc = "`can_reduce_war_exhaustion` scripted function." },
+  { offset = 0x78, name = "can_reduce_inflation", type = "Option<ScriptedFunction>", doc = "`can_reduce_inflation` scripted function." },
+  { offset = 0x88, name = "can_declare_bankruptcy", type = "Option<ScriptedFunction>", doc = "`can_declare_bankruptcy` scripted function." },
+  { offset = 0xc8, name = "can_increase_stability", type = "Option<ScriptedFunction>", doc = "`can_increase_stability` scripted function." },
+]
+
+[vtables.Effect]
+doc = "Base CEffect virtual dispatch table."
+slots = [
+  { offset = 0x40, name = "get_type", doc = "Vtable offset returning the effect's token/type ID.", sig = "u32(Effect* self)" },
+]
+
+[structs.Effect]
+doc = "Base script effect node (`CEffect`)."
+vtable = "Effect"
+fields = []
+
+[structs.IfEffect]
+doc = "Script `if` / `else_if` / `else` effect node (`CIfEffect`)."
+fields = [
+  { offset = 0xf0, name = "next", kind = "mut", type = "Option<IfEffect>", doc = "Chained `else_if` / `else` branch pointer." },
+]
+
+[structs.ScriptParameter]
+doc = "One script macro parameter slot (`0x28` bytes)."
+size = 0x28
+fields = [
+  { offset = 0x00, name = "name", kind = "sub", type = "NativeString", doc = "Parameter name (`std::string`)." },
+  { offset = 0x20, name = "start", type = "i32", doc = "Start character offset (`i32`)." },
+  { offset = 0x24, name = "end", type = "i32", doc = "End character offset (`i32`)." },
+]
+
+[structs.ScriptArgument]
+doc = "One script macro argument binding (`0x40` bytes)."
+size = 0x40
+fields = [
+  { offset = 0x00, name = "name", kind = "sub", type = "NativeString", doc = "Argument name (`std::string`)." },
+  { offset = 0x20, name = "value", kind = "sub", type = "NativeString", doc = "Replacement value (`std::string`)." },
+]
+
+[structs.TriggerRegistry]
+doc = "Global trigger registry (`0x80` bytes, at `[0x2340010]`)."
+size = 0x80
+fields = [
+  { offset = 0x08, name = "list1", type = "usize", doc = "Primary trigger `unordered_set` sentinel node pointer." },
+  { offset = 0x18, name = "buckets1", type = "usize", doc = "Primary trigger `unordered_set` bucket array pointer." },
+  { offset = 0x48, name = "list2", type = "usize", doc = "Secondary trigger `unordered_set` sentinel node pointer." },
+  { offset = 0x58, name = "buckets2", type = "usize", doc = "Secondary trigger `unordered_set` bucket array pointer." },
+]
+
+[structs.Trigger]
+doc = "Script trigger AST node (`CTrigger`)."
+fields = [
+  { offset = 0x08, name = "children", type = "usize", doc = "Child trigger pointer array (`CArray` data at `+0x08`)." },
+  { offset = 0x14, name = "child_count", type = "i32", doc = "Child trigger count (`CArray` count at `+0x14`)." },
+  { offset = 0x50, name = "kind", type = "u32", doc = "Trigger type ID (`u32`)." },
+  { offset = 0x58, name = "cost", kind = "mut", type = "u64", doc = "Profiled trigger evaluation cost (`u64`)." },
+]
+
+[structs.TriggerProfileManager]
+doc = "Trigger cost profile manager."
+fields = [
+  { offset = 0x50, name = "head", type = "usize", doc = "Profile map list head (`unordered_map` sentinel at `+0x48 + 0x08`)." },
+  { offset = 0x58, name = "count", type = "usize", doc = "Profile map entry count (`usize`)." },
+]
+
+[structs.TriggerProfileMapNode]
+doc = "One `unordered_map` list node in [`TriggerProfileManager::HEAD`]."
+fields = [
+  { offset = 0x10, name = "node", kind = "sub", type = "TriggerProfileNode", doc = "Embedded trigger profile key node." },
+  { offset = 0x58, name = "cost", type = "u64", doc = "Recorded cost (`u64`)." },
+]
+
+[structs.TriggerProfileNode]
+doc = "Trigger profile key node (`0x48` bytes)."
+size = 0x48
+fields = [
+  { offset = 0x10, name = "children_head", type = "usize", doc = "Children `unordered_set` sentinel node pointer." },
+]
+
+[structs.ScopeName]
+doc = "Parsed script scope name (`CScopeName`, `0x218` bytes)."
+size = 0x218
+fields = [
+  { offset = 0x00, name = "token", kind = "sub", type = "Token", doc = "Embedded lexer token ([`crate::objects::Token`])." },
+  { offset = 0x208, name = "resolved_tail", kind = "sub", type = "InlineArray<u8, 16>", doc = "Resolved target tail (`[u8; 16]`)." },
+]
+
+[structs.ScopeEffect]
+doc = "Dynamic scope-change script effect (`CScopeEffect`, vtable `0x1d23b38`)."
+fields = [
+  { offset = 0x38, name = "scope_name", kind = "mut", type = "Option<ScopeName>", doc = "Interned/owned [`ScopeName`] pointer." },
+]
+
+[structs.ScopeTrigger]
+doc = "Dynamic scope-change script trigger (`CScopeTrigger`, vtable `0x1d076f0`)."
+fields = [
+  { offset = 0x68, name = "scope_name", kind = "mut", type = "Option<ScopeName>", doc = "Interned/owned [`ScopeName`] pointer." },
+]
+
+[structs.TriggerSwitchEffect]
+doc = "Script `trigger_switch` effect (`CTriggerSwitchEffect`, `0x70` bytes, vtable `0x1ca1288`)."
+size = 0x70
+fields = [
+  { offset = 0x38, name = "trigger", type = "Option<Trigger>", doc = "Key trigger pointer." },
+  { offset = 0x58, name = "effects", kind = "sub", type = "PtrVec<Effect>", doc = "Case effect vector (`std::vector<CEffect*>`)." },
+]

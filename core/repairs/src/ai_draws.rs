@@ -23,7 +23,7 @@
 //! the game's.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::campaign::globals;
+use eu4_harmony_core_native::objects::{campaign::globals, AiKing, World};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -34,9 +34,9 @@ const STEP: usize = 0x14c71b0;
 const AI_PHASE: usize = 0x75b4b0;
 /// An AI country's task, `(AI)`: the country's tag at `+0x20` of its AI.
 const COUNTRY_TASK: usize = 0xb0fa0;
-const AI_TAG: usize = 0x20;
+const AI_TAG: usize = AiKing::TAG;
 /// The world's generator, inside the world.
-const WORLD_GENERATOR: usize = 0xb90;
+const WORLD_GENERATOR: usize = World::GENERATOR;
 /// Set by `-seed`: agents draw from their own generators, and the stage runs
 /// on the main thread.
 const SEEDED: usize = 0x23581c0;

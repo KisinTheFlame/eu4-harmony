@@ -36,7 +36,7 @@ use eu4_harmony_core_native::objects::{
         functions::{IS_SEPARATED, SUBJECT_TYPE},
         globals::MAP,
     },
-    Country, CountryManager, Map, Province, World,
+    Country, CountryManager, Map, Province, ProvinceGeometry, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -57,7 +57,7 @@ const DAILY_BEFORE_LOOP_NEXT: usize = 0x75b1e0;
 const DAILY_BEFORE_LOOP_TARGET: usize = 0xdb2370;
 const DAILY_BATCH_THRESHOLD: usize = 16;
 
-const STATIC_PROV_STRIDE: usize = 0x230;
+const STATIC_PROV_STRIDE: usize = ProvinceGeometry::SIZE;
 const DEFAULT_DISTANCE: u16 = 64000;
 
 type Rebuild = unsafe extern "C" fn(usize, u8);

@@ -26,7 +26,7 @@ use std::sync::OnceLock;
 
 const PRESENT: usize = 0x16d4db0;
 const PRESENT_OCCLUDED: usize = 0x16d4ddb;
-const RENDERER_PRESENTED: usize = 0x132;
+const RENDERER_PRESENTED: usize = Renderer::PRESENTED;
 /// `CGraphics::OnLostDevice` (`0x14ddc70`), which releases default-pool buffers
 /// and tail-calls `BEFORE_RESET` (`0x16d4bb0`). Observing it quiesces the
 /// simulation thread and releases framework resources before native buffers are
