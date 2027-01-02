@@ -38,7 +38,7 @@ use eu4_harmony_core_native::objects::{
         functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA, SUBJECT_TYPE as SUBJECT_TYPE_FN},
         Tag,
     },
-    Adjacency, Country, CountryManager, CountryTable, Culture, Province, World,
+    Adjacency, Country, CountryManager, CountryTable, Culture, Curia, Province, SubjectType, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -60,15 +60,15 @@ const POST_SETUP_1B6300: usize = 0x1b6300;
 const OVERLORD_TAG_FN: usize = 0x3d7c00;
 const PROVINCE_BORDERS_TAG_FN: usize = 0xa1d330;
 
-const CULTURE_GROUP: usize = 0x88;
-const SUBJECT_TYPE_EXTENDS_BORDER: usize = 0x121;
-const SUBJECT_TYPE_COLONIAL_CORES: usize = 0x143;
+const CULTURE_GROUP: usize = Culture::GROUP;
+const SUBJECT_TYPE_EXTENDS_BORDER: usize = SubjectType::EXTENDS_BORDER;
+const SUBJECT_TYPE_COLONIAL_CORES: usize = SubjectType::COLONIAL_CORES;
 const WORLD_PROVINCES_END: usize = World::PROVINCES + 8;
 
 const PROVINCE_CORES_END: usize = Province::CORES + 8;
-const PROVINCE_CONTINENT: usize = 0x560;
-const PROVINCE_LANDMASS: usize = 0x340;
-const CURIA_TORDESILLAS_ARRAY: usize = 0x78;
+const PROVINCE_CONTINENT: usize = Province::CONTINENT;
+const PROVINCE_LANDMASS: usize = Province::LANDMASS;
+const CURIA_TORDESILLAS_ARRAY: usize = Curia::TORDESILLAS_ARRAY;
 
 const FLAG_SAME_CULTURE_GROUP: u32 = 1 << 0;
 const FLAG_HAS_CORE: u32 = 1 << 1;

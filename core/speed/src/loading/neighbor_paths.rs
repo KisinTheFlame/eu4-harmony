@@ -28,6 +28,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::mid_hook;
 use eu4_harmony_core_native::objects::application::functions::VECTOR_U32_DTOR;
 use eu4_harmony_core_native::objects::campaign::globals::MAP as MAP_GLOBAL;
+use eu4_harmony_core_native::objects::{Adjacency, Map, ProvinceGeometry, RiverMap};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::collections::HashMap;
@@ -44,28 +45,28 @@ const TARGET_IDX_NOT_FOUND: usize = 0xa42023;
 
 const RESIZE_I32_VEC: usize = 0x42d960;
 
-const MAP_PROV_GRID: usize = 0x10;
-const MAP_WIDTH: usize = 0x28;
-const MAP_HEIGHT: usize = 0x2c;
-const MAP_TERRAIN_GRID: usize = 0x278;
-const MAP_RIVER_OBJ: usize = 0x2f8;
-const RIVER_OBJ_PIXELS: usize = 0x28;
-const MAP_STATIC_BEGIN: usize = 0x6c0;
-const MAP_STATIC_END: usize = 0x6c8;
-const MAP_PROV_GRID2: usize = 0x6d8;
+const MAP_PROV_GRID: usize = Map::GRID_IDS;
+const MAP_WIDTH: usize = Map::GRID_WIDTH;
+const MAP_HEIGHT: usize = Map::GRID_HEIGHT;
+const MAP_TERRAIN_GRID: usize = Map::TERRAIN_GRID;
+const MAP_RIVER_OBJ: usize = Map::RIVER_MAP;
+const RIVER_OBJ_PIXELS: usize = RiverMap::PIXELS;
+const MAP_STATIC_BEGIN: usize = Map::STATIC_PROVINCES;
+const MAP_STATIC_END: usize = Map::STATIC_PROVINCES + 8;
+const MAP_PROV_GRID2: usize = Map::PROV_GRID2;
 
-const STATIC_ENTRY_STRIDE: usize = 0x230;
-const STATIC_POS_XY: usize = 0x7c;
-const STATIC_SHAPES_BEGIN: usize = 0x130;
-const STATIC_ID: usize = 0x150;
-const STATIC_EDGES_BEGIN: usize = 0x168;
-const STATIC_EDGES_END: usize = 0x170;
-const STATIC_HASH_VEC: usize = 0x180;
-const STATIC_TRADE_WINDS: usize = 0x19c;
-const STATIC_FLAGS0: usize = 0x228;
-const STATIC_FLAGS1: usize = 0x229;
+const STATIC_ENTRY_STRIDE: usize = ProvinceGeometry::SIZE;
+const STATIC_POS_XY: usize = ProvinceGeometry::POS_XY;
+const STATIC_SHAPES_BEGIN: usize = ProvinceGeometry::SHAPES;
+const STATIC_ID: usize = ProvinceGeometry::ID;
+const STATIC_EDGES_BEGIN: usize = ProvinceGeometry::ADJACENT;
+const STATIC_EDGES_END: usize = ProvinceGeometry::ADJACENT + 8;
+const STATIC_HASH_VEC: usize = ProvinceGeometry::NEIGHBOR_SET;
+const STATIC_TRADE_WINDS: usize = ProvinceGeometry::TRADE_WINDS;
+const STATIC_FLAGS0: usize = ProvinceGeometry::TERRAIN;
+const STATIC_FLAGS1: usize = ProvinceGeometry::CLIMATE;
 
-const EDGE_STRIDE: usize = 0x24;
+const EDGE_STRIDE: usize = Adjacency::SIZE;
 
 type CalcNeighborPathsFn = unsafe extern "C" fn();
 type ResizeI32VecFn = unsafe extern "C" fn(usize, usize);

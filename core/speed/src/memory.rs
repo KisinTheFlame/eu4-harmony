@@ -11,9 +11,11 @@ pub(crate) mod lazy_meshes;
 pub(crate) mod scope_names;
 pub(crate) mod trigger_switch;
 
+use eu4_harmony_core_native::objects::Token;
+
 /// Offset of the NUL-terminated raw token text (`char[512]`) inside `CToken` (`0x208` B).
-pub(crate) const TOKEN_TEXT_OFFSET: usize = 0x04;
+pub(crate) const TOKEN_TEXT_OFFSET: usize = Token::TEXT;
 /// Capacity of `CToken`'s raw text buffer (`char[512]`, including NUL).
 pub(crate) const TOKEN_TEXT_CAP: usize = 0x200;
 /// Offset of `CToken::is_quoted` (`u8`) immediately following `char[512]`.
-pub(crate) const TOKEN_QUOTED_OFFSET: usize = 0x204;
+pub(crate) const TOKEN_QUOTED_OFFSET: usize = Token::IS_QUOTED;

@@ -130,9 +130,71 @@ fields = [
 [structs.LocalisationStore]
 doc = "Global localisation store (`CLocalisationManager`, at `game_string::LOCALISATION`)."
 fields = [
-  { offset = 0x08, name = "collections", kind = "sub", type = "ValVec<usize>", doc = "Loaded localisation collections (`std::vector<CLocalisationCollection*>`)." },
+  { offset = 0x08, name = "collections", kind = "sub", type = "PtrVec<LocalisationCollection>", doc = "Loaded localisation collections (`std::vector<CLocalisationCollection*>`)." },
   { offset = 0x20, name = "arena_begin", type = "usize", ghidra_type = "char*", doc = "Start of the shared localisation key/value text arena." },
   { offset = 0x28, name = "arena_end", type = "usize", ghidra_type = "char*", doc = "End of the shared localisation key/value text arena." },
+]
+
+[structs.LocalisationCollection]
+doc = "One language localisation collection in [`LocalisationStore::COLLECTIONS`]."
+fields = [
+  { offset = 0x20, name = "entries", kind = "sub", type = "StructVec<LocalisationEntry>", doc = "Sorted key-hash lookup entries (`std::vector<LocalisationEntry>`)." },
+  { offset = 0x38, name = "records", kind = "sub", type = "StructVec<LocalisationRecord>", doc = "Collision-checking source records (`std::vector<LocalisationRecord>`)." },
+  { offset = 0x50, name = "files", kind = "sub", type = "StructVec<NativeString>", doc = "Loaded source file paths (`std::vector<std::string>`)." },
+]
+
+[structs.LocalisationEntry]
+doc = "One localisation hash-lookup entry (`0x10` bytes) in [`LocalisationCollection::ENTRIES`]."
+size = 0x10
+fields = [
+  { offset = 0x00, name = "hash", type = "u64", doc = "Key hash (`u64`)." },
+  { offset = 0x08, name = "offset", type = "u32", doc = "Byte offset into [`LocalisationStore::ARENA_BEGIN`] (`u32`)." },
+]
+
+[structs.LocalisationRecord]
+doc = "One localisation collision-check record (`0x18` bytes) in [`LocalisationCollection::RECORDS`]."
+size = 0x18
+fields = [
+  { offset = 0x00, name = "hash", type = "u64", doc = "Key hash (`u64`)." },
+  { offset = 0x08, name = "key", type = "u32", doc = "Key arena offset (`u32`)." },
+  { offset = 0x0c, name = "val", type = "u32", doc = "Value arena offset (`u32`)." },
+  { offset = 0x10, name = "file", type = "u32", doc = "Source file index (`u32`)." },
+  { offset = 0x14, name = "line", type = "u32", doc = "Source line number (`u32`)." },
+]
+
+[structs.KerningMapNode]
+doc = "One `std::_List_node<pair<u32, Kerning>>` inside [`BitmapFont::KERNING_MAP`]."
+fields = [
+  { offset = 0x10, name = "key", type = "u32", doc = "Packed `(first << 16) | second` glyph pair key (`u32`)." },
+  { offset = 0x14, name = "val", kind = "mut", type = "u32", doc = "Packed kerning record (`u32`)." },
+]
+
+[vtables.PdxMeshType]
+rva = "0x1d975d8"
+doc = "CPdxMeshType vtable."
+slots = [
+  { offset = 0x40, name = "load", doc = "Vtable offset loading this mesh type's geometry from disk.", sig = "bool(PdxMeshType* self)", rva = "0x1589060" },
+]
+
+[structs.PdxMeshType]
+doc = "3D mesh asset type (`CPdxMeshType`, vtable `0x1d975d8`)."
+vtable = "PdxMeshType"
+fields = [
+  { offset = 0x08, name = "kind", type = "u32", doc = "Runtime mesh-type tag (`0x180`)." },
+  { offset = 0x40, name = "skeleton", type = "usize", doc = "Attached skeleton pointer (`CSkeleton*`)." },
+  { offset = 0x48, name = "lods", kind = "sub", type = "ValVec<usize>", doc = "Loaded LOD mesh vector (`begin@0x48, end@0x50`)." },
+]
+
+[structs.TreeMapEntry]
+doc = "One map tree placement record (`pdxmap_treelayer`)."
+fields = [
+  { offset = 0x0a, name = "kind", type = "u8", doc = "Tree mesh index (`u8`)." },
+]
+
+[structs.TreeLayer]
+doc = "Map tree rendering layer (`pdxmap_treelayer`)."
+fields = [
+  { offset = 0x50, name = "meshes", kind = "addr", doc = "Inline array of `PdxMeshType*` pointers." },
 ]
 
 [structs.LocalisationValue]

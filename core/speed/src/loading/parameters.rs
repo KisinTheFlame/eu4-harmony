@@ -21,8 +21,10 @@
 //! is. It is the speed-up `script-parameters` (`crate::speed`): checked, the
 //! game's function makes the text too and the two are compared; left to
 //! the game, nothing is installed.
+use eu4_harmony_core_native::containers::{ARRAY_COUNT, ARRAY_DATA};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::mid_hook::Replace;
+use eu4_harmony_core_native::objects::{ScriptArgument, ScriptParameter};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -30,16 +32,16 @@ use std::cell::RefCell;
 /// `0xdb1800(definition, text, arguments, parameters)`.
 const SUBSTITUTE: usize = 0xdb1800;
 /// A list of the game's kind: its items and their count (i32).
-const ITEMS: usize = 0x08;
-const COUNT: usize = 0x14;
+const ITEMS: usize = ARRAY_DATA;
+const COUNT: usize = ARRAY_COUNT;
 /// A parameter found in the text: its name (a `std::string`), where its
 /// first `$` is and one past its second (i32 each).
-const PARAMETER: usize = 0x28;
-const START: usize = 0x20;
-const END: usize = 0x24;
+const PARAMETER: usize = ScriptParameter::SIZE;
+const START: usize = ScriptParameter::START;
+const END: usize = ScriptParameter::END;
 /// An argument of the use: its name and its value (`std::string`s).
-const ARGUMENT: usize = 0x40;
-const VALUE: usize = 0x20;
+const ARGUMENT: usize = ScriptArgument::SIZE;
+const VALUE: usize = ScriptArgument::VALUE;
 
 type Substitute = unsafe extern "C" fn(usize, usize, usize, usize);
 

@@ -45,12 +45,12 @@ const REBUILD_AFTER_RESET: usize = 0x93d160;
 const MODIFIERS_INIT: usize = 0x939ef0;
 
 /// Offset of `CCountryModifiers` inside `CCountryCachedData` (`country + 0x28c0`).
-const CACHED_DATA_MODS: usize = 8;
+const CACHED_DATA_MODS: usize = CountryCachedData::MODIFIERS;
 /// Fields inside `CCountryModifiers` (`country + 0x28c8`).
 const MODS_MAIN_BY_MODIFIER: usize = CountryModifiers::OWN + ModifierSet::BY_MODIFIER;
 #[cfg(test)]
 const MODS_MAIN_ADDED: usize = CountryModifiers::OWN + ModifierSet::ADDED;
-const MODS_OWNER: usize = 0x6df0;
+const MODS_OWNER: usize = CountryModifiers::OWNER;
 
 static MODIFIERS_INIT_AT: AtomicUsize = AtomicUsize::new(0);
 

@@ -113,3 +113,101 @@ fields = [
   { offset = 0x27c, name = "camera_tilt", type = "f32", doc = "Camera tilt factor (`f32`)." },
   { offset = 0x289, name = "cloud_autosave", type = "bool", doc = "Nonzero when autosaves target Steam Cloud." },
 ]
+
+[structs.StaticLogger]
+doc = "Static logger instance returned by `STATIC_LOGGER_INIT`."
+fields = [
+  { offset = 0x38, name = "active_flags", type = "u8", doc = "Active logging flags byte (`u8`)." },
+]
+
+[structs.LoggerTable]
+doc = "Global logger hash table (`[0x2349598]`)."
+fields = [
+  { offset = 0x04, name = "buckets", type = "u32", doc = "Bucket count (`u32`)." },
+  { offset = 0x08, name = "table", type = "usize", doc = "Backing bucket array pointer." },
+]
+
+[structs.DlcManager]
+doc = "Global DLC manager (`CDLCManager`)."
+fields = [
+  { offset = 0x08, name = "store", type = "usize", doc = "Store backend pointer ([`StoreBackend`])." },
+  { offset = 0xc0, name = "tree_head", type = "usize", doc = "Head of `std::map<std::string, CDLC>` tree." },
+]
+
+[structs.DlcMapNode]
+doc = "One `std::_Tree_node<pair<std::string, CDLC>>` in [`DlcManager::TREE_HEAD`]."
+fields = [
+  { offset = 0x40, name = "dlc", kind = "sub", type = "Dlc", doc = "Embedded [`Dlc`] payload." },
+  { offset = 0x370, name = "exempt", type = "bool", ghidra_omit = true, doc = "Nonzero when this DLC is exempt from verification (`Dlc + 0x330`)." },
+]
+
+[structs.Dlc]
+doc = "One DLC descriptor (`CDLC`, embedded at [`DlcMapNode::DLC`])."
+size = 0x340
+fields = [
+  { offset = 0xd0, name = "archive_path", kind = "sub", type = "NativeString", doc = "DLC archive path (`std::string`)." },
+  { offset = 0x140, name = "checksum", kind = "sub", type = "NativeString", doc = "Expected DLC checksum (`std::string`)." },
+  { offset = 0x2b0, name = "store_kind", type = "i32", doc = "Store distribution kind (`i32`)." },
+]
+
+[vtables.StoreBackend]
+doc = "Store backend interface vtable (`DlcManager::STORE`)."
+slots = [
+  { offset = 0xa8, name = "find_item_by_id", doc = "Vtable offset looking up a store item by numeric ID.", sig = "StoreItem*(StoreBackend* self, i32 id)" },
+]
+
+[structs.StoreBackend]
+doc = "Store backend object (`DlcManager::STORE`)."
+vtable = "StoreBackend"
+fields = []
+
+[vtables.StoreItem]
+doc = "Store item interface vtable returned by [`StoreBackend::FIND_ITEM_BY_ID`]."
+slots = [
+  { offset = 0x20, name = "is_owned", doc = "Vtable offset answering whether the store item is owned.", sig = "bool(StoreItem* self)" },
+]
+
+[structs.StoreItem]
+doc = "Store item object returned by [`StoreBackend::FIND_ITEM_BY_ID`]."
+vtable = "StoreItem"
+fields = []
+
+[structs.PhysfsStat]
+doc = "PhysFS `PHYSFS_Stat` metadata record."
+fields = [
+  { offset = 0x20, name = "file_type", kind = "mut", type = "u32", doc = "`PHYSFS_FileType` enum (`u32`)." },
+]
+
+[vtables.PhysfsArchiver]
+rva = "0x1c1d7a0"
+doc = "PhysFS `PHYSFS_Archiver` function table (folder archiver)."
+slots = [
+  { offset = 0x68, name = "stat", doc = "Function-table offset of `stat`.", sig = "i32(void* opaque, const char* path, PhysfsStat* stat)", rva = "0x1a07080" },
+]
+
+[structs.PhysfsArchiver]
+doc = "PhysFS archiver descriptor (`PHYSFS_Archiver`)."
+vtable = "PhysfsArchiver"
+fields = []
+
+[structs.PhysfsFileHandle]
+doc = "PhysFS internal `FileHandle` open-file node."
+fields = [
+  { offset = 0x38, name = "next_open", kind = "mut", type = "usize", doc = "Next node in PhysFS's open-files linked list." },
+]
+
+[structs.PhysfsZipEntry]
+doc = "PhysFS internal `ZIPentry` record."
+fields = [
+  { offset = 0x30, name = "state", type = "u32", doc = "Zip entry resolution state (`u32`)." },
+]
+
+[structs.SoundAsset]
+doc = "Streamed music sound sub-object (`CSound`, at `music + 0x10`)."
+fields = [
+  { offset = 0x40, name = "name", kind = "addr", doc = "Inline NUL-terminated sound filename buffer." },
+  { offset = 0xc8, name = "samples", kind = "mut", type = "u64", doc = "Decoded sample count (`u64`)." },
+  { offset = 0xd0, name = "nanoseconds", kind = "mut", type = "u64", doc = "Track duration in nanoseconds (`u64`)." },
+  { offset = 0xd8, name = "channels", kind = "mut", type = "u32", doc = "Audio channel count (`u32`)." },
+  { offset = 0xdc, name = "rate", kind = "mut", type = "u32", doc = "Audio sample rate in Hz (`u32`)." },
+]

@@ -45,6 +45,18 @@ native_object! {
 }
 
 native_object! {
+    /// Per-thread AI threat evaluator returned by `0x178530`.
+    pub struct AiThreatEval {}
+}
+
+impl AiThreatEval {
+    /// Vtable offset evaluating unit strength.
+    pub const STRENGTH_EVAL: usize = 0x08;
+    /// Vtable offset evaluating province threat.
+    pub const PROV_THREAT: usize = 0x10;
+}
+
+native_object! {
     /// Static definition of a celestial decree (`common/decrees`).
     pub struct CelestialDecree {
         /// Decree script key (`std::string`).
@@ -539,6 +551,39 @@ native_object! {
 }
 
 native_object! {
+    /// One per-province threat vector (`0x18` bytes, `std::vector<ThreatEntry>`) in [`ThreatMap`].
+    pub struct ThreatBucket (size = 0x18) {}
+}
+
+native_object! {
+    /// One unit threat entry (`0x10` bytes) inside a [`ThreatBucket`].
+    pub struct ThreatEntry (size = 0x10) {
+        /// Arrival days (`i16`).
+        days: i16 @ 0x00,
+        /// Hop distance (`u8`).
+        dist: u8 @ 0x02,
+        /// Generation stamp (`u8`).
+        stamp: u8 @ 0x03,
+    }
+}
+
+native_object! {
+    /// Global AI threat map (`0x242ba00`).
+    pub struct ThreatMap {
+        /// Per-province land threat buckets (`std::vector<ThreatBucket>`).
+        sub land: StructVec<ThreatBucket> @ 0x00,
+        /// Per-province naval threat buckets (`std::vector<ThreatBucket>`).
+        sub naval: StructVec<ThreatBucket> @ 0x18,
+        /// Embedded `std::unordered_map` of unit stamps.
+        addr stamps @ 0x30,
+        /// Date of last threat map rebuild (`i32`).
+        date: i32 @ 0x70,
+        /// Nonzero once initialized.
+        initialized: bool @ 0x74,
+    }
+}
+
+native_object! {
     /// Campaign timeline replay controller (`CTimeline`).
     pub struct Timeline {
         /// Timeline playback speed (`f32`).
@@ -623,6 +668,10 @@ native_object! {
         countries: usize @ 0x1d08,
         /// Number of active countries in [`Self::COUNTRIES`] (`i32`).
         countries_count: i32 @ 0x1d14,
+        /// Active country tags array (`Tag*` data of `CArray` at `+0x1d18`).
+        active_tags: usize @ 0x1d20,
+        /// Number of active tags in [`Self::ACTIVE_TAGS`] (`i32`).
+        active_tags_count: i32 @ 0x1d2c,
         /// Per-country human-player flags (`std::vector<i32>`, indexed by country tag index).
         sub humans: ValVec<i32> @ 0x1d48,
         /// Date of the player's last alliance-family offer (`i32`).
@@ -635,6 +684,8 @@ native_object! {
         mut peace_offer_from: Tag @ 0x1da0,
         /// Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`).
         date: i32 @ 0x1dd0,
+        /// Previous day's game date (`i32`).
+        prev_date: i32 @ 0x1dd4,
         /// Nonzero once the player chose to play past [`crate::objects::campaign::globals::END_DATE`].
         mut play_on: bool @ 0x1dd8,
         /// Campaign start date (`i32`).
@@ -685,13 +736,22 @@ native_object! {
         mut multiplayer: i32 @ 0x747c,
         /// Nonzero when ironman saves to Steam Cloud rather than local disk.
         mut cloud_ironman: bool @ 0x7481,
+        /// Nonzero when AI strategy daily updates are skipped.
+        skip_ai_strategy: bool @ 0x7483,
         /// Nonzero once an active in-game session is running (checked by `CEventWindow` and `CWorld::DailyUpdate`).
         active_game: bool @ 0x7484,
         /// Nonzero while `CWorld::Clear` (`0x74a260`) is clearing the world.
         mut clearing: bool @ 0x7485,
+        /// Active save-loader pointer (`0` outside save loading).
+        save_loader: usize @ 0x74c8,
         /// Nonzero when the game allows an observer with no country to run time.
         observer_runs_time: bool @ 0x74dc,
         /// Nonzero while world message dispatch is active.
         messages_active: bool @ 0x74e0,
     }
+}
+
+impl World {
+    /// Vtable offset returning the active country count.
+    pub const COUNTRY_COUNT: usize = 0x40;
 }

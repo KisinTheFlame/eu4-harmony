@@ -23,7 +23,7 @@
 use eu4_harmony_core_native::game_heap;
 use eu4_harmony_core_native::objects::{
     campaign::{functions::IS_PRIMITIVE as COUNTRY_IS_PRIMITIVE, globals::SPECIAL_COUNTRIES, tag},
-    Country, CountryManager, Province, Religion, TechGroup, World,
+    Country, CountryManager, Province, ProvinceDiscoveryPending, Religion, TechGroup, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -36,19 +36,19 @@ const DISCOVERY_COLLECT: usize = 0x9d56a0;
 const DISCOVERY_APPLY: usize = 0xa0b2c0;
 const PENDING_GROW: usize = 0xa32660;
 
-const WORLD_ACTIVE_TAGS: usize = 0x1d20;
-const WORLD_ACTIVE_TAGS_COUNT: usize = 0x1d2c;
+const WORLD_ACTIVE_TAGS: usize = World::ACTIVE_TAGS;
+const WORLD_ACTIVE_TAGS_COUNT: usize = World::ACTIVE_TAGS_COUNT;
 
 const TECH_SPREAD_YEARS: usize = 0x233f5c4;
 const REL_SPREAD_YEARS: usize = 0x233f5c8;
 const HOURS_PER_YEAR: i32 = 0x2238;
 
-const PROV_TECH_DATES: usize = 0x5a8;
-const PROV_REL_DATES: usize = 0x5c0;
+const PROV_TECH_DATES: usize = Province::TECH_DATES;
+const PROV_REL_DATES: usize = Province::REL_DATES;
 
-const PENDING_DATA: usize = 0x10;
-const PENDING_CAP: usize = 0x18;
-const PENDING_COUNT: usize = 0x1c;
+const PENDING_DATA: usize = ProvinceDiscoveryPending::DATA;
+const PENDING_CAP: usize = ProvinceDiscoveryPending::CAP;
+const PENDING_COUNT: usize = ProvinceDiscoveryPending::COUNT;
 const PENDING_RECORD_SIZE: usize = 10;
 
 type CollectFn = unsafe extern "C" fn(usize);

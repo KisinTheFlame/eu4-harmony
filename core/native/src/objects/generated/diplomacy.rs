@@ -244,6 +244,26 @@ native_object! {
 }
 
 native_object! {
+    /// One entry in [`ScriptedDiploTable`].
+    pub struct ScriptedDiploEntry {
+        /// Action token ID (`i32`).
+        token: i32 @ 0x30,
+        /// Condition trigger pointers (`std::vector`).
+        sub triggers: ValVec<usize> @ 0x38,
+        /// Action effect pointers (`std::vector`).
+        sub effects: ValVec<usize> @ 0x98,
+    }
+}
+
+native_object! {
+    /// Global scripted diplomatic actions table (`[0x242bba0]`).
+    pub struct ScriptedDiploTable {
+        /// Nonzero once the scripted diplomatic actions table is populated.
+        ready: bool @ 0x18,
+    }
+}
+
+native_object! {
     /// A scripted peace treaty definition (`po_*`).
     pub struct ScriptedTreaty {
         /// Script key (`std::string`).

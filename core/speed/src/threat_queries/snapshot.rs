@@ -5,6 +5,7 @@ use super::tables::{
     date_to_day, in_checked_compare, schedule_priority, LiveIdTable, PtrIndexTable, SharedBoolCache, SharedI32Cache, DATE_PLUS_100_DAYS_HOURS, POW_TABLE,
 };
 use crate::hazard::HazardSnapshot;
+use eu4_harmony_core_native::containers::{ARRAY_COUNT, ARRAY_DATA};
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::objects::{
     army_rva::FIND_ID,
@@ -13,7 +14,7 @@ use eu4_harmony_core_native::objects::{
         globals::{SPECIAL_COUNTRIES, ZERO_STRENGTH_CONST},
         list::COUNT as LIST_COUNT,
     },
-    Country, CountryManager, CountryTable, Province, ProvinceGeometry, Unit, World,
+    AiKing, AiThreatEval, Country, CountryManager, CountryTable, Province, ProvinceGeometry, Terrain, ThreatBucket, ThreatEntry, ThreatMap, Unit, World,
 };
 use std::sync::{
     atomic::{AtomicI64, AtomicU64, AtomicU8, AtomicUsize, Ordering},
@@ -22,11 +23,11 @@ use std::sync::{
 
 /// Global threat map updated by `0x1950e0` immediately before `0x77d8a0`.
 pub(super) const THREAT_MAP: usize = 0x242ba00;
-pub(super) const THREAT_MAP_LAND: usize = 0x00;
-pub(super) const THREAT_MAP_NAVAL: usize = 0x18;
-pub(super) const THREAT_MAP_STAMPS: usize = 0x30;
-pub(super) const THREAT_MAP_DATE: usize = 0x70;
-pub(super) const THREAT_MAP_INITIALIZED: usize = 0x74;
+pub(super) const THREAT_MAP_LAND: usize = ThreatMap::LAND;
+pub(super) const THREAT_MAP_NAVAL: usize = ThreatMap::NAVAL;
+pub(super) const THREAT_MAP_STAMPS: usize = ThreatMap::STAMPS;
+pub(super) const THREAT_MAP_DATE: usize = ThreatMap::DATE;
+pub(super) const THREAT_MAP_INITIALIZED: usize = ThreatMap::INITIALIZED;
 /// Virtual strength evaluator (`0x177df0`, vtable slot `+8` of `param_5[2]`).
 pub(super) const STRENGTH_EVAL_FN: usize = 0x177df0;
 /// Virtual province garrison threat evaluator (`0x1780e0`, vtable slot `+0x10` of `0x178530()`).
@@ -39,20 +40,20 @@ pub(super) const DATE_DAY_OF_YEAR_FN: usize = 0xcfe10;
 /// Pure exiled-unit helper called inside `0xd45250` / `0x1a2280`.
 pub(super) const UNIT_IS_EXILED_FN: usize = 0x99ca0;
 
-pub(super) const UNIT_AS_ARMY_SLOT: usize = 0x60;
-pub(super) const UNIT_IS_ARMY_SLOT: usize = 0x80;
-pub(super) const UNIT_IS_FLEET_SLOT: usize = 0x88;
-pub(super) const UNIT_IS_HIRED_SLOT: usize = 0x90;
-pub(super) const AI_STAGE_LIST_DATA: usize = 0x08;
-pub(super) const AI_STAGE_LIST_COUNT: usize = 0x14;
-pub(super) const AI_COUNTRY_TAG: usize = 0x20;
-pub(super) const AI_EMA_TIME: usize = 0x88;
-pub(super) const TERRAIN_INLAND_SEA: usize = 0x109;
+pub(super) const UNIT_AS_ARMY_SLOT: usize = Unit::AS_ARMY;
+pub(super) const UNIT_IS_ARMY_SLOT: usize = Unit::IS_ARMY;
+pub(super) const UNIT_IS_FLEET_SLOT: usize = Unit::IS_FLEET;
+pub(super) const UNIT_IS_HIRED_SLOT: usize = Unit::IS_HIRED;
+pub(super) const AI_STAGE_LIST_DATA: usize = ARRAY_DATA;
+pub(super) const AI_STAGE_LIST_COUNT: usize = ARRAY_COUNT;
+pub(super) const AI_COUNTRY_TAG: usize = AiKing::TAG;
+pub(super) const AI_EMA_TIME: usize = AiKing::EMA_TIME;
+pub(super) const TERRAIN_INLAND_SEA: usize = Terrain::INLAND_SEA;
 pub(super) const WORLD_PROVINCES_END: usize = World::PROVINCES + 8;
-pub(super) const PROV_THREAT_VTABLE_SLOT: usize = 0x10;
+pub(super) const PROV_THREAT_VTABLE_SLOT: usize = AiThreatEval::PROV_THREAT;
 
-pub(super) const BUCKET_STRIDE: usize = 0x18;
-const RAW_ENTRY_STRIDE: usize = 0x10;
+pub(super) const BUCKET_STRIDE: usize = ThreatBucket::SIZE;
+const RAW_ENTRY_STRIDE: usize = ThreatEntry::SIZE;
 pub(super) const MORALE_UNSET: i64 = i64::MIN;
 pub(super) const PROV_THREAT_UNSET: i64 = i64::MIN;
 pub(super) const FORT_ZOC_UNSET: usize = usize::MAX;

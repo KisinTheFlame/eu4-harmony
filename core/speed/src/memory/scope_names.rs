@@ -18,6 +18,7 @@
 //! mods, each distinct resolved value maps to its own stable, process-lifetime
 //! slab slot.
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{ScopeEffect, ScopeName, ScopeTrigger};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::collections::HashMap;
@@ -26,13 +27,13 @@ use std::sync::{LazyLock, Mutex};
 use super::{TOKEN_QUOTED_OFFSET, TOKEN_TEXT_CAP, TOKEN_TEXT_OFFSET};
 
 /// Size of `CScopeName` in bytes (`CToken` 0x208 + 16 B resolved tail).
-const SCOPE_NAME_SIZE: usize = 0x218;
+const SCOPE_NAME_SIZE: usize = ScopeName::SIZE;
 /// Offset of the 16-byte resolved metadata tail inside `CScopeName`.
-const RESOLVED_TAIL_OFFSET: usize = 0x208;
+const RESOLVED_TAIL_OFFSET: usize = ScopeName::RESOLVED_TAIL;
 /// Offset of `CScopeName*` inside `CScopeEffect`.
-const EFFECT_SCOPE_NAME_OFFSET: usize = 0x38;
+const EFFECT_SCOPE_NAME_OFFSET: usize = ScopeEffect::SCOPE_NAME;
 /// Offset of `CScopeName*` inside `CScopeTrigger`.
-const TRIGGER_SCOPE_NAME_OFFSET: usize = 0x68;
+const TRIGGER_SCOPE_NAME_OFFSET: usize = ScopeTrigger::SCOPE_NAME;
 
 /// `CScopeName::CScopeName(CScopeName*, const CToken*)`.
 const SCOPE_NAME_CTOR: usize = 0x6fda10;

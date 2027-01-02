@@ -91,6 +91,24 @@ impl MemoryStream {
 }
 
 native_object! {
+    /// An `on_actions` dispatch entry (`COnAction`).
+    pub struct OnAction {}
+}
+
+impl OnAction {
+    /// Vtable offset answering whether this on_action has registered events/effects.
+    pub const HAS_WORK: usize = 0x40;
+}
+
+native_object! {
+    /// Save file loader descriptor (`CSaveGame`).
+    pub struct SaveDescription {
+        /// Nonzero when the save archive is ZIP-compressed.
+        zipped: bool @ 0x28,
+    }
+}
+
+native_object! {
     /// Save/command block reader (`CReader`, `0x6a8` bytes).
     pub struct SaveReader (size = 0x6a8) {
         /// Tokenizer reading tokens from the stream ([`TextLexer`]).
@@ -103,6 +121,16 @@ native_object! {
 }
 
 native_object! {
+    /// Static value-writer wrapper (`0x20` bytes, `0x2458bf0` / `0x2458e80`).
+    pub struct SaveValueHolder (size = 0x20) {
+        /// Wrapped value pointer/scalar.
+        mut value: usize @ 0x10,
+        /// Trailing flag byte (`u8`).
+        mut byte_flag: u8 @ 0x18,
+    }
+}
+
+native_object! {
     /// Save/command block writer (`CWriter`, `0x20` bytes, vtable `commands_rva::WRITER_VTABLE`).
     pub struct SaveWriter (size = 0x20) {
         /// Current nested block depth (`i32`).
@@ -111,6 +139,28 @@ native_object! {
         mut stream: usize @ 0x10,
         /// Nonzero when writing binary token format.
         mut binary: bool @ 0x18,
+    }
+}
+
+native_object! {
+    /// MSVC `std::unordered_map` / `std::unordered_set` header layout.
+    pub struct StdUnorderedMap (size = 0x40) {
+        /// Sentinel node pointer of the backing `_List`.
+        sentinel: usize @ 0x08,
+        /// Number of elements (`usize`).
+        count: usize @ 0x10,
+        /// Bucket pointer vector begin.
+        buckets: usize @ 0x18,
+    }
+}
+
+native_object! {
+    /// MSVC `std::_List_node<pair<const std::string, T*>>` node.
+    pub struct StringPtrMapNode {
+        /// Entry key (`std::string`).
+        sub key: NativeString @ 0x10,
+        /// Entry value pointer.
+        value: usize @ 0x30,
     }
 }
 
@@ -186,5 +236,45 @@ native_object! {
         addr map @ 0x10,
         /// List head pointer of the underlying `unordered_map`.
         head: usize @ 0x18,
+    }
+}
+
+native_object! {
+    /// One parsed ZIP central-directory entry in [`ZipReader::ENTRIES`].
+    pub struct ZipCentralEntry {
+        /// Version needed to extract (`u16`).
+        version: u16 @ 0x06,
+        /// General purpose bit flags (`u16`).
+        flags: u16 @ 0x08,
+        /// Compression method (`u16`).
+        method: u16 @ 0x0a,
+        /// DOS modification time (`u16`).
+        time: u16 @ 0x0c,
+        /// DOS modification date (`u16`).
+        date: u16 @ 0x0e,
+        /// CRC-32 checksum (`u32`).
+        crc: u32 @ 0x10,
+        /// Compressed size (`u32`).
+        packed: u32 @ 0x14,
+        /// Uncompressed size (`u32`).
+        unpacked: u32 @ 0x18,
+        /// Filename byte length (`u16`).
+        name_len: u16 @ 0x1c,
+        /// Offset of local file header (`u32`).
+        local_offset: u32 @ 0x2a,
+        /// Filename string pointer.
+        name_ptr: usize @ 0x30,
+    }
+}
+
+native_object! {
+    /// Engine ZIP archive reader (`CZipReader`).
+    pub struct ZipReader {
+        /// Backing source stream pointer.
+        source_stream: usize @ 0x00,
+        /// Central directory [`ZipCentralEntry`] array pointer.
+        entries: usize @ 0x10,
+        /// Number of central directory entries (`u16`).
+        entry_count: u16 @ 0x32,
     }
 }

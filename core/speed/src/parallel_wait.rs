@@ -15,6 +15,7 @@
 //! completion callback finishes) keeps short work sets free of kernel waits
 //! while yielding the CPU cleanly during straggler tails, independent of
 //! `drawing-thread`.
+use eu4_harmony_core_native::objects::ParallelWorkSet;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::sync::{
@@ -40,11 +41,11 @@ const WORKER_CB_DONE_SITE: usize = 0x17a2e6;
 const WORKER_CB_DONE_RESUME: usize = 0x17a2f4;
 
 /// Offsets inside the `0xc0`-byte parallel work-set implementation allocated by `0x17a070`.
-const WORK_CALLBACK: usize = 0x38;
-const WORK_DONE_COUNT_PTR: usize = 0x48;
-const WORK_EXHAUSTED: usize = 0x50;
-const WORK_CALLBACK_DONE_PTR: usize = 0x58;
-const WORK_END_IDX: usize = 0xa8;
+const WORK_CALLBACK: usize = ParallelWorkSet::CALLBACK;
+const WORK_DONE_COUNT_PTR: usize = ParallelWorkSet::DONE_COUNT_PTR;
+const WORK_EXHAUSTED: usize = ParallelWorkSet::EXHAUSTED;
+const WORK_CALLBACK_DONE_PTR: usize = ParallelWorkSet::CALLBACK_DONE_PTR;
+const WORK_END_IDX: usize = ParallelWorkSet::END_IDX;
 
 /// Brief spin count (~5-15 us depending on CPU `PAUSE` latency) before parking
 /// on the condition variable, avoiding OS sleep overhead on tiny work sets.

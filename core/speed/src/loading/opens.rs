@@ -23,6 +23,7 @@
 //! The files opened, what is read from them and what each lookup answers stay
 //! as they were.
 use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::objects::{PhysfsFileHandle, PhysfsZipEntry};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::{Cell, UnsafeCell};
@@ -60,7 +61,7 @@ const READ_LINKS: usize = 0x19f80cb;
 const READ_RELEASES: usize = 0x19f80dd;
 const READ_RELEASED: usize = 0x19f80e9;
 const OPEN_FILES: usize = 0x23391f8;
-const NEXT_OPEN: usize = 0x38;
+const NEXT_OPEN: usize = PhysfsFileHandle::NEXT_OPEN;
 /// The lookup under `PHYSFS_exists` and `PHYSFS_getRealDir`: the search
 /// path's entry that has a file.
 const FIND: usize = 0x19fad70;
@@ -85,7 +86,7 @@ const TREE_FOUND: usize = 0x19f93a1;
 /// once read and 4 for a folder, which it answers at once.
 const ENTRY_READ: usize = 0x1a0b420;
 const ENTRY_STATES: usize = 0x1a0b441;
-const ENTRY_STATE: usize = 0x30;
+const ENTRY_STATE: usize = PhysfsZipEntry::STATE;
 const ENTRY_READ_DONE: u32 = 3;
 const ENTRY_FOLDER: u32 = 4;
 

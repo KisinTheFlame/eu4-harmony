@@ -191,6 +191,71 @@ fields = [
   { offset = 0x30, name = "value", type = "i32", doc = "Fixed-point thousandths variable value (`i32`)." },
 ]
 
+[structs.StdUnorderedMap]
+doc = "MSVC `std::unordered_map` / `std::unordered_set` header layout."
+size = 0x40
+fields = [
+  { offset = 0x08, name = "sentinel", type = "usize", doc = "Sentinel node pointer of the backing `_List`." },
+  { offset = 0x10, name = "count", type = "usize", doc = "Number of elements (`usize`)." },
+  { offset = 0x18, name = "buckets", type = "usize", doc = "Bucket pointer vector begin." },
+]
+
+[structs.StringPtrMapNode]
+doc = "MSVC `std::_List_node<pair<const std::string, T*>>` node."
+fields = [
+  { offset = 0x10, name = "key", kind = "sub", type = "NativeString", doc = "Entry key (`std::string`)." },
+  { offset = 0x30, name = "value", type = "usize", doc = "Entry value pointer." },
+]
+
+[structs.SaveDescription]
+doc = "Save file loader descriptor (`CSaveGame`)."
+fields = [
+  { offset = 0x28, name = "zipped", type = "bool", doc = "Nonzero when the save archive is ZIP-compressed." },
+]
+
+[structs.SaveValueHolder]
+doc = "Static value-writer wrapper (`0x20` bytes, `0x2458bf0` / `0x2458e80`)."
+size = 0x20
+fields = [
+  { offset = 0x10, name = "value", kind = "mut", type = "usize", doc = "Wrapped value pointer/scalar." },
+  { offset = 0x18, name = "byte_flag", kind = "mut", type = "u8", doc = "Trailing flag byte (`u8`)." },
+]
+
+[structs.ZipReader]
+doc = "Engine ZIP archive reader (`CZipReader`)."
+fields = [
+  { offset = 0x00, name = "source_stream", type = "usize", doc = "Backing source stream pointer." },
+  { offset = 0x10, name = "entries", type = "usize", doc = "Central directory [`ZipCentralEntry`] array pointer." },
+  { offset = 0x32, name = "entry_count", type = "u16", doc = "Number of central directory entries (`u16`)." },
+]
+
+[structs.ZipCentralEntry]
+doc = "One parsed ZIP central-directory entry in [`ZipReader::ENTRIES`]."
+fields = [
+  { offset = 0x06, name = "version", type = "u16", doc = "Version needed to extract (`u16`)." },
+  { offset = 0x08, name = "flags", type = "u16", doc = "General purpose bit flags (`u16`)." },
+  { offset = 0x0a, name = "method", type = "u16", doc = "Compression method (`u16`)." },
+  { offset = 0x0c, name = "time", type = "u16", doc = "DOS modification time (`u16`)." },
+  { offset = 0x0e, name = "date", type = "u16", doc = "DOS modification date (`u16`)." },
+  { offset = 0x10, name = "crc", type = "u32", doc = "CRC-32 checksum (`u32`)." },
+  { offset = 0x14, name = "packed", type = "u32", doc = "Compressed size (`u32`)." },
+  { offset = 0x18, name = "unpacked", type = "u32", doc = "Uncompressed size (`u32`)." },
+  { offset = 0x1c, name = "name_len", type = "u16", doc = "Filename byte length (`u16`)." },
+  { offset = 0x2a, name = "local_offset", type = "u32", doc = "Offset of local file header (`u32`)." },
+  { offset = 0x30, name = "name_ptr", type = "usize", doc = "Filename string pointer." },
+]
+
+[vtables.OnAction]
+doc = "COnAction virtual dispatch table."
+slots = [
+  { offset = 0x40, name = "has_work", doc = "Vtable offset answering whether this on_action has registered events/effects.", sig = "bool(OnAction* self)" },
+]
+
+[structs.OnAction]
+doc = "An `on_actions` dispatch entry (`COnAction`)."
+vtable = "OnAction"
+fields = []
+
 [structs.FileStream]
 doc = "File-backed stream (`CFileStream`, vtable `MemoryStream::FILE_VTABLE`)."
 vtable = "FileStream"

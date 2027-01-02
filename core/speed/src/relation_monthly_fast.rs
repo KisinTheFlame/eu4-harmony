@@ -29,7 +29,8 @@
 //! decay timer verification, and full identity-map verification).
 use crate::campaign_cache::{tag_idx, verify_or_cache_identity_relations, WorldEpoch};
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Country, CountryDiplomacy, CountryRelation, StructVec, World};
+use eu4_harmony_core_native::containers::{ARRAY_COUNT, ARRAY_DATA, ARRAY_SIZE};
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Country, CountryDiplomacy, CountryRelation, DiplomaticRelation, StructVec, World};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,29 +45,29 @@ const DECAY_TIMER_FN: usize = 0xa67550;
 const OPINION_LIST_FN: usize = 0xa70000;
 const START_DATE: usize = 0x1fd13c4;
 
-const WORLD_PREV_DATE: usize = World::DATE + 4;
+const WORLD_PREV_DATE: usize = World::PREV_DATE;
 
 /// `CCountryDiplomacy` offsets (`country + 0x14f8`).
-const DIPLO_RELATIONS_BEGIN: usize = 0x18;
-const DIPLO_RELATIONS_END: usize = 0x20;
-const DIPLO_ACTIONS_ARRAY: usize = 0x38;
-const DIPLO_ACTION_ITEM_DATA: usize = 0x08;
-const DIPLO_ACTION_ITEM_COUNT: usize = 0x14;
-const DIPLO_ACTION_ITEM_SIZE: usize = 0x18;
-const DIPLO_ACTION_OBJ_TARGET: usize = 0x18;
+const DIPLO_RELATIONS_BEGIN: usize = CountryDiplomacy::RELATIONS;
+const DIPLO_RELATIONS_END: usize = CountryDiplomacy::RELATIONS + 8;
+const DIPLO_ACTIONS_ARRAY: usize = CountryDiplomacy::ACTIONS_ARRAY;
+const DIPLO_ACTION_ITEM_DATA: usize = ARRAY_DATA;
+const DIPLO_ACTION_ITEM_COUNT: usize = ARRAY_COUNT;
+const DIPLO_ACTION_ITEM_SIZE: usize = ARRAY_SIZE;
+const DIPLO_ACTION_OBJ_TARGET: usize = DiplomaticRelation::RECIPIENT;
 
-const DIPLO_OPINIONS: usize = 0x308;
-const DIPLO_OPINIONS_ITEMS: usize = 0x314;
-const DIPLO_OPINIONS_SIZE: usize = 0x18;
-const DIPLO_OPINIONS_COUNT: usize = 0x14;
+const DIPLO_OPINIONS: usize = CountryDiplomacy::OPINIONS;
+const DIPLO_OPINIONS_ITEMS: usize = CountryDiplomacy::OPINIONS_ITEMS;
+const DIPLO_OPINIONS_SIZE: usize = ARRAY_SIZE;
+const DIPLO_OPINIONS_COUNT: usize = ARRAY_COUNT;
 
 /// `CRelation` field offsets (`0x48` bytes per slot).
-const REL_DECAY_TIMER: usize = 0x18;
-const REL_TRUCE_BONUS: usize = 0x24;
-const REL_TRUCE_DATE: usize = 0x34;
-const REL_TRUCE_REASON: usize = 0x44;
-const REL_FLAGS_45: usize = 0x45;
-const REL_FLAGS_46: usize = 0x46;
+const REL_DECAY_TIMER: usize = CountryRelation::DECAY_TIMER;
+const REL_TRUCE_BONUS: usize = CountryRelation::TRUCE_BONUS;
+const REL_TRUCE_DATE: usize = CountryRelation::TRUCE_DATE;
+const REL_TRUCE_REASON: usize = CountryRelation::TRUCE_REASON;
+const REL_FLAGS_45: usize = CountryRelation::FLAGS;
+const REL_FLAGS_46: usize = CountryRelation::FLAGS_46;
 
 type UpdateDiploActionsFn = unsafe extern "C" fn(usize);
 type CalcTruceExpiryFn = unsafe extern "C" fn(*mut i32, *const i32, i32) -> *mut i32;

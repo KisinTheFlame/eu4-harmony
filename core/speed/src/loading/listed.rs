@@ -24,6 +24,7 @@
 //! lets go of its ancestor folders' listings before the call returns.
 use super::folder::{lowered_relative, DirectoryCache, Kind};
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{PhysfsArchiver, PhysfsStat};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::collections::HashMap;
@@ -41,7 +42,7 @@ use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED
 /// The folder archive's table of functions; its stat (`root, path, &stat ->
 /// found`), at `+0x68`.
 const FOLDER_ARCHIVE: usize = 0x1c1d7a0;
-const ARCHIVE_STAT: usize = 0x68;
+const ARCHIVE_STAT: usize = PhysfsArchiver::STAT;
 const FOLDER_STAT: usize = 0x1a07080;
 /// The path's check (`0x19fb700`) asks the entry (`r15`: its root at `+0`,
 /// its archive at `+0x18`) about the path so far (`rsi`), into its stat at
@@ -53,7 +54,7 @@ const CHECK_ASKED: usize = 0x19fb7f8;
 /// into its stat at `[rbp + 8]`, of which it reads nothing.
 const FIND_ASKS: usize = 0x19fae6e;
 const FIND_ASKED: usize = 0x19fae80;
-const STAT_TYPE: usize = 0x20;
+const STAT_TYPE: usize = PhysfsStat::FILE_TYPE;
 const TYPE_FILE: u32 = 0;
 const TYPE_FOLDER: u32 = 1;
 /// The game's writes through PhysFS: an open to write or append (`path,

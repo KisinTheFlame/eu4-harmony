@@ -31,7 +31,7 @@ use eu4_harmony_core_native::objects::{
         functions::{COUNTRY_ARMY_STRENGTH as CALC_STRENGTH_93C790, STATIC_LOGGER_INIT},
         globals::{RANDOM_FORBIDDEN, SPECIAL_COUNTRIES},
     },
-    CountryManager, World,
+    AiStrategy, Country, CountryManager, StaticLogger, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -68,24 +68,24 @@ const POST_1802C0: usize = 0x1802c0;
 
 const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
 
-const WORLD_SKIP_AI_STRATEGY: usize = 0x7483;
+const WORLD_SKIP_AI_STRATEGY: usize = World::SKIP_AI_STRATEGY;
 
-const COUNTRY_STRATEGY: usize = 0x3d8;
-const COUNTRY_STRATEGY_DIRTY: usize = 0x2889;
-const COUNTRY_CACHED_STRENGTH: usize = 0x96c0;
+const COUNTRY_STRATEGY: usize = Country::STRATEGY;
+const COUNTRY_STRATEGY_DIRTY: usize = Country::STRATEGY_DIRTY;
+const COUNTRY_CACHED_STRENGTH: usize = Country::CACHED_STRENGTH;
 const REBEL_KIND: u8 = 7;
 
-const STRATEGY_TAG_IDX: usize = 0x20;
-const STRATEGY_TAG_KIND: usize = 0x22;
-const STRATEGY_TAG_VALID: usize = 0x23;
-const STRATEGY_LAST_DATE: usize = 0x24;
-const STRATEGY_FLAG_28: usize = 0x28;
-const STRATEGY_FLAG_29: usize = 0x29;
-const STRATEGY_SIMPLE_MODE: usize = 0x81;
-const STRATEGY_THREAT_LIST: usize = 0xc8;
-const STRATEGY_ANTAGONIZE_LIST: usize = 0xf0;
-const STRATEGY_EXTRA_LIST: usize = 0x2c0;
-const STRATEGY_RESULT_374: usize = 0x374;
+const STRATEGY_TAG_IDX: usize = AiStrategy::TAG_IDX;
+const STRATEGY_TAG_KIND: usize = AiStrategy::TAG_KIND;
+const STRATEGY_TAG_VALID: usize = AiStrategy::TAG_VALID;
+const STRATEGY_LAST_DATE: usize = AiStrategy::LAST_DATE;
+const STRATEGY_FLAG_28: usize = AiStrategy::FLAG_28;
+const STRATEGY_FLAG_29: usize = AiStrategy::FLAG_29;
+const STRATEGY_SIMPLE_MODE: usize = AiStrategy::SIMPLE_MODE;
+const STRATEGY_THREAT_LIST: usize = AiStrategy::THREAT_LIST;
+const STRATEGY_ANTAGONIZE_LIST: usize = AiStrategy::ANTAGONIZE_LIST;
+const STRATEGY_EXTRA_LIST: usize = AiStrategy::EXTRA_LIST;
+const STRATEGY_RESULT_374: usize = AiStrategy::RESULT_374;
 
 const CONQUEST_CHUNK: usize = 128;
 const DECISION_CHUNK: usize = 16;
@@ -180,7 +180,7 @@ fn points() -> Vec<Point> {
 unsafe fn oos_logging_enabled() -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
     let logger = STATIC_LOGGER_INIT.call(&m, []).unwrap_or(0);
-    logger != 0 && (unsafe { *((logger + 0x38) as *const u8) } & 1) != 0
+    logger != 0 && (unsafe { *((logger + StaticLogger::ACTIVE_FLAGS) as *const u8) } & 1) != 0
 }
 
 struct ConquestWork {

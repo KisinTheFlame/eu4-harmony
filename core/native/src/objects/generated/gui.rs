@@ -14,6 +14,24 @@ use crate::{
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
+    /// One alert slot (`0xa8` bytes) inside [`MessageIconHolder::ALERTS`].
+    pub struct AlertSlot (size = 0xa8) {
+        /// Nonzero when dismissed (`mgr + 0x40 + i * 0xa8`).
+        dismissed: bool @ 0x18,
+        /// Nonzero when disabled (`mgr + 0x41 + i * 0xa8`).
+        disabled: bool @ 0x19,
+        /// Alert icon window (`mgr + 0x48 + i * 0xa8`).
+        window: Option<GuiWindow> @ 0x20,
+        /// Instant tooltip text (`mgr + 0x58 + i * 0xa8`).
+        sub instant_text: NativeString @ 0x30,
+        /// Delayed tooltip text (`mgr + 0x78 + i * 0xa8`).
+        sub delayed_text: NativeString @ 0x50,
+        /// Alert priority (`mgr + 0xc8 + i * 0xa8`).
+        priority: i32 @ 0xa0,
+    }
+}
+
+native_object! {
     /// The selected-army panel (`classes::ARMY_PANEL`).
     pub struct ArmyPanel {
         /// Embedded second interface passed to rebuild (`panel + 0x10`).
@@ -112,6 +130,14 @@ native_object! {
 }
 
 native_object! {
+    /// Diplomacy view panel (`CDiplomacyView`).
+    pub struct DiplomacyView {
+        /// Currently inspected country tag (`Tag`).
+        tag: Tag @ 0x138,
+    }
+}
+
+native_object! {
     /// Domestic military view panel (vtable `0x1d47778`).
     pub struct DomesticMilitaryView {
         /// Unit type selector window.
@@ -188,6 +214,16 @@ native_object! {
     pub struct GovernmentView {
         /// Government reform selector panel.
         mut reform_select: Option<ReformSelect> @ 0x500,
+    }
+}
+
+native_object! {
+    /// Graphics sprite/mesh database (`InGameIdler::MAP` hash buckets).
+    pub struct GraphicDatabase {
+        /// Hash bucket count (`u32`).
+        bucket_count: u32 @ 0xec,
+        /// Hash bucket array pointer.
+        buckets: usize @ 0xf0,
     }
 }
 
@@ -749,8 +785,12 @@ native_object! {
 }
 
 native_object! {
-    /// Holder of pending diplomatic message icons (`InGameIdler::MESSAGE_ICON_HOLDER`).
+    /// Holder of pending diplomatic message icons and topbar alerts (`CAlertManager`, `InGameIdler::MESSAGE_ICON_HOLDER`).
     pub struct MessageIconHolder (size = 0x7000) {
+        /// Inline table of 114 [`AlertSlot`] entries (`AlertSlot::SIZE` bytes each).
+        addr alerts @ 0x28,
+        /// Round-robin alert refresh cursor (`u32`).
+        mut round_robin: u32 @ 0x4af8,
         /// Embedded doubly-linked list (`crate::objects::list`) of [`MessageIcon`] pointers.
         sub icons: PtrList<MessageIcon> @ 0x4c78,
     }
@@ -829,6 +869,28 @@ impl ReformSelect {
 }
 
 native_object! {
+    /// Save-list item in the load/save browser (vtable `0x1d65e28`).
+    pub struct SaveGameEntry {
+        /// Nonzero when this row represents a directory.
+        is_dir: bool @ 0xa0,
+        /// Embedded `CSaveGameMeta` payload.
+        addr meta @ 0xa8,
+        /// Nonzero for Steam Cloud saves.
+        is_cloud: bool @ 0x1a8,
+        /// Save file path (`std::string`).
+        sub path: NativeString @ 0x280,
+    }
+}
+
+native_object! {
+    /// Save list row sub-object (`SaveGameEntry + 0x20`, `this` of `0x11bfbc0`).
+    pub struct SaveListEntry {
+        /// Save file path (`std::string`).
+        sub path: NativeString @ 0x260,
+    }
+}
+
+native_object! {
     /// In-game save menu controller.
     pub struct SaveMenu {
         /// Save menu window pointer.
@@ -866,12 +928,34 @@ impl SceneNode {
 }
 
 native_object! {
+    /// One animation overlay entry (`0x98` bytes) in [`SpriteType::ENTRIES`].
+    pub struct SpriteAnimationEntry (size = 0x98) {
+        /// First overlay texture path (`std::string`).
+        sub tex1: NativeString @ 0x10,
+        /// Second overlay texture path (`std::string`).
+        sub tex2: NativeString @ 0x30,
+        /// Loaded first overlay texture pointer.
+        tex1_ptr: usize @ 0x80,
+        /// Loaded second overlay texture pointer.
+        tex2_ptr: usize @ 0x88,
+    }
+}
+
+native_object! {
     /// A sprite type defined in `.gfx` files (`classes::SPRITE_TYPE`, `spritetype.cpp`).
     pub struct SpriteType {
         /// Sprite name (`GFX_...`, `std::string`).
         sub name: NativeString @ 0x10,
-        /// Nonzero while its graphics group has loaded it (`group` u32 sits at `+0x40`).
+        /// Graphics load group index (`i32`).
+        group: i32 @ 0x40,
+        /// Nonzero while its graphics group has loaded it.
         mut loaded: bool @ 0x44,
+        /// Primary texture path (`std::string`).
+        sub primary_tex: NativeString @ 0x70,
+        /// Animation overlay texture entries (`std::vector<SpriteAnimationEntry>`).
+        sub entries: StructVec<SpriteAnimationEntry> @ 0x150,
+        /// Mask texture path (`std::string`).
+        sub mask_tex: NativeString @ 0x1e8,
         /// Texture ID (`i32`, `-1` while unloaded).
         texture: i32 @ 0x258,
         /// Number of currently shown sprites referencing this type (`u32`).

@@ -4,6 +4,7 @@ use crate::{
     objects::{
         campaign::Tag,
         common::{FlagSet, VariableSet},
+        diplomacy::DiplomaticRelation,
         province::{Culture, ModifierSet, Province, ProvinceState, TradeNode},
     },
 };
@@ -160,6 +161,36 @@ native_object! {
 }
 
 native_object! {
+    /// Embedded AI strategic attitude/threat state (`CAIStrategy`, at [`Country::STRATEGY`]).
+    pub struct AiStrategy (size = 0x380) {
+        /// Owning country tag (unaligned `Tag`).
+        tag: Tag @ 0x1c,
+        /// Country tag index (`i16`, byte `+4` of `tag`).
+        tag_idx: i16 @ 0x20,
+        /// Country tag kind (`u8`, byte `+6` of `tag`).
+        tag_kind: u8 @ 0x22,
+        /// Country tag valid byte (`u8`, byte `+7` of `tag`).
+        tag_valid: u8 @ 0x23,
+        /// Last AI strategy update date (`i32`).
+        mut last_date: i32 @ 0x24,
+        /// AI strategy update flag A.
+        mut flag_28: bool @ 0x28,
+        /// AI strategy update flag B.
+        mut flag_29: bool @ 0x29,
+        /// Nonzero in simplified AI strategy mode.
+        simple_mode: bool @ 0x81,
+        /// Threatened-country strategy list.
+        addr threat_list @ 0xc8,
+        /// Antagonized-country strategy list.
+        addr antagonize_list @ 0xf0,
+        /// Auxiliary strategy list.
+        addr extra_list @ 0x2c0,
+        /// Cached AI strategy evaluation result (`i32`).
+        mut result_374: i32 @ 0x374,
+    }
+}
+
+native_object! {
     /// An active battle (`CBattle`).
     pub struct Battle {
         /// Persistent combat ID number (`u32`).
@@ -279,6 +310,8 @@ native_object! {
         special_mods: usize @ 0x210,
         /// Special-unit modifier count (`i32`).
         special_mods_count: i32 @ 0x21c,
+        /// Active triggered modifiers (`list` of `CModifierSet*`).
+        sub triggered_modifiers: PtrList<ModifierSet> @ 0x220,
         /// Administrative monarch points (`i32`).
         power: i32 @ 0x260,
         /// Diplomatic monarch points (`i32`).
@@ -291,6 +324,8 @@ native_object! {
         sub rulerless_flags: FlagSet @ 0x2b0,
         /// Country script variables ([`crate::objects::VariableSet`]).
         sub variables: VariableSet @ 0x330,
+        /// Embedded AI strategic attitude/threat state ([`AiStrategy`]).
+        sub strategy: AiStrategy @ 0x3d8,
         /// Inline ledger table of this month's income (`[i32; INCOME_CATEGORIES]`).
         sub income: InlineArray<i32, 19> @ 0xab4,
         /// Inline ledger table of this month's expenses (`[i32; EXPENSE_CATEGORIES]`).
@@ -421,6 +456,10 @@ native_object! {
         hostile: usize @ 0x1548,
         /// Number of hostile countries (`i32`).
         hostile_count: i32 @ 0x1554,
+        /// Hired mercenary records (`data` pointer, 16-byte stride).
+        hired_mercs: usize @ 0x17a0,
+        /// Number of hired mercenary records (`i32`).
+        hired_mercs_count: i32 @ 0x17ac,
         /// Overlord tag (invalid when independent).
         overlord: Tag @ 0x18f0,
         /// Target tag of the coalition this country has joined (`Tag`).
@@ -433,6 +472,10 @@ native_object! {
         sub allies: ValList<Tag> @ 0x19b8,
         /// Subjects (`std::vector<Tag>`).
         sub subjects: ValVec<Tag> @ 0x1a18,
+        /// Current war enemies (`list` of `Tag`).
+        sub war_enemies: ValList<Tag> @ 0x1b88,
+        /// Current war allies (`list` of `Tag`).
+        sub war_allies: ValList<Tag> @ 0x1bc0,
         /// Head of active factions linked chain ([`FactionEntry`]).
         factions: Option<FactionEntry> @ 0x2198,
         /// Estates (`std::vector` of `EstateEntry`).
@@ -441,6 +484,10 @@ native_object! {
         active_agenda: Option<ActiveAgenda> @ 0x21c8,
         /// Head of rival node chain ([`RivalNode`]).
         rivals: usize @ 0x2248,
+        /// Trade nodes with active presence (`std::vector<CTradeNode*>`).
+        sub trade_nodes: PtrVec<TradeNode> @ 0x2368,
+        /// Cached opinion matrix row (`std::vector<i16>`).
+        sub opinion_cache: ValVec<i16> @ 0x2380,
         /// Hired mercenary companies array (`MercenaryCompany**` data, `CArray` at `+0x23e8`).
         mercenary_companies: usize @ 0x23f0,
         /// Number of hired mercenary companies (`i32`).
@@ -465,12 +512,20 @@ native_object! {
         focus: i32 @ 0x2868,
         /// Native policy enum (`0..=3`).
         native_policy: i32 @ 0x286c,
+        /// Nonzero when diplomacy listbox needs refreshing (`u8`).
+        mut diplo_dirty: u8 @ 0x2884,
+        /// Nonzero when AI strategy needs refreshing.
+        mut strategy_dirty: bool @ 0x2889,
         /// Tributary tribute type (`0..=5`, `6` unset).
         tribute_type: u8 @ 0x28a6,
         /// Islamic school pointer (`0` for none).
         school: usize @ 0x28b8,
         /// Embedded country cached-modifier wrapper (`CCountryCachedData`; `+0x08` is `CountryModifiers`).
         sub modifiers: CountryCachedData @ 0x28c0,
+        /// Cached daily military strength (`i64`).
+        mut cached_strength: i64 @ 0x96c0,
+        /// Cached maximum land morale (`i32` thousandths).
+        max_morale: i32 @ 0x9878,
         /// Nonzero when state/area governing capacity cache is current.
         areas_current: bool @ 0x98b8,
         /// Completed missions set (`std::set<CMission*>`).
@@ -518,6 +573,14 @@ native_object! {
     pub struct CountryDiplomacy {
         /// Owning country pointer (`CCountry*`).
         holder: Option<Country> @ 0x10,
+        /// Relation records by other country index (`std::vector<CountryRelation>`).
+        sub relations: StructVec<CountryRelation> @ 0x18,
+        /// Active diplomatic actions per-category `CArray` table.
+        actions_array: usize @ 0x38,
+        /// Active trade-power transfer records (`TradeTransferEntry*` data).
+        trade_transfers: usize @ 0xe0,
+        /// Number of active trade-power transfer records (`i32`).
+        trade_transfers_count: i32 @ 0xec,
         /// Subject relation records (`SubjectEntry` inline array) pointer.
         subjects: usize @ 0x128,
         /// Number of subject relation items (`i32`).
@@ -561,6 +624,8 @@ native_object! {
         sub legitimacy_effects_second: ModifierSet @ 0x2fc8,
         /// Copied modifier sets added to [`Self::OWN`] (`std::vector<CModifierSet*>`).
         sub copies: PtrVec<ModifierSet> @ 0x6440,
+        /// Back-pointer to owning [`Country`].
+        owner: Option<Country> @ 0x6df0,
     }
 }
 
@@ -573,12 +638,22 @@ native_object! {
         owner: Tag @ 0x08,
         /// Other country's tag (`Tag`).
         other: Tag @ 0x10,
+        /// Relation decay timer (`i16`).
+        decay_timer: i16 @ 0x18,
+        /// Friendly attitude / opinion score (`i16`).
+        friendly: i16 @ 0x1c,
         /// Trust toward the other country (`u8`).
         trust: u8 @ 0x1e,
         /// Favors owed (`i32` thousandths).
         favors: i32 @ 0x20,
+        /// Truce bonus counter (`i8` raw byte).
+        truce_bonus: u8 @ 0x24,
+        /// Truce expiration date (`i32`).
+        truce_date: i32 @ 0x34,
         /// Last spy-discovery date (`i32`).
         mut spy_date: i32 @ 0x40,
+        /// Truce reason code (`u8`).
+        truce_reason: u8 @ 0x44,
         /// Relation flags byte (`bit 0` = truce active).
         mut flags: u8 @ 0x45,
         /// Secondary relation flags byte (`bit 1` = embargo active).
@@ -607,6 +682,8 @@ native_object! {
     pub struct Curia {
         /// Nonzero while the curia is active.
         active: bool @ 0x20,
+        /// Treaty of Tordesillas claimant tag array pointer.
+        tordesillas_array: usize @ 0x78,
         /// Active golden bull definition pointer.
         bull: usize @ 0xf8,
         /// Curia treasury in thousandths of a ducat (`i32`).
@@ -633,6 +710,22 @@ native_object! {
     pub struct DecisionDatabase {
         /// Ordered decision definitions (`std::vector<CDecision*>`).
         sub order: PtrVec<Decision> @ 0x10,
+    }
+}
+
+native_object! {
+    /// Fallback government descriptor 1 (`0x798dc0`).
+    pub struct DefaultGov1 {
+        /// Fallback reform flags sub-object.
+        addr reform_flag @ 0x78,
+    }
+}
+
+native_object! {
+    /// Fallback government descriptor 2 (`0x7a73c0`).
+    pub struct DefaultGov2 {
+        /// Fallback reform flags sub-object.
+        addr reform_flag @ 0x58,
     }
 }
 
@@ -1065,6 +1158,8 @@ native_object! {
         shock: i32 @ 0x50,
         /// Unit currently led by this leader (`CUnit*`).
         unit: Option<Unit> @ 0x58,
+        /// Leader trait/personality modifier set pointer.
+        modifiers: Option<ModifierSet> @ 0x68,
     }
 }
 
@@ -1125,6 +1220,10 @@ native_object! {
     pub struct MercenaryTemplate {
         /// Mercenary template script key (`std::string`).
         sub key: NativeString @ 0x20,
+        /// Company upkeep multiplier (`i32` thousandths).
+        upkeep_mult: i32 @ 0x60,
+        /// Company-specific embedded modifier set (`CModifierSet`).
+        sub modifiers: ModifierSet @ 0x88,
     }
 }
 
@@ -1156,6 +1255,8 @@ native_object! {
     pub struct ModifierType (size = 0x60) {
         /// Modifier key (`std::string`).
         sub key: NativeString @ 0x00,
+        /// Optional modifier value transform callback pointer.
+        transform: usize @ 0x40,
         /// Modifier index (`i32`).
         index: i32 @ 0x54,
     }
@@ -1425,8 +1526,16 @@ native_object! {
         strength: i32 @ 0x28,
         /// Current morale (`i32` fixed-point).
         morale: i32 @ 0x2c,
+        /// Current army drill (`i32` fixed-point).
+        drill: i32 @ 0x30,
+        /// Parent [`Unit`] pointer.
+        unit: Option<Unit> @ 0x40,
         /// Origin/owning country tag (`Tag`).
         origin: Tag @ 0x50,
+        /// Drill category index (`i32`).
+        drill_category: i32 @ 0x60,
+        /// Special-unit category (`i32`).
+        special_category: i32 @ 0x64,
         /// Regiment name (`std::string`).
         sub name: NativeString @ 0x68,
     }
@@ -1650,8 +1759,16 @@ native_object! {
     pub struct SubjectType {
         /// Subject type key (`std::string`, e.g. `vassal`).
         sub key: NativeString @ 0x10,
+        /// Nonzero when this subject extends its overlord's trade range.
+        lends_trade_range: bool @ 0x11f,
+        /// Nonzero when this subject extends its overlord's border checks.
+        extends_border: bool @ 0x121,
         /// Nonzero when releasing this subject type allows playing as it.
         can_release_and_play: bool @ 0x142,
+        /// Nonzero when overlord can core adjacent to this subject.
+        colonial_cores: bool @ 0x143,
+        /// Nonzero when separatism is suppressed on same continent.
+        no_nat_same_cont: bool @ 0x144,
     }
 }
 
@@ -1690,8 +1807,24 @@ native_object! {
 native_object! {
     /// A country's technology object (`CTechnology`, pointed to by [`Country::TECHNOLOGY`]).
     pub struct Technology {
+        /// Unit fire/shock/tactics tech modifiers (`+0x38..+0x5c`).
+        sub fire_shock: InlineArray<u32, 9> @ 0x38,
+        /// Military tactics modifier (`i32`, final element of `fire_shock`).
+        tactics: i32 @ 0x58,
+        /// Combat width bonus from military tech (`i32`).
+        combat_width: i32 @ 0x8c,
         /// Technology levels vector (`std::vector<i32>`, indexed by category).
         sub levels: ValVec<i32> @ 0x128,
+    }
+}
+
+native_object! {
+    /// One inline entry (`0x10` bytes) in [`CountryDiplomacy::TRADE_TRANSFERS`].
+    pub struct TradeTransferEntry (size = 0x10) {
+        /// Target country tag index (`i32`).
+        target: i32 @ 0x00,
+        /// Trade transfer relation object pointer.
+        obj: Option<DiplomaticRelation> @ 0x08,
     }
 }
 
@@ -1724,8 +1857,14 @@ native_object! {
         leader: Option<Leader> @ 0xd8,
         /// Province the unit is currently in (`CProvince*`).
         location: Option<Province> @ 0xe8,
+        /// Previous province location (`CProvince*`).
+        prev_location: Option<Province> @ 0xf0,
+        /// Return province location for fort ZoC (`CProvince*`).
+        return_location: Option<Province> @ 0xf8,
         /// Planned movement path (`list` of province IDs `i32`).
         sub path: ValList<i32> @ 0x100,
+        /// Owning rebel faction (`None` for country units).
+        rebel_faction: Option<RebelFaction> @ 0x188,
         /// Graphical map placement/spline controller ([`UnitPlace`]).
         place: Option<UnitPlace> @ 0x1a8,
         /// Current task pointer (`globals::IDLE_TASK` or null when idle).
@@ -1734,12 +1873,18 @@ native_object! {
         movement_locked: bool @ 0x202,
         /// Retreating flags (`[bool; 2]`).
         sub retreating: InlineArray<bool, 2> @ 0x203,
+        /// Nonzero when exempt from movement-lock ZoC rules.
+        locked_exempt: bool @ 0x206,
         /// Nonzero when exiled (black-flagged).
         exiled: bool @ 0x207,
+        /// Nonzero when unit is allowed to support/join siege.
+        siege_allow_flag: bool @ 0x209,
         /// Nonzero when attached to transports for automatic embarkation.
         to_transport: bool @ 0x20d,
         /// On an army: carrying fleet (`Option<Unit>`); on a fleet: `aboard()` (`PtrList<Unit>`).
         fleet: Option<Unit> @ 0x218,
+        /// Condottieri employer country tag (`Tag`).
+        hired_by: Tag @ 0x220,
         /// Nonzero when a fleet is set to automatic transport.
         auto_transport: bool @ 0x280,
         /// Nonzero when a fleet is mothballed.

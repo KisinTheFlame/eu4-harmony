@@ -115,6 +115,20 @@ fields = [
   { offset = 0x29, name = "discovered", kind = "mut", type = "bool", doc = "Nonzero once the spy was discovered." },
 ]
 
+[structs.ScriptedDiploTable]
+doc = "Global scripted diplomatic actions table (`[0x242bba0]`)."
+fields = [
+  { offset = 0x18, name = "ready", type = "bool", doc = "Nonzero once the scripted diplomatic actions table is populated." },
+]
+
+[structs.ScriptedDiploEntry]
+doc = "One entry in [`ScriptedDiploTable`]."
+fields = [
+  { offset = 0x30, name = "token", type = "i32", doc = "Action token ID (`i32`)." },
+  { offset = 0x38, name = "triggers", kind = "sub", type = "ValVec<usize>", doc = "Condition trigger pointers (`std::vector`)." },
+  { offset = 0x98, name = "effects", kind = "sub", type = "ValVec<usize>", doc = "Action effect pointers (`std::vector`)." },
+]
+
 [structs.PeaceAction]
 doc = "A peace offer action (`CRequestPeaceAction`, subclass of [`DiplomaticAction`])."
 size = 0x210

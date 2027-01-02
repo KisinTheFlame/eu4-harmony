@@ -58,7 +58,9 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::objects::campaign::functions::{PERFORM_ACTION, PERFORM_ACTION_BYTES};
-use eu4_harmony_core_native::objects::{diplomacy::functions::ACCEPTS as WOULD_AI_ACCEPT_FN, map_rva::MINIMAP_REDRAW, DiplomaticAction};
+use eu4_harmony_core_native::objects::{
+    diplomacy::functions::ACCEPTS as WOULD_AI_ACCEPT_FN, map_rva::MINIMAP_REDRAW, DiplomaticAction, OnAction, ScriptedDiploEntry, ScriptedDiploTable,
+};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::RefCell;
@@ -76,18 +78,18 @@ const STABILITY_HIT_CHECK: usize = 0x507200;
 const DISPATCH_CALL_ALLY: usize = 0x4e51e0;
 const ADD_TEMP_MODIFIER: usize = 0x328c70;
 
-const ON_ACTION_HAS_WORK_VTABLE_OFF: usize = 0x40;
+const ON_ACTION_HAS_WORK_VTABLE_OFF: usize = OnAction::HAS_WORK;
 
 const SCRIPTED_DIPLO_ALLOWED: usize = 0x4ebdb0;
 const SCRIPTED_DIPLO_EFFECT: usize = 0x4ec4d0;
 const SCRIPTED_DIPLO_TABLE: usize = 0x242bba0;
 const SCRIPTED_DIPLO_FALLBACK: usize = 0x233fe30;
-const SCRIPTED_DIPLO_TABLE_READY: usize = 0x18;
-const SCRIPTED_DIPLO_ENTRY_TOKEN: usize = 0x30;
-const SCRIPTED_DIPLO_TRIGGERS_BEGIN: usize = 0x38;
-const SCRIPTED_DIPLO_TRIGGERS_END: usize = 0x40;
-const SCRIPTED_DIPLO_EFFECTS_BEGIN: usize = 0x98;
-const SCRIPTED_DIPLO_EFFECTS_END: usize = 0xa0;
+const SCRIPTED_DIPLO_TABLE_READY: usize = ScriptedDiploTable::READY;
+const SCRIPTED_DIPLO_ENTRY_TOKEN: usize = ScriptedDiploEntry::TOKEN;
+const SCRIPTED_DIPLO_TRIGGERS_BEGIN: usize = ScriptedDiploEntry::TRIGGERS;
+const SCRIPTED_DIPLO_TRIGGERS_END: usize = ScriptedDiploEntry::TRIGGERS + 8;
+const SCRIPTED_DIPLO_EFFECTS_BEGIN: usize = ScriptedDiploEntry::EFFECTS;
+const SCRIPTED_DIPLO_EFFECTS_END: usize = ScriptedDiploEntry::EFFECTS + 8;
 
 const POST_ACCEPT_LOOP_CALL: usize = 0x5404a0;
 const POST_ACCEPT_LOOP_NEXT: usize = 0x5404a7;

@@ -67,6 +67,7 @@
 //! into `+0xc0`), so a mod with a malformed skeleton-incompatible animation
 //! simply sees it pruned on first `CreateInstance` rather than at entity parse.
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{PdxMeshType, TreeLayer, TreeMapEntry};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::collections::HashMap;
@@ -76,11 +77,11 @@ use std::sync::{Condvar, LazyLock, Mutex};
 /// `CPdxMeshType` vtable RVA and runtime type tag stored at `+0x08`.
 const CPDX_MESH_TYPE_VTABLE: usize = 0x1d975d8;
 const CPDX_MESH_TYPE_KIND: u32 = 0x180;
-const MESH_TYPE_KIND_OFFSET: usize = 0x08;
-const MESH_TYPE_SKELETON_OFFSET: usize = 0x40;
-const MESH_TYPE_LODS_BEGIN_OFFSET: usize = 0x48;
-const MESH_TYPE_LODS_END_OFFSET: usize = 0x50;
-const VTABLE_LOAD_SLOT: usize = 0x40;
+const MESH_TYPE_KIND_OFFSET: usize = PdxMeshType::KIND;
+const MESH_TYPE_SKELETON_OFFSET: usize = PdxMeshType::SKELETON;
+const MESH_TYPE_LODS_BEGIN_OFFSET: usize = PdxMeshType::LODS;
+const MESH_TYPE_LODS_END_OFFSET: usize = PdxMeshType::LODS + 8;
+const VTABLE_LOAD_SLOT: usize = PdxMeshType::LOAD;
 
 /// `CGraphics::LoadMeshTypes` (`0x14dc390`): walks `[CGraphics + 0x558]` at startup.
 const LOAD_MESH_TYPES: usize = 0x14dc390;
@@ -108,8 +109,8 @@ const INIT_MESH_PART_MATERIALS: usize = 0x153dd00;
 /// tree `CPdxMeshType*` in `rax`, before storing it into `[r15 + rcx*8 + 0x50]`.
 const TREE_MESH_LOOKUP: usize = 0x12e86df;
 const TREE_MESH_LOOKUP_AFTER: usize = 0x12e86e8;
-const TREE_ENTRY_TYPE_OFFSET: usize = 0x0a;
-const TREE_LAYER_MESHES_OFFSET: usize = 0x50;
+const TREE_ENTRY_TYPE_OFFSET: usize = TreeMapEntry::KIND;
+const TREE_LAYER_MESHES_OFFSET: usize = TreeLayer::MESHES;
 
 /// Inside `0x14f8630` (`.asset` entity registration): loads `[rcx + 0x40]` (`CSkeleton*`)
 /// before calling `0x169e0d0` for a locator with a non-empty `parent` joint name.

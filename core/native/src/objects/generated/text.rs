@@ -142,10 +142,58 @@ native_object! {
 }
 
 native_object! {
+    /// One `std::_List_node<pair<u32, Kerning>>` inside [`BitmapFont::KERNING_MAP`].
+    pub struct KerningMapNode {
+        /// Packed `(first << 16) | second` glyph pair key (`u32`).
+        key: u32 @ 0x10,
+        /// Packed kerning record (`u32`).
+        mut val: u32 @ 0x14,
+    }
+}
+
+native_object! {
+    /// One language localisation collection in [`LocalisationStore::COLLECTIONS`].
+    pub struct LocalisationCollection {
+        /// Sorted key-hash lookup entries (`std::vector<LocalisationEntry>`).
+        sub entries: StructVec<LocalisationEntry> @ 0x20,
+        /// Collision-checking source records (`std::vector<LocalisationRecord>`).
+        sub records: StructVec<LocalisationRecord> @ 0x38,
+        /// Loaded source file paths (`std::vector<std::string>`).
+        sub files: StructVec<NativeString> @ 0x50,
+    }
+}
+
+native_object! {
+    /// One localisation hash-lookup entry (`0x10` bytes) in [`LocalisationCollection::ENTRIES`].
+    pub struct LocalisationEntry (size = 0x10) {
+        /// Key hash (`u64`).
+        hash: u64 @ 0x00,
+        /// Byte offset into [`LocalisationStore::ARENA_BEGIN`] (`u32`).
+        offset: u32 @ 0x08,
+    }
+}
+
+native_object! {
+    /// One localisation collision-check record (`0x18` bytes) in [`LocalisationCollection::RECORDS`].
+    pub struct LocalisationRecord (size = 0x18) {
+        /// Key hash (`u64`).
+        hash: u64 @ 0x00,
+        /// Key arena offset (`u32`).
+        key: u32 @ 0x08,
+        /// Value arena offset (`u32`).
+        val: u32 @ 0x0c,
+        /// Source file index (`u32`).
+        file: u32 @ 0x10,
+        /// Source line number (`u32`).
+        line: u32 @ 0x14,
+    }
+}
+
+native_object! {
     /// Global localisation store (`CLocalisationManager`, at `game_string::LOCALISATION`).
     pub struct LocalisationStore {
         /// Loaded localisation collections (`std::vector<CLocalisationCollection*>`).
-        sub collections: ValVec<usize> @ 0x08,
+        sub collections: PtrVec<LocalisationCollection> @ 0x08,
         /// Start of the shared localisation key/value text arena.
         arena_begin: usize @ 0x20,
         /// End of the shared localisation key/value text arena.
@@ -211,6 +259,23 @@ native_object! {
 }
 
 native_object! {
+    /// 3D mesh asset type (`CPdxMeshType`, vtable `0x1d975d8`).
+    pub struct PdxMeshType {
+        /// Runtime mesh-type tag (`0x180`).
+        kind: u32 @ 0x08,
+        /// Attached skeleton pointer (`CSkeleton*`).
+        skeleton: usize @ 0x40,
+        /// Loaded LOD mesh vector (`begin@0x48, end@0x50`).
+        sub lods: ValVec<usize> @ 0x48,
+    }
+}
+
+impl PdxMeshType {
+    /// Vtable offset loading this mesh type's geometry from disk.
+    pub const LOAD: usize = 0x40;
+}
+
+native_object! {
     /// The renderer: the game's bridge to Direct3D 9.
     pub struct Renderer {
         /// The `IDirect3DDevice9` pointer.
@@ -256,5 +321,21 @@ native_object! {
         sub entries: StructVec<TextureEntry> @ 0x08,
         /// The renderer used to create textures (`Renderer*`).
         renderer: Option<Renderer> @ 0x60,
+    }
+}
+
+native_object! {
+    /// Map tree rendering layer (`pdxmap_treelayer`).
+    pub struct TreeLayer {
+        /// Inline array of `PdxMeshType*` pointers.
+        addr meshes @ 0x50,
+    }
+}
+
+native_object! {
+    /// One map tree placement record (`pdxmap_treelayer`).
+    pub struct TreeMapEntry {
+        /// Tree mesh index (`u8`).
+        kind: u8 @ 0x0a,
     }
 }

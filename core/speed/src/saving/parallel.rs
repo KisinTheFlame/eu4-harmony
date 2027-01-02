@@ -41,7 +41,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     commands_rva::{TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE},
     saves_rva::{GameToken, EQUALS, NUMBER, WRITER_DEPTH, WRITE_TOKEN},
-    Country, MemoryStream, Province, World,
+    Country, MemoryStream, Province, SaveValueHolder, SaveWriter, World,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -70,10 +70,10 @@ const COUNTRIES_END: usize = 0x7517b4;
 /// `[world + World::PROVINCE_SLOTS_BEGIN]` to `[world + World::PROVINCE_SLOTS_END]`;
 /// each has its id at `+Province::ID` (0 for none) and writes itself with its
 /// method `+8`.
-const WRITE_ITSELF: usize = 0x8;
+const WRITE_ITSELF: usize = Province::WRITE_SLOT;
 /// The world's countries: as many as its method `+0x40` says, pointers at
 /// `[world + World::ALL_COUNTRIES_BEGIN]`; each has its tag at `+Country::TAG`.
-const COUNTRY_COUNT: usize = 0x40;
+const COUNTRY_COUNT: usize = World::COUNTRY_COUNT;
 
 /// `(string, &tag)`: a tag as a `std::string`, which
 /// `game_string::destroy_checked` lets go; `(writer, &key, country)`: a
@@ -87,8 +87,8 @@ const MAKE_TOKEN_TEXTS: GameFunction<0> = GameFunction::at(0x170d250);
 
 /// The save's writer (made on `0x14e3f00`'s stack): its vtable is
 /// `game::commands`' [`WRITER_VTABLE`]; its stream, and its size.
-const WRITER_STREAM: usize = 0x10;
-const WRITER_SIZE: usize = 0x20;
+const WRITER_STREAM: usize = SaveWriter::STREAM;
+const WRITER_SIZE: usize = SaveWriter::SIZE;
 
 /// The game's memory stream vtables (`MemoryStream`).
 const MEMORY_STREAM: [usize; 2] = [MemoryStream::ALT_VTABLE, MemoryStream::VTABLE];
@@ -109,9 +109,9 @@ const OTHER_HOLDER_STORES: usize = 0x2c59cd;
 const OTHER_OBJECT: usize = 0x2458e80;
 const OTHER_OBJECT_VALUE: usize = 0x2458e90;
 const OTHER_OBJECT_GUARD: usize = 0x2458e98;
-const HOLDER_VALUE: usize = 0x10;
-const HOLDER_BYTE: usize = 0x18;
-const HOLDER_SIZE: usize = 0x20;
+const HOLDER_VALUE: usize = SaveValueHolder::VALUE;
+const HOLDER_BYTE: usize = SaveValueHolder::BYTE_FLAG;
+const HOLDER_SIZE: usize = SaveValueHolder::SIZE;
 
 /// The most threads that write at once, the main thread one of them.
 const MOST_THREADS: usize = 8;

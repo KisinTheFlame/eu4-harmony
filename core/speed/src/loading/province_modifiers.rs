@@ -39,7 +39,7 @@ use eu4_harmony_core_native::objects::{
         functions::{REBUILD_PROVINCE_MODIFIERS, STATIC_LOGGER_INIT},
         globals::RANDOM_FORBIDDEN,
     },
-    GreatProject, Province, World,
+    GreatProject, Province, StaticLogger, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -68,7 +68,7 @@ use eu4_harmony_core_native::objects::application::functions::VECTOR_U32_DTOR;
 
 const REFRESH_GREAT_PROJECT_MODIFIERS: usize = 0x7d0f80;
 const GREAT_PROJECT_IS_ACTIVE_CALL: usize = 0x95e036;
-const GREAT_PROJECT_IS_ACTIVE_VTABLE_OFFSET: usize = 0x58;
+const GREAT_PROJECT_IS_ACTIVE_VTABLE_OFFSET: usize = GreatProject::IS_ACTIVE;
 
 const CHUNK_SIZE: usize = 64;
 const PARALLEL_THRESHOLD: usize = 128;
@@ -139,7 +139,7 @@ fn points() -> Vec<Point> {
 unsafe fn oos_logging_enabled() -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
     let logger = STATIC_LOGGER_INIT.call(&m, []).unwrap_or(0);
-    logger != 0 && (unsafe { *((logger + 0x38) as *const u8) } & 1) != 0
+    logger != 0 && (unsafe { *((logger + StaticLogger::ACTIVE_FLAGS) as *const u8) } & 1) != 0
 }
 
 #[called_by_game]

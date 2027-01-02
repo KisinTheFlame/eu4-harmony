@@ -5,7 +5,7 @@ use super::tables::{
     round_q15_milli, round_threat_ratio, round_threat_sum, CachedBucketRatio, WorkerCache, MAX_WORKER_ALLY_ENTRIES, POW_TABLE, SCALE_001, SCALE_Q15,
     WORKER_CACHE,
 };
-use eu4_harmony_core_native::objects::{Country, CountryRelation, Province, Unit};
+use eu4_harmony_core_native::objects::{AiThreatEval, Country, CountryRelation, Province, Unit};
 use std::sync::atomic::Ordering;
 
 /// Per-thread AI threat evaluator accessor (`0x178530`).
@@ -15,7 +15,7 @@ pub(super) const POTENTIAL_ALLY_FN: usize = 0x197540;
 
 pub(super) const PROV_THREAT_SHIFT: usize = 0xf;
 pub(super) const PROV_THREAT_DENOM_BIAS: usize = 0x147;
-pub(super) const COUNTRY_RELATION_FRIENDLY: usize = 0x1c;
+pub(super) const COUNTRY_RELATION_FRIENDLY: usize = CountryRelation::FRIENDLY;
 
 type StrengthEvalFn = unsafe extern "C" fn(usize, *mut i64, usize, *mut i32) -> *mut i64;
 
@@ -41,7 +41,7 @@ pub(super) unsafe fn eval_strength_fn_matches(snap: &ThreatSnapshot, eval_obj: u
         return false;
     }
     let vtable = unsafe { *(eval_obj as *const usize) };
-    vtable != 0 && unsafe { *((vtable + 8) as *const usize) } == snap.strength_fn_addr
+    vtable != 0 && unsafe { *((vtable + AiThreatEval::STRENGTH_EVAL) as *const usize) } == snap.strength_fn_addr
 }
 
 #[inline]
@@ -51,7 +51,7 @@ pub(super) unsafe fn eval_both_fns_match(snap: &ThreatSnapshot, eval_obj: usize)
     }
     let vtable = unsafe { *(eval_obj as *const usize) };
     vtable != 0
-        && unsafe { *((vtable + 8) as *const usize) } == snap.strength_fn_addr
+        && unsafe { *((vtable + AiThreatEval::STRENGTH_EVAL) as *const usize) } == snap.strength_fn_addr
         && unsafe { *((vtable + PROV_THREAT_VTABLE_SLOT) as *const usize) } == snap.prov_threat_fn_addr
 }
 

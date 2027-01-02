@@ -380,8 +380,51 @@ fields = [
   { offset = 0x18, name = "event", type = "Option<Event>", doc = "Event definition pointer." },
 ]
 
+[structs.ThreatMap]
+doc = "Global AI threat map (`0x242ba00`)."
+fields = [
+  { offset = 0x00, name = "land", kind = "sub", type = "StructVec<ThreatBucket>", doc = "Per-province land threat buckets (`std::vector<ThreatBucket>`)." },
+  { offset = 0x18, name = "naval", kind = "sub", type = "StructVec<ThreatBucket>", doc = "Per-province naval threat buckets (`std::vector<ThreatBucket>`)." },
+  { offset = 0x30, name = "stamps", kind = "addr", doc = "Embedded `std::unordered_map` of unit stamps." },
+  { offset = 0x70, name = "date", type = "i32", doc = "Date of last threat map rebuild (`i32`)." },
+  { offset = 0x74, name = "initialized", type = "bool", doc = "Nonzero once initialized." },
+]
+
+[structs.ThreatBucket]
+doc = "One per-province threat vector (`0x18` bytes, `std::vector<ThreatEntry>`) in [`ThreatMap`]."
+size = 0x18
+fields = []
+
+[structs.ThreatEntry]
+doc = "One unit threat entry (`0x10` bytes) inside a [`ThreatBucket`]."
+size = 0x10
+fields = [
+  { offset = 0x00, name = "days", type = "i16", doc = "Arrival days (`i16`)." },
+  { offset = 0x02, name = "dist", type = "u8", doc = "Hop distance (`u8`)." },
+  { offset = 0x03, name = "stamp", type = "u8", doc = "Generation stamp (`u8`)." },
+]
+
+[vtables.AiThreatEval]
+doc = "Per-thread AI threat evaluator vtable (`0x178530`)."
+slots = [
+  { offset = 0x08, name = "strength_eval", doc = "Vtable offset evaluating unit strength.", sig = "i32(AiThreatEval* self, void* unit)", rva = "0x177df0" },
+  { offset = 0x10, name = "prov_threat", doc = "Vtable offset evaluating province threat.", sig = "i32(AiThreatEval* self, Province* prov)", rva = "0x1780e0" },
+]
+
+[structs.AiThreatEval]
+doc = "Per-thread AI threat evaluator returned by `0x178530`."
+vtable = "AiThreatEval"
+fields = []
+
+[vtables.World]
+doc = "CWorld virtual dispatch table."
+slots = [
+  { offset = 0x40, name = "country_count", doc = "Vtable offset returning the active country count.", sig = "i32(World* self)" },
+]
+
 [structs.World]
 doc = "The campaign world (`CWorld`, at [`crate::objects::campaign::globals::WORLD`]).\n\nNote that the global pointer is non-null in the main menu as well, so\nits presence alone does not indicate an active campaign\n(`docs/game/day/safe-points.md`)."
+vtable = "World"
 fields = [
   { offset = 0xb38, name = "global_flags", kind = "sub", type = "FlagSet", doc = "Global script flags ([`crate::objects::FlagSet`])." },
   { offset = 0xb90, name = "generator", kind = "addr", doc = "Embedded Mersenne Twister random generator (`CRandomGenerator`)." },
@@ -401,12 +444,15 @@ fields = [
   { offset = 0x1cf0, name = "all_countries_end", type = "usize", doc = "All countries pointer vector (`std::vector<CCountry*>` end)." },
   { offset = 0x1d08, name = "countries", type = "usize", doc = "Active countries array (`CCountry**` data pointer)." },
   { offset = 0x1d14, name = "countries_count", type = "i32", doc = "Number of active countries in [`Self::COUNTRIES`] (`i32`)." },
+  { offset = 0x1d20, name = "active_tags", type = "usize", doc = "Active country tags array (`Tag*` data of `CArray` at `+0x1d18`)." },
+  { offset = 0x1d2c, name = "active_tags_count", type = "i32", doc = "Number of active tags in [`Self::ACTIVE_TAGS`] (`i32`)." },
   { offset = 0x1d48, name = "humans", kind = "sub", type = "ValVec<i32>", doc = "Per-country human-player flags (`std::vector<i32>`, indexed by country tag index)." },
   { offset = 0x1d90, name = "alliance_offer_date", kind = "mut", type = "i32", doc = "Date of the player's last alliance-family offer (`i32`)." },
   { offset = 0x1d94, name = "alliance_offer_from", kind = "mut", type = "Tag", doc = "Sender tag of the player's last alliance-family offer (`Tag`, unaligned)." },
   { offset = 0x1d9c, name = "peace_offer_date", kind = "mut", type = "i32", doc = "Date of the player's last peace offer (`i32`)." },
   { offset = 0x1da0, name = "peace_offer_from", kind = "mut", type = "Tag", doc = "Sender tag of the player's last peace offer (`Tag`)." },
   { offset = 0x1dd0, name = "date", type = "i32", ghidra_type = "Date", doc = "Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`)." },
+  { offset = 0x1dd4, name = "prev_date", type = "i32", ghidra_type = "Date", doc = "Previous day's game date (`i32`)." },
   { offset = 0x1dd8, name = "play_on", kind = "mut", type = "bool", doc = "Nonzero once the player chose to play past [`crate::objects::campaign::globals::END_DATE`]." },
   { offset = 0x1df4, name = "start_date", type = "i32", doc = "Campaign start date (`i32`)." },
   { offset = 0x1df8, name = "day_accumulator", kind = "mut", type = "f32", doc = "Frame-time accumulator (`f32` seconds since last posted `DailyTick`)." },
@@ -432,8 +478,10 @@ fields = [
   { offset = 0x25b0, name = "great_projects", type = "Option<GreatProjects>", doc = "Great projects manager." },
   { offset = 0x747c, name = "multiplayer", kind = "mut", type = "i32", doc = "`0` in single player (`i32`)." },
   { offset = 0x7481, name = "cloud_ironman", kind = "mut", type = "bool", doc = "Nonzero when ironman saves to Steam Cloud rather than local disk." },
+  { offset = 0x7483, name = "skip_ai_strategy", type = "bool", doc = "Nonzero when AI strategy daily updates are skipped." },
   { offset = 0x7484, name = "active_game", type = "bool", doc = "Nonzero once an active in-game session is running (checked by `CEventWindow` and `CWorld::DailyUpdate`)." },
   { offset = 0x7485, name = "clearing", kind = "mut", type = "bool", doc = "Nonzero while `CWorld::Clear` (`0x74a260`) is clearing the world." },
+  { offset = 0x74c8, name = "save_loader", type = "usize", doc = "Active save-loader pointer (`0` outside save loading)." },
   { offset = 0x74dc, name = "observer_runs_time", type = "bool", doc = "Nonzero when the game allows an observer with no country to run time." },
   { offset = 0x74e0, name = "messages_active", type = "bool", doc = "Nonzero while world message dispatch is active." },
 ]

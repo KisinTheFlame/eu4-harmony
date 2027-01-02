@@ -26,7 +26,7 @@ use eu4_harmony_core_native::objects::{
         globals::{MAP, ROUTE_POLICY, SPECIAL_COUNTRIES, ZERO_STRENGTH_CONST},
         tag,
     },
-    list, Country, CountryManager, Map, Province, RouteOptions, Unit,
+    list, AiAgent, Country, CountryManager, Map, Province, ProvinceGeometry, RouteOptions, Technology, Terrain, Unit, UnitTask,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -39,24 +39,24 @@ const PROVINCE_BY_ID: usize = 0x9aa80;
 const BASE_FRIENDLY_STRENGTH: usize = 0x1fd3b38;
 const MAX_SUPPORT_DISTANCE: usize = 0x233fc7c;
 
-const AGENT_COUNTRY_TAG: usize = 0x28;
-const COUNTRY_WAR_ALLIES: usize = 0x1bc0;
-const COUNTRY_WAR_ENEMIES: usize = 0x1b88;
-const TECH_COMBAT_WIDTH: usize = 0x8c;
+const AGENT_COUNTRY_TAG: usize = AiAgent::COUNTRY_TAG;
+const COUNTRY_WAR_ALLIES: usize = Country::WAR_ALLIES;
+const COUNTRY_WAR_ENEMIES: usize = Country::WAR_ENEMIES;
+const TECH_COMBAT_WIDTH: usize = Technology::COMBAT_WIDTH;
 
-const PROVINCE_REGION: usize = 0x340;
-const TERRAIN_PENALTY: usize = 0xd4;
-const GEOM_NEIGHBOR_SET_BEGIN: usize = 0x180;
-const GEOM_NEIGHBOR_SET_END: usize = 0x188;
+const PROVINCE_REGION: usize = Province::LANDMASS;
+const TERRAIN_PENALTY: usize = Terrain::PENALTY;
+const GEOM_NEIGHBOR_SET_BEGIN: usize = ProvinceGeometry::NEIGHBOR_SET;
+const GEOM_NEIGHBOR_SET_END: usize = ProvinceGeometry::NEIGHBOR_SET + 8;
 
-const MAP_LINEAR_DISTANCE: usize = 0x31;
-const MAP_PROVINCE_CENTERS: usize = 0x6c0;
-const MAP_CENTER_STRIDE: usize = 0x230;
-const MAP_CENTER_POS: usize = 0x7c;
+const MAP_LINEAR_DISTANCE: usize = Map::SPHERICAL;
+const MAP_PROVINCE_CENTERS: usize = Map::STATIC_PROVINCES;
+const MAP_CENTER_STRIDE: usize = ProvinceGeometry::SIZE;
+const MAP_CENTER_POS: usize = ProvinceGeometry::POS_XY;
 
-const UNIT_IS_FLEET_SLOT: usize = 0x88;
-const UNIT_SIEGE_ALLOW_FLAG: usize = 0x209;
-const TASK_KIND_SLOT: usize = 0x50;
+const UNIT_IS_FLEET_SLOT: usize = Unit::IS_FLEET;
+const UNIT_SIEGE_ALLOW_FLAG: usize = Unit::SIEGE_ALLOW_FLAG;
+const TASK_KIND_SLOT: usize = UnitTask::KIND;
 
 const FIXED_SCALE: i64 = 0x1f40000; // 1000 << 15
 const ENEMY_BASE_STRENGTH: i64 = 0x8000;

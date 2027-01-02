@@ -18,9 +18,10 @@ pub const MOST: usize = 100_000;
 /// The most countries the game has: one for every tag index.
 const MOST_COUNTRIES: usize = i16::MAX as usize + 1;
 
-/// The game's array type: its data at `+8`, its count (i32) at `+0x14`.
+/// The game's array type: its data at `+8`, its count (i32) at `+0x14`, total size `0x18`.
 pub const ARRAY_DATA: usize = 0x8;
 pub const ARRAY_COUNT: usize = 0x14;
+pub const ARRAY_SIZE: usize = 0x18;
 
 /// One node of a list ([`list`]): where it is, and the item it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

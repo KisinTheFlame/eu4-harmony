@@ -20,6 +20,7 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_heap;
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{list, History};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::RefCell;
@@ -66,13 +67,13 @@ const UNDATED_SENTINEL: i32 = 0x029c_77f8;
 /// Token id excluded from sentinel date propagation (`0x7e7d47`).
 const SKIP_TOKEN_ID: i32 = 0x28d9;
 /// Node size allocated on the game's heap (`[item, prev, next, removed_flag]`).
-const NODE_SIZE: usize = 0x20;
+const NODE_SIZE: usize = list::NODE_SIZE;
 /// Offset of the deferred-deletion flag byte inside a list node; when non-zero,
 /// the node's item has already been destroyed during active iteration.
-const NODE_REMOVED: usize = 0x18;
+const NODE_REMOVED: usize = list::REMOVED;
 /// Offset of the list's active-iteration flag byte (`objects::list::CHANGING`):
 /// while non-zero, removals destroy items in place and mark `NODE_REMOVED`.
-const LIST_CHANGING: usize = 0x34;
+const LIST_CHANGING: usize = History::CHILDREN + list::CHANGING;
 /// Lists shorter than this stay on the game's original code with zero indexing
 /// overhead.
 const INDEX_THRESHOLD: u32 = 32;

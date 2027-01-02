@@ -24,6 +24,7 @@
 //! evaluation.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::{Token, TriggerSwitchEffect};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::collections::HashMap;
@@ -32,12 +33,12 @@ use std::sync::{LazyLock, RwLock};
 use super::{TOKEN_QUOTED_OFFSET, TOKEN_TEXT_CAP, TOKEN_TEXT_OFFSET};
 
 /// Size of `CToken` in bytes (4-byte token ID + `char[512]` + `u8 is_quoted` + 3 B pad).
-const TOKEN_SIZE: usize = 0x208;
+const TOKEN_SIZE: usize = Token::SIZE;
 
 /// Offsets inside `CTriggerSwitchEffect` (`0x70` B).
-const TRIGGER_PTR_OFFSET: usize = 0x38;
-const EFFECTS_BEGIN_OFFSET: usize = 0x58;
-const EFFECTS_END_OFFSET: usize = 0x60;
+const TRIGGER_PTR_OFFSET: usize = TriggerSwitchEffect::TRIGGER;
+const EFFECTS_BEGIN_OFFSET: usize = TriggerSwitchEffect::EFFECTS;
+const EFFECTS_END_OFFSET: usize = TriggerSwitchEffect::EFFECTS + 8;
 
 /// Inside `CTriggerSwitchEffect::Read` (`0x69edf0`): replaces the 141-byte
 /// `std::vector<CToken>::push_back` sequence.

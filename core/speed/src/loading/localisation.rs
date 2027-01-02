@@ -36,6 +36,7 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{LocalisationCollection, LocalisationEntry, LocalisationRecord, LocalisationStore, LoggerTable};
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::{Cell, RefCell};
@@ -63,28 +64,28 @@ const CHECK_COLLISIONS: usize = 0x16fd7a0;
 use eu4_harmony_core_native::game_string::{CLEAR_STORE, LOCALISATION};
 /// Offsets in `[LOCALISATION]` (`+8..+0x10` collections, `+0x20` shared text
 /// arena).
-const STORE_COLLECTIONS: usize = 0x08;
-const STORE_COLLECTIONS_END: usize = 0x10;
-const STORE_ARENA: usize = 0x20;
+const STORE_COLLECTIONS: usize = LocalisationStore::COLLECTIONS;
+const STORE_COLLECTIONS_END: usize = LocalisationStore::COLLECTIONS + 8;
+const STORE_ARENA: usize = LocalisationStore::ARENA_BEGIN;
 /// Offsets in a `0x68`-byte language collection.
-const COL_ENTRIES: usize = 0x20;
-const COL_ENTRIES_END: usize = 0x28;
-const COL_RECORDS: usize = 0x38;
-const COL_RECORDS_END: usize = 0x40;
-const COL_FILES: usize = 0x50;
-const ENTRY_SIZE: usize = 0x10;
-const RECORD_SIZE: usize = 0x18;
-const RECORD_KEY: usize = 0x08;
-const RECORD_VAL: usize = 0x0c;
-const RECORD_FILE: usize = 0x10;
-const RECORD_LINE: usize = 0x14;
+const COL_ENTRIES: usize = LocalisationCollection::ENTRIES;
+const COL_ENTRIES_END: usize = LocalisationCollection::ENTRIES + 8;
+const COL_RECORDS: usize = LocalisationCollection::RECORDS;
+const COL_RECORDS_END: usize = LocalisationCollection::RECORDS + 8;
+const COL_FILES: usize = LocalisationCollection::FILES;
+const ENTRY_SIZE: usize = LocalisationEntry::SIZE;
+const RECORD_SIZE: usize = LocalisationRecord::SIZE;
+const RECORD_KEY: usize = LocalisationRecord::KEY;
+const RECORD_VAL: usize = LocalisationRecord::VAL;
+const RECORD_FILE: usize = LocalisationRecord::FILE;
+const RECORD_LINE: usize = LocalisationRecord::LINE;
 
 /// `[0x2349598]`: the logger category table (`+4` bucket count, `+8` buckets
 /// of `(entry: *const u32, next: usize)`). Category 5 (`text.log`) is
 /// registered only when `-debug` is passed (`0x872863`).
 const LOGGERS: usize = 0x2349598;
-const LOGGERS_BUCKETS: usize = 0x04;
-const LOGGERS_TABLE: usize = 0x08;
+const LOGGERS_BUCKETS: usize = LoggerTable::BUCKETS;
+const LOGGERS_TABLE: usize = LoggerTable::TABLE;
 const TEXT_LOG_CATEGORY: u32 = 5;
 
 pub const SPEED_UP: SpeedUp = SpeedUp::new("localisation", "loading", points, true);

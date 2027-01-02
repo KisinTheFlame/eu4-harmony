@@ -16,9 +16,9 @@ use std::num::NonZeroUsize;
 /// `std::vector<CModifier*>::_Emplace_reallocate(vec, end, &added)` for `set + 0x38`.
 pub const ADDED_VEC_PUSH: usize = game_heap::PTR_VEC_EMPLACE_REALLOC.rva();
 
-pub const ADDED_CAP: usize = 0x48;
-pub const PAIRS_OWNER: usize = 0x50;
-pub const CAP: usize = 0x60;
+pub const ADDED_CAP: usize = ModifierSet::ADDED + 0x10;
+pub const PAIRS_OWNER: usize = ModifierSet::PAIRS_OWNER;
+pub const CAP: usize = ModifierSet::CAP;
 
 /// Sentinel stored in empty slots of a by-modifier set, skipped during merges.
 pub const EMPTY_MODIFIER: i32 = ModifierSet::NONE;

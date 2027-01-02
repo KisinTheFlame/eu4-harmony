@@ -14,17 +14,17 @@ use eu4_harmony_core_native::layout::NativeValue;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     campaign::{tag, Tag},
-    Country, CountryDiplomacy, CountryRelation, HistoryEntry, ModifierType, Province, PtrVec, SubjectEntry, SubjectRelation, SubjectType,
+    list, Country, CountryDiplomacy, CountryRelation, History, HistoryEntry, ModifierType, Province, PtrVec, SubjectEntry, SubjectRelation, SubjectType,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 pub(crate) const SUBJECT_TYPE_OBJ: usize = SubjectRelation::TYPE;
-pub(crate) const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
-pub(crate) const HIST_NODE_CHILD_HEAD: usize = 0x20;
-const HIST_NODE_CHILD_TAIL: usize = 0x28;
-const HIST_NODE_CHILD_COUNT: usize = 0x30;
+pub(crate) const MODIFIER_TRANSFORM_OFFSET: usize = ModifierType::TRANSFORM;
+pub(crate) const HIST_NODE_CHILD_HEAD: usize = History::CHILDREN;
+const HIST_NODE_CHILD_TAIL: usize = History::CHILDREN + list::TAIL;
+const HIST_NODE_CHILD_COUNT: usize = History::CHILDREN + list::COUNT;
 
 /// Fast non-cryptographic hasher for internal integer and pointer cache keys.
 #[derive(Default)]

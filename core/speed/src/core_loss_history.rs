@@ -48,7 +48,7 @@ const MAX_CACHE_ENTRIES: usize = 65_536;
 const PROV_OWNER_HIST_E: usize = Province::OWNER_HISTORY + 8;
 const PROV_CORE_HIST_E: usize = Province::CORE_HISTORY + 8;
 /// Embedded `CHistory` at `prov + 0x30`: list head `+0x20`, tail `+0x28`, count `+0x30`.
-const PROV_TREE: usize = 0x30;
+const PROV_TREE: usize = Province::HISTORY;
 use crate::campaign_cache::HIST_NODE_CHILD_HEAD as TREE_NODE_CHILDREN_HEAD;
 const PROV_TREE_HEAD: usize = PROV_TREE + TREE_NODE_CHILDREN_HEAD;
 

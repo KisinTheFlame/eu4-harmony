@@ -30,7 +30,7 @@
 //! Checked mode (`speed::checked`) verifies every reused Pass-2 verdict against
 //! a live call to `0xd2f6b0`.
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::Country;
+use eu4_harmony_core_native::objects::{list, Country};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -40,17 +40,17 @@ const UPDATE_TRIGGERED_MODIFIERS_FN: usize = 0x2ec1d0;
 const EVAL_TRIGGERED_MODIFIER_FN: usize = 0xd2f6b0;
 
 /// `CCountry + 0x220`: doubly-linked list head of active `CTriggeredModifier*`.
-const COUNTRY_TRIGMOD_HEAD: usize = 0x220;
+const COUNTRY_TRIGMOD_HEAD: usize = Country::TRIGGERED_MODIFIERS;
 /// `CCountry + 0x228`: doubly-linked list tail (validated at `0x2ec9b4` alongside count).
-const COUNTRY_TRIGMOD_TAIL: usize = 0x228;
+const COUNTRY_TRIGMOD_TAIL: usize = Country::TRIGGERED_MODIFIERS + list::TAIL;
 /// `CCountry + 0x230`: `i32` count of active triggered modifiers.
-const COUNTRY_TRIGMOD_COUNT: usize = 0x230;
+const COUNTRY_TRIGMOD_COUNT: usize = Country::TRIGGERED_MODIFIERS + list::COUNT;
 /// `CLinkedList + 0x14` (`CCountry + 0x234`): nonzero when removal is deferred
 /// without decrementing `+0x10` count (`0x190afa`).
-const LIST_DEFERRED_DELETE: usize = 0x14;
+const LIST_DEFERRED_DELETE: usize = list::CHANGING;
 const COUNTRY_TRIGMOD_DEFERRED: usize = COUNTRY_TRIGMOD_HEAD + LIST_DEFERRED_DELETE;
 /// Doubly-linked list node `+0x10`: `next` pointer (`*node` is `mod_ptr`).
-const LIST_NODE_NEXT: usize = 0x10;
+const LIST_NODE_NEXT: usize = list::NEXT;
 
 const UNSET: u8 = 0xff;
 

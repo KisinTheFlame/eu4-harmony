@@ -173,6 +173,8 @@ native_object! {
 }
 
 impl GreatProject {
+    /// Vtable offset answering whether this great project is currently active.
+    pub const IS_ACTIVE: usize = 0x58;
     /// Vtable offset checking whether a country may upgrade this great project.
     pub const CAN_UPGRADE: usize = 0x60;
     /// Vtable offset computing modifier-adjusted upgrade duration.
@@ -259,6 +261,20 @@ native_object! {
         grid_height: i32 @ 0x2c,
         /// Nonzero once the map has finished initialization.
         ready: bool @ 0x30,
+        /// Nonzero when distances wrap/use spherical projection.
+        spherical: bool @ 0x31,
+        /// Terrain pixel grid pointer.
+        terrain_grid: usize @ 0x278,
+        /// River bitmap object pointer ([`RiverMap`]).
+        river_map: Option<RiverMap> @ 0x2f8,
+        /// Embedded `std::unordered_map<std::string, CRegion*>`.
+        addr regions_by_name @ 0x590,
+        /// Embedded `std::unordered_map<std::string, CSuperRegion*>`.
+        addr superregions_by_name @ 0x650,
+        /// Contiguous [`ProvinceGeometry`] storage (`std::vector<ProvinceGeometry>`).
+        sub static_provinces: StructVec<ProvinceGeometry> @ 0x6c0,
+        /// Secondary province ID grid pointer.
+        prov_grid2: usize @ 0x6d8,
         /// Contiguous province storage (`std::vector<Province>`).
         sub provinces: StructVec<Province> @ 0x6f0,
         /// Terrain definitions (`std::vector<Terrain*>`).
@@ -283,10 +299,16 @@ native_object! {
         by_modifier: bool @ 0x10,
         /// Added modifier sets (`std::vector<CModifierSet*>`).
         sub added: PtrVec<ModifierSet> @ 0x38,
+        /// Embedded `CArray` header whose vtable frees [`Self::PAIRS`].
+        addr pairs_owner @ 0x50,
         /// Backing array of `(id: i32, value: i32)` pairs.
         mut pairs: usize @ 0x58,
+        /// Allocated capacity of [`Self::PAIRS`] (`i32`).
+        mut cap: i32 @ 0x60,
         /// Number of active entries in [`Self::PAIRS`] (`i32`).
         mut count: i32 @ 0x64,
+        /// Special-unit modifier category (`i32`).
+        special_category: i32 @ 0x154,
         /// Named modifier set key (`std::string`).
         sub name: NativeString @ 0x158,
     }
@@ -307,6 +329,8 @@ native_object! {
         sub owner_history: PtrVec<HistoryEntry> @ 0x88,
         /// Core-change history vector (`std::vector<HistoryEntry*>`).
         sub core_history: PtrVec<HistoryEntry> @ 0xa0,
+        /// Forts exerting zone of control over this province (`std::vector<CProvince*>`).
+        sub zoc_forts: PtrVec<Province> @ 0xb8,
         /// Institution progress vector (`std::vector<i32>`, fixed-point thousandths).
         sub institutions: ValVec<i32> @ 0xd0,
         /// Trade node pointer.
@@ -319,6 +343,8 @@ native_object! {
         state: Option<ProvinceState> @ 0x2e0,
         /// Scripted named modifiers (`std::vector<CNamedModifier*>`).
         sub named_modifiers: PtrVec<NamedModifier> @ 0x2f0,
+        /// Contiguous landmass / region pointer.
+        landmass: usize @ 0x340,
         /// Units currently located in this province (`list` of `CUnit*`).
         sub units: PtrList<Unit> @ 0x350,
         /// Active siege in this province (`CSiege*`).
@@ -343,6 +369,8 @@ native_object! {
         religion: Option<Religion> @ 0x448,
         /// Trade good pointer.
         trade_good: Option<TradeGood> @ 0x458,
+        /// Previous owner country tag (`Tag`).
+        prev_owner: Tag @ 0x460,
         /// Owner country tag.
         owner: Tag @ 0x468,
         /// Controller country tag.
@@ -359,8 +387,14 @@ native_object! {
         sub constructions: PtrList<Construction> @ 0x4d8,
         /// Parliament seat assigned to this province (`None` when none).
         parliament_seat: Option<ParliamentSeat> @ 0x518,
+        /// Continent definition pointer.
+        continent: usize @ 0x560,
         /// Years of separatism left (`i32`, saved as `nationalism`).
         separatism: i32 @ 0x5a0,
+        /// Per-tech-group discovery dates (`std::vector<i32>`).
+        sub tech_dates: ValVec<i32> @ 0x5a8,
+        /// Per-religion discovery dates (`std::vector<i32>`).
+        sub rel_dates: ValVec<i32> @ 0x5c0,
         /// Discovery bitset (`u32*`, indexed by country tag index).
         discovered_by: usize @ 0x5e0,
         /// Center-of-reformation conversion progress (`i32`).
@@ -377,6 +411,8 @@ native_object! {
         remaining_loot: i32 @ 0x8c8,
         /// Fort mothball state (`MOTHBALLED` when mothballed).
         mothball: u8 @ 0x8f4,
+        /// Pending discovery-spread queue ([`ProvinceDiscoveryPending`]).
+        sub discovery_pending: ProvinceDiscoveryPending @ 0x8f8,
         /// Flags byte (`HIDDEN_BIT`, `TRADE_COMPANY_BIT`, `CITY_BIT`).
         hidden: u8 @ 0x958,
         /// Fog/discovery byte (`FOGGED_BIT`, `UNDISCOVERED_BIT`).
@@ -391,6 +427,31 @@ native_object! {
         fort_level_mothballed: i32 @ 0x2ddc,
         /// Active fort level (`i32`).
         fort_level: i32 @ 0x2de0,
+        /// Nonzero when primary cached previous owner tag is initialized.
+        prev_owner_1_init: bool @ 0x2dfa,
+        /// Primary cached previous owner tag (unaligned `Tag`).
+        prev_owner_1_tag: Tag @ 0x2dfc,
+        /// Nonzero when secondary cached previous owner tag is initialized.
+        prev_owner_2_init: bool @ 0x2e04,
+        /// Secondary cached previous owner tag (unaligned `Tag`).
+        prev_owner_2_tag: Tag @ 0x2e06,
+    }
+}
+
+impl Province {
+    /// Vtable offset of `CPersistent::Write` (`(object, writer)`).
+    pub const WRITE_SLOT: usize = 0x08;
+}
+
+native_object! {
+    /// Pending discovery-spread queue embedded at [`Province::DISCOVERY_PENDING`].
+    pub struct ProvinceDiscoveryPending (size = 0x20) {
+        /// 10-byte pending discovery records array pointer.
+        data: usize @ 0x10,
+        /// Allocated record capacity (`i32`).
+        cap: i32 @ 0x18,
+        /// Pending record count (`i32`).
+        mut count: i32 @ 0x1c,
     }
 }
 
@@ -403,22 +464,42 @@ native_object! {
 }
 
 native_object! {
-    /// A province's map geometry data (at [`Province::GEOMETRY`]).
-    pub struct ProvinceGeometry {
+    /// A province's map geometry data (`0x230` bytes, at [`Province::GEOMETRY`] / [`Map::STATIC_PROVINCES`]).
+    pub struct ProvinceGeometry (size = 0x230) {
         /// Province display name (`std::string`).
         sub name: NativeString @ 0x10,
         /// Terrain type (`CTerrain*`).
         terrain_type: Option<Terrain> @ 0x30,
         /// Static map area containing this province ([`AreaDefinition`]).
         area: Option<AreaDefinition> @ 0x40,
+        /// Packed `(x: i16, y: i16)` map center coordinates (`u32`).
+        pos_xy: u32 @ 0x7c,
+        /// Embedded run-length pixel span shape ([`ProvinceShape`]).
+        sub shapes: ProvinceShape @ 0x130,
         /// Province ID (`i32`).
         id: i32 @ 0x150,
         /// Neighbor adjacency records (`std::vector<Adjacency>`).
         sub adjacent: StructVec<Adjacency> @ 0x168,
+        /// Fast neighbor ID lookup vector (`std::vector<i32>`).
+        sub neighbor_set: ValVec<i32> @ 0x180,
+        /// Trade winds direction/strength (`u32`).
+        trade_winds: u32 @ 0x19c,
         /// Land and lake bitflags (`u8`).
         terrain: u8 @ 0x228,
         /// Climate bitflags (`u8`, including [`Self::IMPASSABLE`]).
-        climate: u8 @ 0x229,
+        mut climate: u8 @ 0x229,
+        /// Zone-of-control bypass flag byte (`u8`).
+        zoc_bypass: u8 @ 0x22a,
+    }
+}
+
+native_object! {
+    /// Run-length pixel span shape embedded at [`ProvinceGeometry::SHAPES`].
+    pub struct ProvinceShape (size = 0x20) {
+        /// Packed 6-byte pixel span vector (`begin@0x00, end@0x08, cap@0x10`).
+        sub spans: ValVec<u8> @ 0x00,
+        /// Cached last-span pointer.
+        last_span: usize @ 0x18,
     }
 }
 
@@ -449,6 +530,14 @@ native_object! {
 }
 
 native_object! {
+    /// River bitmap holder (`Map::RIVER_MAP`).
+    pub struct RiverMap {
+        /// River bitmap pixel buffer pointer.
+        pixels: usize @ 0x28,
+    }
+}
+
+native_object! {
     /// Runtime area instance (`ProvinceState::AREA`).
     pub struct RuntimeArea {
         /// Static map area definition pointer ([`AreaDefinition`]).
@@ -459,6 +548,10 @@ native_object! {
 native_object! {
     /// A terrain type (`map/terrain.txt`).
     pub struct Terrain {
+        /// Attacker combat roll penalty (`i32`).
+        penalty: i32 @ 0xd4,
+        /// Nonzero for inland sea tiles.
+        inland_sea: bool @ 0x109,
         /// Terrain key (`std::string`, e.g. `farmlands`).
         sub name: NativeString @ 0x118,
     }
@@ -517,6 +610,8 @@ native_object! {
     pub struct TradeNode (size = 0x138) {
         /// Backing [`TradeNodeEntry`] array indexed by country tag index.
         entries: usize @ 0x18,
+        /// Active member records (`std::vector<TradeNodeMember>`).
+        sub members: StructVec<TradeNodeMember> @ 0x40,
         /// Static definition pointer.
         definition: Option<TradeNodeDefinition> @ 0xa8,
         /// Total trade value in thousandths of a ducat (`i32`).
@@ -580,6 +675,14 @@ native_object! {
         has_merchant: bool @ 0xae,
         /// Current trading policy pointer, or null before assignment.
         policy: usize @ 0xb0,
+    }
+}
+
+native_object! {
+    /// One active member entry (`0x0c` bytes) in [`TradeNode::MEMBERS`].
+    pub struct TradeNodeMember (size = 0xc) {
+        /// Member country tag (`Tag`).
+        tag: Tag @ 0x00,
     }
 }
 

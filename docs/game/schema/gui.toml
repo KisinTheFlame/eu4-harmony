@@ -494,10 +494,52 @@ fields = [
 ]
 
 [structs.MessageIconHolder]
-doc = "Holder of pending diplomatic message icons (`InGameIdler::MESSAGE_ICON_HOLDER`)."
+doc = "Holder of pending diplomatic message icons and topbar alerts (`CAlertManager`, `InGameIdler::MESSAGE_ICON_HOLDER`)."
 size = 0x7000
 fields = [
+  { offset = 0x28, name = "alerts", kind = "addr", doc = "Inline table of 114 [`AlertSlot`] entries (`AlertSlot::SIZE` bytes each)." },
+  { offset = 0x4af8, name = "round_robin", kind = "mut", type = "u32", doc = "Round-robin alert refresh cursor (`u32`)." },
   { offset = 0x4c78, name = "icons", kind = "sub", type = "PtrList<MessageIcon>", doc = "Embedded doubly-linked list (`crate::objects::list`) of [`MessageIcon`] pointers." },
+]
+
+[structs.AlertSlot]
+doc = "One alert slot (`0xa8` bytes) inside [`MessageIconHolder::ALERTS`]."
+size = 0xa8
+fields = [
+  { offset = 0x18, name = "dismissed", type = "bool", doc = "Nonzero when dismissed (`mgr + 0x40 + i * 0xa8`)." },
+  { offset = 0x19, name = "disabled", type = "bool", doc = "Nonzero when disabled (`mgr + 0x41 + i * 0xa8`)." },
+  { offset = 0x20, name = "window", type = "Option<GuiWindow>", doc = "Alert icon window (`mgr + 0x48 + i * 0xa8`)." },
+  { offset = 0x30, name = "instant_text", kind = "sub", type = "NativeString", doc = "Instant tooltip text (`mgr + 0x58 + i * 0xa8`)." },
+  { offset = 0x50, name = "delayed_text", kind = "sub", type = "NativeString", doc = "Delayed tooltip text (`mgr + 0x78 + i * 0xa8`)." },
+  { offset = 0xa0, name = "priority", type = "i32", doc = "Alert priority (`mgr + 0xc8 + i * 0xa8`)." },
+]
+
+[structs.SaveListEntry]
+doc = "Save list row sub-object (`SaveGameEntry + 0x20`, `this` of `0x11bfbc0`)."
+fields = [
+  { offset = 0x260, name = "path", kind = "sub", type = "NativeString", doc = "Save file path (`std::string`)." },
+]
+
+[structs.SaveGameEntry]
+doc = "Save-list item in the load/save browser (vtable `0x1d65e28`)."
+fields = [
+  { offset = 0xa0, name = "is_dir", type = "bool", doc = "Nonzero when this row represents a directory." },
+  { offset = 0xa8, name = "meta", kind = "addr", doc = "Embedded `CSaveGameMeta` payload." },
+  { offset = 0x1a8, name = "is_cloud", type = "bool", doc = "Nonzero for Steam Cloud saves." },
+  { offset = 0x280, name = "path", kind = "sub", type = "NativeString", doc = "Save file path (`std::string`)." },
+]
+
+[structs.GraphicDatabase]
+doc = "Graphics sprite/mesh database (`InGameIdler::MAP` hash buckets)."
+fields = [
+  { offset = 0xec, name = "bucket_count", type = "u32", doc = "Hash bucket count (`u32`)." },
+  { offset = 0xf0, name = "buckets", type = "usize", doc = "Hash bucket array pointer." },
+]
+
+[structs.DiplomacyView]
+doc = "Diplomacy view panel (`CDiplomacyView`)."
+fields = [
+  { offset = 0x138, name = "tag", type = "Tag", doc = "Currently inspected country tag (`Tag`)." },
 ]
 
 [structs.MouseInput]
@@ -707,10 +749,24 @@ doc = "A sprite type defined in `.gfx` files (`classes::SPRITE_TYPE`, `spritetyp
 vtable = "SpriteType"
 fields = [
   { offset = 0x10, name = "name", kind = "sub", type = "NativeString", doc = "Sprite name (`GFX_...`, `std::string`)." },
-  { offset = 0x44, name = "loaded", kind = "mut", type = "bool", doc = "Nonzero while its graphics group has loaded it (`group` u32 sits at `+0x40`)." },
+  { offset = 0x40, name = "group", type = "i32", doc = "Graphics load group index (`i32`)." },
+  { offset = 0x44, name = "loaded", kind = "mut", type = "bool", doc = "Nonzero while its graphics group has loaded it." },
+  { offset = 0x70, name = "primary_tex", kind = "sub", type = "NativeString", doc = "Primary texture path (`std::string`)." },
+  { offset = 0x150, name = "entries", kind = "sub", type = "StructVec<SpriteAnimationEntry>", doc = "Animation overlay texture entries (`std::vector<SpriteAnimationEntry>`)." },
+  { offset = 0x1e8, name = "mask_tex", kind = "sub", type = "NativeString", doc = "Mask texture path (`std::string`)." },
   { offset = 0x258, name = "texture", type = "i32", doc = "Texture ID (`i32`, `-1` while unloaded)." },
   { offset = 0x288, name = "shown", type = "u32", doc = "Number of currently shown sprites referencing this type (`u32`)." },
   { offset = 0x28c, name = "lazy", type = "bool", doc = "Nonzero when loaded lazily on first shown sprite and unloaded on last hide." },
+]
+
+[structs.SpriteAnimationEntry]
+doc = "One animation overlay entry (`0x98` bytes) in [`SpriteType::ENTRIES`]."
+size = 0x98
+fields = [
+  { offset = 0x10, name = "tex1", kind = "sub", type = "NativeString", doc = "First overlay texture path (`std::string`)." },
+  { offset = 0x30, name = "tex2", kind = "sub", type = "NativeString", doc = "Second overlay texture path (`std::string`)." },
+  { offset = 0x80, name = "tex1_ptr", type = "usize", doc = "Loaded first overlay texture pointer." },
+  { offset = 0x88, name = "tex2_ptr", type = "usize", doc = "Loaded second overlay texture pointer." },
 ]
 
 [structs.SubwindowEntry]
