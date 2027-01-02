@@ -7,8 +7,8 @@
 pub mod log;
 pub mod cost;
 pub mod heap;
-pub mod icu;
 pub mod lang;
+pub mod line_break;
 pub mod loc;
 pub mod mods;
 pub mod notice;

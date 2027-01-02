@@ -159,7 +159,7 @@ Start at [docs/README.md](docs/README.md) for game internals, development tools,
 
 ### Building from source
 
-Requires Windows 10 (1903+) x64, [rustup](https://rustup.rs/) (reads [rust-toolchain.toml](rust-toolchain.toml)), and Visual Studio C++ Build Tools. An EU4 1.37.5 install is needed only to run the framework, offline checks, and test games.
+Requires Windows 10 x64, [rustup](https://rustup.rs/) (reads [rust-toolchain.toml](rust-toolchain.toml)), and Visual Studio C++ Build Tools. An EU4 1.37.5 install is needed only to run the framework, offline checks, and test games.
 
 ```powershell
 cargo build --release

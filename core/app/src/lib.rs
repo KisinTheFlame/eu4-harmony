@@ -35,7 +35,7 @@ mod startup;
 mod startup_failure;
 mod this_build;
 
-use eu4_harmony_core_base::{self as base, heap, icu, lang, log, notice, paths, report, settings};
+use eu4_harmony_core_base::{self as base, heap, lang, log, notice, paths, report, settings};
 use eu4_harmony_core_capabilities as capabilities;
 use eu4_harmony_core_dev as dev;
 use eu4_harmony_core_framework_ui as framework_ui;
@@ -271,13 +271,6 @@ unsafe fn before_any_present(device: Option<*mut std::ffi::c_void>, frame: Optio
 
 fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
     let baseline = baseline::recognize(&m).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Baseline))?;
-    icu::load().map_err(|reason| {
-        if icu::is_missing_system_icu(&reason) {
-            Failure { reason, notice: Some(notice::Message::new("EU4HARMONY_STARTUP_OLD_WINDOWS")), outdated_proxy: false, triage: None }
-        } else {
-            Failure::from(reason)
-        }
-    })?;
     dev::load(&paths::core_dir()?)?;
     if dev::fail_startup() {
         return Err("fail-startup is on in dev.toml's [test-switches]".to_string().into());
@@ -630,9 +623,6 @@ mod cross_crate_tests {
 
         let (sev, msg) = resolve_startup_dialog("old proxy", Some(Message::new("EU4HARMONY_PROXY_OUTDATED")), false, None, false);
         assert_eq!((sev, msg.key()), (Severity::Warning, "EU4HARMONY_PROXY_OUTDATED"));
-
-        let (sev, msg) = resolve_startup_dialog("no icu", Some(Message::new("EU4HARMONY_STARTUP_OLD_WINDOWS")), false, None, false);
-        assert_eq!((sev, msg.key()), (Severity::Warning, "EU4HARMONY_STARTUP_OLD_WINDOWS"));
 
         let diagnosis = Diagnosis::WrongVersion { version: "1.36.2".into() };
         let (sev, msg) = resolve_startup_dialog("mismatch", None, false, Some(&diagnosis), true);

@@ -15,6 +15,7 @@ eu4-harmony-folders = { path = "../../folders" }
 eu4-harmony-loc = { path = "../../loc" }
 eu4-harmony-logging = { path = "../../logging" }
 eu4-harmony-manifest = { path = "../../manifest" }
+icu_segmenter = { workspace = true }
 miniz_oxide = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",

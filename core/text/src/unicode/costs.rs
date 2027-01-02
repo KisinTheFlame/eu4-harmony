@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 /// Questions about where a line may break.
 pub static BREAK_QUESTIONS: Cost = Cost::new();
-/// A text's breaks worked out by ICU (a question about a text neither asked
-/// about just before nor kept).
+/// A text's breaks worked out by Unicode line breaking (a question about a
+/// text neither asked about just before nor kept).
 pub static BREAKS: Cost = Cost::new();
 /// A text's breaks found among those kept (a question about a text not asked
 /// about just before, but met earlier).

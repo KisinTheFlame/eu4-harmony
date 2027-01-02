@@ -10,7 +10,6 @@ l_trad_chinese:
  EU4HARMONY_STARTUP_MODIFIED_EXE:0 "偵測到遊戲資料夾裡的 eu4.exe 與 Steam 原版 1.37.5 不一致（例如曾被其他補丁修改或檔案不完整）。為避免衝突，本次未載入 Harmony，遊戲將以原版執行。\n\nHarmony 已內建返回主選單不重啟、效能提升、修正繼承人重名與成就選項，無需再使用修改版 eu4.exe。請在 Steam 中右鍵點擊《歐陸風雲 IV》→ 內容 → 已安裝檔案 → 驗證遊戲檔案的完整性，以還原原版 eu4.exe（無需重裝 Harmony），然後重新啟動遊戲。"
  EU4HARMONY_STARTUP_UNSUPPORTED_OR_MODIFIED_EXE:0 "偵測到目前的 eu4.exe 與 Steam 平台的 Windows 版 1.37.5 不一致——遊戲可能不是 1.37.5，或 eu4.exe 已被修改或損毀。本次未載入 Harmony，遊戲將以原版執行。\n\n請在 Steam 中確認遊戲版本為 1.37.5，並右鍵點擊《歐陸風雲 IV》→ 內容 → 已安裝檔案 → 驗證遊戲檔案的完整性以還原原版 eu4.exe，然後重新啟動遊戲。"
  EU4HARMONY_STARTUP_CONFLICTING_DLLS:0 "偵測到遊戲資料夾中同時載入了其他第三方 DLL，與 Harmony 存在衝突（$DLLS$）。為避免遊戲異常，本次未載入 Harmony，遊戲將以原版執行。\n\n請將這些檔案移出遊戲資料夾，然後重新啟動遊戲。"
- EU4HARMONY_STARTUP_OLD_WINDOWS:0 "目前的 Windows 版本過舊，缺少系統內建的 icu.dll 元件，而 Harmony 需要 Windows 10 1903 或更新版本。本次未載入 Harmony，遊戲將以原版執行。\n\n如需使用 Harmony，請升級 Windows 系統；如果不再使用 Harmony，請從遊戲資料夾刪除或移走 version.dll。"
  EU4HARMONY_STARTUP_GAME_MISMATCH:0 "偵測到目前執行的《歐陸風雲 IV》遊戲檔案或記憶體狀態與 Harmony 支援的 Steam 平台的 Windows 版 1.37.5 不一致。為避免遊戲閃退，本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的 Mod 不會生效）。\n\n常見原因包括：\n• 第三方注入工具、遊戲覆蓋層、外部補丁或防毒軟體在啟動時修改了遊戲記憶體；\n• 目前遊戲版本尚未受此版本 Harmony 支援。\n\n完整校驗詳情已寫入遊戲文件資料夾下的 eu4-harmony/logs/report.txt。"
  EU4HARMONY_PROXY_OUTDATED:0 "遊戲資料夾裡的 version.dll 版本過舊，無法與目前版本 Harmony 配合。本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的 Mod 不會生效）。\n\n請從最新版 Harmony（Steam 工作坊資料夾或壓縮檔）中重新複製 version.dll 到遊戲資料夾，覆蓋 eu4.exe 旁的舊檔案。"
  EU4HARMONY_PROXY_UPDATED_RESTART:0 "Harmony 已自動更新遊戲資料夾裡的 version.dll，但未能自動重啟遊戲。\n\n更新已完成，請手動關閉遊戲後重新啟動，即可使用新版本。"

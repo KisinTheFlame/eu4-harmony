@@ -159,7 +159,7 @@ eu4-harmony game menu return               # 返回主菜单
 
 ### 从源码构建
 
-需要 Windows 10 (1903+) x64、[rustup](https://rustup.rs/)（自动读取 [rust-toolchain.toml](rust-toolchain.toml)）和 Visual Studio C++ 生成工具。只有运行框架、离线依赖点检查和隔离测试游戏需要安装 EU4 1.37.5。
+需要 Windows 10 x64、[rustup](https://rustup.rs/)（自动读取 [rust-toolchain.toml](rust-toolchain.toml)）和 Visual Studio C++ 生成工具。只有运行框架、离线依赖点检查和隔离测试游戏需要安装 EU4 1.37.5。
 
 ```powershell
 cargo build --release
