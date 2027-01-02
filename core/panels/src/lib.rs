@@ -200,7 +200,7 @@ const PROHIBITED: usize = 0xdb;
 pub const COUNTRY_VIEW_LOCKED: usize = 0x12eb;
 const OPEN: GameFunction<1> = GameFunction::at(0x8208a0);
 const BUTTON: GameFunction<3> = GameFunction::at(0x1548920);
-const TABS: [&CStr; 14] = [
+pub const TABS: [&CStr; 14] = [
     c"tab_economy",
     c"tab_technology",
     c"tab_court",

@@ -255,4 +255,13 @@ mod tests {
         owner.reset();
         assert_ne!(e, register(hud(), true));
     }
+
+    #[test]
+    fn every_country_view_tab_button_has_a_verified_header_fallback_key() {
+        for tab in panels::TABS {
+            let name = tab.to_str().unwrap();
+            let key = eu4_harmony_core_world::domain::dialogs::tab_fallback_key(name);
+            assert!(key.is_some_and(|k| k.starts_with("HEADER_")), "missing HEADER_* fallback key for country view tab {name:?}: {key:?}");
+        }
+    }
 }

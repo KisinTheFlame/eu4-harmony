@@ -31,6 +31,8 @@ const AREA_REGION: usize = 0x18;
 const REGION_NAME: usize = 0x30;
 const REGION_INDEX: usize = 0x7c;
 const COASTAL_SEA: u8 = 0x80;
+const TECH_GROUP_KEY: usize = 0x10;
+const TECH_GROUP_DISPLAY_NAME: usize = 0x40;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = topbar::points();
@@ -75,6 +77,15 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x9df659, "48 8b 40 28 48 8b 48 40 48 85 c9 74 06 48 8b 41 18 eb 03 49 8b c5 8b 48 7c", "Province sea region index for exploration range")
             .uses(&[Province::GEOMETRY, GEOMETRY_AREA, AREA_REGION, REGION_INDEX]),
         Point::keep(0x9df9f3, "4d 8d 4d 30", "Sea region display name for exploration hint").uses(&[REGION_NAME]),
+        Point::keep(0x32bd20, "48 8b 81 48 24 00 00 c3", "Country technology group getter").uses(&[Country::TECH_GROUP]),
+        Point::keep(0xb7f636, "e8 e5 c6 7a ff 48 8b 08 4c 8b 41 40", "Technology tab tooltip queries technology group display name")
+            .uses(&[TECH_GROUP_DISPLAY_NAME]),
+        Point::keep(0x84f019, "48 8d 51 10 48 83 7a 18 10", "Technology group display name reads group key").uses(&[TECH_GROUP_KEY]),
+        Point::keep(0x363860, "48 8d 81 18 1a 00 00 c3", "Country subject tags vector getter").uses(&[Country::SUBJECTS]),
+        Point::keep(0xb7f719, "e8 42 41 7e ff 48 8b c8 e8 1a f4 50 ff 48 85 c0 75 3a", "Subjects tab delayed tooltip when country has no subjects"),
+        Point::keep(0x37be90, "4c 8b 81 b8 21 00 00 48 b8 0d c3 30 0c c3 30 0c c3 4c 2b 81 b0 21 00 00", "Country active estates non-empty predicate")
+            .uses(&[Country::ESTATES, Country::ESTATES + 8]),
+        Point::keep(0xb7f7b3, "e8 d8 c6 7f ff 84 c0 75 3b", "Estates tab delayed tooltip when country has no estates"),
     ]);
     points
 }
@@ -545,51 +556,79 @@ fn shield(m: &Memory, ctx: &World, index: i32) -> GResult<Snapshot> {
     answer(vec![], vec![])
 }
 
-fn named_key(name: &str) -> Option<&'static str> {
+fn named_key(name: &str) -> Option<(&'static str, Option<&'static str>)> {
     Some(match name {
-        "closebutton" => "CLOSE",
-        "category_button_map" => "CATEGORY_MAP",
-        "category_button_political" => "CATEGORY_POLITICAL",
-        "category_button_economical" => "CATEGORY_ECONOMICAL",
-        "category_button_geographical" => "CATEGORY_GEOGRAPHICAL",
-        "add_mapmode_button" => "ADD_MAPMODE_TT",
-        "remove_mapmode_button" => "REMOVE_MAPMODE_TT",
-        "more_mapmodes_locked" => "LOCK_MORE_MAPMODES",
-        "zoom_in" => "ZOOM_IN",
-        "zoom_out" => "ZOOM_OUT",
-        "button_outliner" | "tablet_outliner_button" => "BUTTON_OUTLINER_IRO",
-        "button_outliner_options" => "BUTTON_OUTLINER_OPTIONS",
-        "ledger_relations" => "LEDGER_RELATIONS",
-        "button_home" => "M_HOME_BUTTON",
-        "button_gotofocus" => "M_FOCUS_BUTTON",
-        "button_goto" => "M_GOTO_BUTTON",
-        "msg_combat" => "SIDEMENU_msg_combat",
-        "msg_diplo" => "SIDEMENU_msg_diplo",
-        "msg_trade" => "SIDEMENU_msg_trade",
-        "msg_government" => "SIDEMENU_msg_government",
-        "msg_event" => "SIDEMENU_msg_event",
-        "menu_button" => "M_MENU_BUTTON",
-        "ledger_button" => "M_LEDGER_BUTTON",
-        "history_button" => "M_HISTORY_BUTTON",
-        "observer_select_country" => "OBSERVER_SELECT_COUNTRY",
-        "observer_unselect" => "OBSERVER_UNSELECT",
-        "hotjoin_request_check_accept" => "ACCEPT",
-        "hotjoin_request_check_decline" => "DECLINE",
-        "button_clear" => "MESSAGE_CLEAR_BUTTON_TOOLTIP",
-        "button_search" => "MESSAGE_SEARCH_BUTTON_TOOLTIP",
-        "search_edit" | "header_search" => "MESSAGE_SEARCH_TOOLTIP",
+        "closebutton" => ("CLOSE", None),
+        "category_button_map" => ("CATEGORY_MAP", None),
+        "category_button_political" => ("CATEGORY_POLITICAL", None),
+        "category_button_economical" => ("CATEGORY_ECONOMICAL", None),
+        "category_button_geographical" => ("CATEGORY_GEOGRAPHICAL", None),
+        "add_mapmode_button" => ("ADD_MAPMODE_TT", None),
+        "remove_mapmode_button" => ("REMOVE_MAPMODE_TT", None),
+        "more_mapmodes_locked" => ("LOCK_MORE_MAPMODES", None),
+        "zoom_in" => ("ZOOM_IN", None),
+        "zoom_out" => ("ZOOM_OUT", None),
+        "button_outliner" | "tablet_outliner_button" => ("BUTTON_OUTLINER_IRO", None),
+        "button_outliner_options" => ("BUTTON_OUTLINER_OPTIONS", None),
+        "ledger_relations" => ("LEDGER_RELATIONS", None),
+        "button_home" => ("M_HOME_BUTTON", None),
+        "button_gotofocus" => ("M_FOCUS_BUTTON", None),
+        "button_goto" => ("M_GOTO_BUTTON", None),
+        "msg_combat" => ("SIDEMENU_msg_combat", None),
+        "msg_diplo" => ("SIDEMENU_msg_diplo", None),
+        "msg_trade" => ("SIDEMENU_msg_trade", None),
+        "msg_government" => ("SIDEMENU_msg_government", None),
+        "msg_event" => ("SIDEMENU_msg_event", None),
+        "ledger_button" => ("M_LEDGER_BUTTON", None),
+        "history_button" => ("M_HISTORY_BUTTON", None),
+        "menubar_modifiers_button" => ("MODIFIERS_STRATEGIC_EFFECTS", None),
+        "observer_select_country" => ("OBSERVER_SELECT_COUNTRY", Some("OBSERVER_SELECT_COUNTRY_D")),
+        "observer_unselect" => ("OBSERVER_UNSELECT", None),
+        "hotjoin_request_check_accept" => ("ACCEPT", None),
+        "hotjoin_request_check_decline" => ("DECLINE", None),
+        "deselect_all" => ("DESELECT_ALL", Some("DESELECT_ALL_DESC")),
+        "reinforcebutton" => ("REINFORCE_UNITS", Some("REINFORCE_UNITS_DRO")),
+        "ledger_national_stastistics" => ("LEDGER_NATIONAL_STASTISTICS", None),
+        "ledger_national_comparison" => ("LEDGER_NATIONAL_COMPARISON", None),
+        "ledger_economics" => ("LEDGER_ECONOMICS", None),
+        "ledger_military_statistics" => ("LEDGER_MILITARY_STATISTICS", None),
+        "leader_maneuever" | "maneuver_icon" => ("MANEUEVER", None),
+        "leader_siege" | "siege_icon" => ("SIEGE", None),
+        "leader_fire" | "fire_icon" => ("FIRE", None),
+        "leader_shock" | "shock_icon" => ("SHOCK", None),
+        "OPENbutton" => ("OPEN_LOG", None),
+        "logcat_combat" => ("LOGFILTER_logcat_combat", None),
+        "logcat_diplomacy" => ("LOGFILTER_logcat_diplomacy", None),
+        "logcat_government" => ("LOGFILTER_logcat_government", None),
+        "logcat_trade" => ("LOGFILTER_logcat_trade", None),
+        "logcat_events" => ("LOGFILTER_logcat_events", None),
+        "msg_icons_filter_me" => ("FILTER_ME", None),
+        "msg_icons_filter_interesting" => ("FILTER_INTERESTING", None),
+        "msg_icons_filter_other" => ("FILTER_OTHER", None),
+        "button_clear" => ("MESSAGE_CLEAR_BUTTON_TOOLTIP", None),
+        "button_search" => ("MESSAGE_SEARCH_BUTTON_TOOLTIP", None),
+        "search_edit" | "header_search" => ("MESSAGE_SEARCH_TOOLTIP", None),
+        _ => return None,
+    })
+}
+
+/// Fallback localisation key for country-view tab controls (`0xb7f2bb..0xb7f45b`),
+/// consulted only when the element definition provides neither main nor delayed tooltip text.
+pub fn tab_fallback_key(name: &str) -> Option<&'static str> {
+    Some(match name {
         "tab_court" => "HEADER_COURT",
-        "tab_government" => "HEADER_GOVERNMENT",
+        "tab_gov" | "tab_government" => "HEADER_GOVERNMENT",
         "tab_diplomacy" => "HEADER_DIPLOMACY",
         "tab_economy" => "HEADER_ECONOMY",
         "tab_trade" => "HEADER_TRADE",
         "tab_technology" => "HEADER_TECHNOLOGY",
         "tab_ideas" => "HEADER_IDEAS",
-        "tab_missions" => "HEADER_MISSIONS",
+        "tab_missions" => "HEADER_MISSION",
         "tab_decisions" => "HEADER_DECISIONS",
-        "tab_stability" => "HEADER_STABILITY",
+        "tab_stability" => "HEADER_STABILITY_EXPANSION",
         "tab_religion" => "HEADER_RELIGION",
         "tab_military" => "HEADER_MILITARY",
+        "tab_natives" => "HEADER_NATIVES",
         "tab_subjects" => "HEADER_SUBJECTS",
         "tab_estates" => "HEADER_ESTATES",
         _ => return None,
@@ -609,14 +648,78 @@ fn substitute_country(raw: &[u8], country: &[u8]) -> Vec<u8> {
     result
 }
 
+/// Formats a country-view tab tooltip with the native dynamic suffixes and delayed explanations
+/// in `0xb7f460..0xb7f800`:
+/// - `tab_technology` (`0xb7f5a5..0xb7f6bb`): appends `" (<tech group>)"` via `0x32bd20` + slot `+0x40` (`0x84f010`);
+/// - `tab_subjects` (`0xb7f6ce..0xb7f75b`): sets delayed `"NO_CURR_SUBJECTS_TT"` when `0x363860` (`country + 0x1a18`) is empty;
+/// - `tab_estates` (`0xb7f76c..0xb7f7ec`): sets delayed `"NO_CURR_ESTATES_TT"` when `0x37be90` (`country + 0x21b0`) is empty.
+fn tab_fallback_hover(m: &Memory, ctx: &World, name: &str, key: &'static str) -> GResult<Snapshot> {
+    use eu4_harmony_core_native::objects::EstateEntry;
+    let mut main = game_string::unformatted(m, key)?;
+    let mut delayed = Vec::new();
+    let tag = ctx.player.seen_as();
+    let viewer_country = || -> GResult<Option<Country>> {
+        let idx = tag.index();
+        if idx < 0 {
+            return Ok(None);
+        }
+        Ok(ctx.countries.get(m, idx as usize)?)
+    };
+    match name {
+        "tab_technology" if tag.valid() => {
+            if let Some(c) = viewer_country()? {
+                if let Some(group) = c.tech_group(m)? {
+                    let group_key = game_string::key(m, group.addr() + TECH_GROUP_KEY)?;
+                    let group_name = game_string::unformatted(m, &group_key)?;
+                    main.extend_from_slice(b" (");
+                    main.extend_from_slice(&group_name);
+                    main.push(b')');
+                }
+            }
+        }
+        "tab_subjects" => {
+            if let Some(c) = viewer_country()? {
+                let begin = c.subjects().begin(m)?;
+                let end = c.subjects().end(m)?;
+                if end.wrapping_sub(begin) < size_of::<Tag>() {
+                    delayed = game_string::unformatted(m, "NO_CURR_SUBJECTS_TT")?;
+                }
+            }
+        }
+        "tab_estates" => {
+            if let Some(c) = viewer_country()? {
+                let (begin, end) = c.estates().bounds(m)?;
+                if end.wrapping_sub(begin) < EstateEntry::SIZE {
+                    delayed = game_string::unformatted(m, "NO_CURR_ESTATES_TT")?;
+                }
+            }
+        }
+        _ => {}
+    }
+    trimmed_answer(main, delayed)
+}
+
 fn control(m: &Memory, ctx: &World, name: &GameText, def_main: &GameText, def_delayed: &GameText) -> GResult<Snapshot> {
     let name = std::str::from_utf8(name.as_bytes()).unwrap_or_default();
     if let Some(tip) = topbar::read(m, ctx, name)? {
         return Ok(tip);
     }
-    if let Some(key) = named_key(name) {
-        let delayed = if name == "observer_select_country" { game_string::unformatted(m, "OBSERVER_SELECT_COUNTRY_D")? } else { vec![] };
+    if name == "menu_button" {
+        let mut main = game_string::unformatted(m, "M_MENU_BUTTON")?;
+        line(&mut main, &game_string::localized_with(m, c"SHORTCUT".as_ptr() as usize, &[(c"KEY", b"Esc")])?);
+        return trimmed_answer(main, vec![]);
+    }
+    if let Some((key, delayed_key)) = named_key(name) {
+        let delayed = match delayed_key {
+            Some(d) => game_string::unformatted(m, d)?,
+            None => vec![],
+        };
         return trimmed_answer(game_string::unformatted(m, key)?, delayed);
+    }
+    if def_main.as_bytes().is_empty() && def_delayed.as_bytes().is_empty() {
+        if let Some(key) = tab_fallback_key(name) {
+            return tab_fallback_hover(m, ctx, name, key);
+        }
     }
     let tag = ctx.player.seen_as();
     let expand = |raw: &[u8]| -> GResult<Vec<u8>> {
@@ -748,9 +851,43 @@ mod tests {
     fn only_explicit_control_names_override_definitions() {
         for name in ["next", "cancel", "close", "close_button", "back_button", "icon_score_rank", "GotoButton"] {
             assert_eq!(named_key(name), None);
+            assert_eq!(tab_fallback_key(name), None);
         }
-        assert_eq!(named_key("closebutton"), Some("CLOSE"));
-        assert_eq!(named_key("button_goto"), Some("M_GOTO_BUTTON"));
+        assert_eq!(named_key("closebutton"), Some(("CLOSE", None)));
+        assert_eq!(named_key("button_goto"), Some(("M_GOTO_BUTTON", None)));
+        assert_eq!(named_key("observer_select_country"), Some(("OBSERVER_SELECT_COUNTRY", Some("OBSERVER_SELECT_COUNTRY_D"))));
+        assert_eq!(named_key("deselect_all"), Some(("DESELECT_ALL", Some("DESELECT_ALL_DESC"))));
+        assert_eq!(named_key("reinforcebutton"), Some(("REINFORCE_UNITS", Some("REINFORCE_UNITS_DRO"))));
+        assert_eq!(named_key("logcat_government"), Some(("LOGFILTER_logcat_government", None)));
+        for (tab, expected) in [
+            ("tab_court", "HEADER_COURT"),
+            ("tab_gov", "HEADER_GOVERNMENT"),
+            ("tab_government", "HEADER_GOVERNMENT"),
+            ("tab_diplomacy", "HEADER_DIPLOMACY"),
+            ("tab_economy", "HEADER_ECONOMY"),
+            ("tab_trade", "HEADER_TRADE"),
+            ("tab_technology", "HEADER_TECHNOLOGY"),
+            ("tab_ideas", "HEADER_IDEAS"),
+            ("tab_missions", "HEADER_MISSION"),
+            ("tab_decisions", "HEADER_DECISIONS"),
+            ("tab_stability", "HEADER_STABILITY_EXPANSION"),
+            ("tab_religion", "HEADER_RELIGION"),
+            ("tab_military", "HEADER_MILITARY"),
+            ("tab_natives", "HEADER_NATIVES"),
+            ("tab_subjects", "HEADER_SUBJECTS"),
+            ("tab_estates", "HEADER_ESTATES"),
+        ] {
+            assert_eq!(named_key(tab), None, "{tab} must defer to non-empty .gui definitions first");
+            assert_eq!(tab_fallback_key(tab), Some(expected));
+        }
+        let image = Image::new();
+        let world = Object::new(8);
+        let countries = Object::new(8);
+        let ctx = observing(&world, &countries);
+        let custom =
+            control(image.memory(), &ctx, &text(b"tab_gov".to_vec()).unwrap(), &text(b"Mod Government".to_vec()).unwrap(), &text(b"Delayed".to_vec()).unwrap())
+                .unwrap();
+        assert_eq!(custom, answer(b"Mod Government".to_vec(), b"Delayed".to_vec()).unwrap());
         assert_eq!(substitute_country(b"\xa7Y$COUNTRY$\xa7! $COUNTRY$ $OTHER$", b"F\x99"), b"\xa7YF\x99\xa7! F\x99 $OTHER$");
     }
 
@@ -815,5 +952,85 @@ mod tests {
         assert_eq!(terra_sea_hint(false, true, false, true, true, None, true), TerraSeaHint::OutOfRange);
         assert_eq!(terra_sea_hint(false, true, true, true, false, None, true), TerraSeaHint::Blocked);
         assert_eq!(terra_sea_hint(false, true, true, true, false, None, false), TerraSeaHint::None);
+    }
+
+    #[test]
+    fn dynamic_country_tab_tooltips_include_tech_group_and_empty_subjects_or_estates_delayed_text() {
+        use eu4_harmony_core_native::objects::EstateEntry;
+        const ARENA: &[u8] = b"HEADER_TECHNOLOGY\0Technology\0western\0Western\0HEADER_SUBJECTS\0Subjects\0NO_CURR_SUBJECTS_TT\0You do not currently have any subject nations.\0HEADER_ESTATES\0Estates\0NO_CURR_ESTATES_TT\0You do not currently have any estates.\0";
+        fn fnv1(key: &[u8]) -> usize {
+            key.iter().fold(0x811c_9dc5u32, |h, &b| h.wrapping_mul(0x0100_0193) ^ (b as i8 as i32 as u32)) as usize
+        }
+        fn val_offset(key: &[u8]) -> usize {
+            let pos = ARENA.windows(key.len() + 1).position(|w| &w[..key.len()] == key && w[key.len()] == 0).unwrap();
+            pos + key.len() + 1
+        }
+        extern "C" fn find_text(arena_base: usize, hash: usize) -> usize {
+            for key in [&b"HEADER_TECHNOLOGY"[..], b"western", b"HEADER_SUBJECTS", b"NO_CURR_SUBJECTS_TT", b"HEADER_ESTATES", b"NO_CURR_ESTATES_TT"] {
+                if fnv1(key) == hash {
+                    return arena_base + val_offset(key);
+                }
+            }
+            0
+        }
+        let image = Image::new();
+        let m = image.memory();
+        let arena_base = ARENA.as_ptr() as usize;
+        let loc = Object::new(0x30)
+            .u64(0, arena_base as u64)
+            .u64(game_string::LOCALISATION_ARENA, arena_base as u64)
+            .u64(game_string::LOCALISATION_ARENA_END, (arena_base + ARENA.len()) as u64);
+        image.u64(game_string::LOCALISATION, loc.at() as u64).function(game_string::FIND_TEXT.rva(), find_text as *const ());
+
+        let eng = Tag(0x0100_0001_0047_4e45);
+        let group = Object::new(0x40);
+        group.set(TECH_GROUP_KEY, b"western\0");
+        group.set(TECH_GROUP_KEY + game_string::SIZE, &7usize.to_le_bytes());
+        group.set(TECH_GROUP_KEY + game_string::CAPACITY, &15usize.to_le_bytes());
+
+        // Country 1: Western tech group, 0 subjects, 0 estates.
+        let country_empty = Object::new(Country::TECH_GROUP + 16)
+            .u64(Country::TAG, eng.0)
+            .points_to(Country::TECH_GROUP, group)
+            .u64(Country::SUBJECTS, 0x1000)
+            .u64(Country::SUBJECTS + 8, 0x1000)
+            .u64(Country::ESTATES, 0x2000)
+            .u64(Country::ESTATES + 8, 0x2000);
+
+        // Country 2: 1 subject, 1 estate.
+        let fra = Tag(0x0100_0002_0041_5246);
+        let country_nonempty = Object::new(Country::TECH_GROUP + 16)
+            .u64(Country::TAG, fra.0)
+            .u64(Country::SUBJECTS, 0x1000)
+            .u64(Country::SUBJECTS + 8, (0x1000 + size_of::<Tag>()) as u64)
+            .u64(Country::ESTATES, 0x2000)
+            .u64(Country::ESTATES + 8, (0x2000 + EstateEntry::SIZE) as u64);
+
+        let countries = Object::new(24).points_to(8, country_empty).points_to(16, country_nonempty);
+        let world = Object::new(8);
+        let empty = GameText::empty();
+
+        let ctx_eng = World {
+            world: NativeWorld::from_addr(world.at()).unwrap(),
+            date: 0,
+            countries: CountryTable::from_addr(countries.at()).unwrap(),
+            player: crate::player::Player::Plays(eng),
+        };
+        assert_eq!(
+            control(m, &ctx_eng, &text(b"tab_technology".to_vec()).unwrap(), &empty, &empty).unwrap(),
+            answer(b"Technology (Western)".to_vec(), vec![]).unwrap()
+        );
+        assert_eq!(
+            control(m, &ctx_eng, &text(b"tab_subjects".to_vec()).unwrap(), &empty, &empty).unwrap(),
+            answer(b"Subjects".to_vec(), b"You do not currently have any subject nations.".to_vec()).unwrap()
+        );
+        assert_eq!(
+            control(m, &ctx_eng, &text(b"tab_estates".to_vec()).unwrap(), &empty, &empty).unwrap(),
+            answer(b"Estates".to_vec(), b"You do not currently have any estates.".to_vec()).unwrap()
+        );
+
+        let ctx_fra = World { player: crate::player::Player::Plays(fra), ..ctx_eng };
+        assert_eq!(control(m, &ctx_fra, &text(b"tab_subjects".to_vec()).unwrap(), &empty, &empty).unwrap(), answer(b"Subjects".to_vec(), vec![]).unwrap());
+        assert_eq!(control(m, &ctx_fra, &text(b"tab_estates".to_vec()).unwrap(), &empty, &empty).unwrap(), answer(b"Estates".to_vec(), vec![]).unwrap());
     }
 }

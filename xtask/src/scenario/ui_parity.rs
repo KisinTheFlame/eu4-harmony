@@ -1404,6 +1404,8 @@ pub(super) fn hover_targets<'a>(tree: &'a NativeUiTree, focus_prefixes: &'a [&st
         "monarchists",
     ];
     let bounds = client_bounds(tree);
+    let tabs_focused = focus_prefixes.contains(&"countryview_tabs");
+    let effective_max = if tabs_focused { max.max(20) } else { max };
     let mut ranked = Vec::new();
     for (w, c) in controls(tree, focus_prefixes) {
         let Some(r) = c.screen_rect else { continue };
@@ -1418,10 +1420,12 @@ pub(super) fn hover_targets<'a>(tree: &'a NativeUiTree, focus_prefixes: &'a [&st
             usize::MAX
         } else if let Some(i) = HIGHLIGHTS.iter().position(|&n| n == c.name) {
             i
-        } else if c.name.starts_with("f_button_") {
+        } else if tabs_focused && c.name.starts_with("tab_") {
             HIGHLIGHTS.len()
-        } else if first && w.path.contains("outliner") {
+        } else if c.name.starts_with("f_button_") {
             HIGHLIGHTS.len() + 1
+        } else if first && w.path.contains("outliner") {
+            HIGHLIGHTS.len() + 2
         } else {
             usize::MAX
         };
@@ -1440,12 +1444,12 @@ pub(super) fn hover_targets<'a>(tree: &'a NativeUiTree, focus_prefixes: &'a [&st
     ranked.sort_by_key(|(_, rank, _)| *rank);
     let mut seen = BTreeSet::new();
     let mut result: Vec<_> = ranked.into_iter().map(|(_, _, t)| t).filter(|t| seen.insert((t.path, t.name, t.kind))).collect();
-    if max >= 3 && result.len() > max && !result[..max].iter().any(|t| t.path.ends_with("[0]")) {
+    if effective_max >= 3 && result.len() > effective_max && !result[..effective_max].iter().any(|t| t.path.ends_with("[0]")) {
         if let Some(i) = result.iter().position(|t| t.path.ends_with("[0]")) {
-            result.swap(max - 1, i);
+            result.swap(effective_max - 1, i);
         }
     }
-    result.truncate(max);
+    result.truncate(effective_max);
     result
 }
 
@@ -2355,6 +2359,9 @@ impl Tour<'_> {
             ("estates", "countryestatesview"),
         ] {
             self.tab(&format!("tab_{tab}"))?;
+            if tab == "economy" {
+                self.stop(&format!("{prefix}_country_tabs"), &["countryview_tabs"])?;
+            }
             let id = if tab == "diplomacy" { "diplomacy_self" } else { tab };
             if tab == "missions" {
                 self.record_window_roi(&format!("{prefix}_missions_icons"), &[page], 60, 0.025)?;
@@ -3431,6 +3438,47 @@ mod tests {
         let mut mb_bad_text = mb;
         mb_bad_text.tree.windows[10] = msg_row(10, true, 44, "Rival Announced");
         assert!(!diff_runs(&run(ma), &run(mb_bad_text)).is_empty());
+
+        // 5. Focusing `countryview_tabs` hovers all 14 `tab_*` buttons without truncating at `max_hovers = 10`.
+        let tab_names = [
+            "tab_economy",
+            "tab_technology",
+            "tab_court",
+            "tab_gov",
+            "tab_diplomacy",
+            "tab_trade",
+            "tab_religion",
+            "tab_missions",
+            "tab_decisions",
+            "tab_ideas",
+            "tab_stability",
+            "tab_military",
+            "tab_subjects",
+            "tab_estates",
+        ];
+        let mut tabs_win = window("countryview_tabs");
+        tabs_win.path = "countryview/countryview_tabs".into();
+        let proto = tabs_win.controls[0].clone();
+        tabs_win.controls = tab_names
+            .iter()
+            .enumerate()
+            .map(|(idx, &name)| NativeElementSnapshot {
+                name: name.into(),
+                kind: "button".into(),
+                visible: true,
+                position: GuiPoint { x: idx as i32 * 38, y: 168 },
+                screen_rect: Some(ScreenRect { x: 20 + idx as i32 * 38, y: 168, w: 36, h: 36 }),
+                disabled: Some(false),
+                frame: Some(1),
+                ..proto.clone()
+            })
+            .collect();
+        let mut tabs_tree = capture().tree;
+        tabs_tree.windows = vec![tabs_win];
+        let selected: BTreeSet<&str> = hover_targets(&tabs_tree, &["countryview_tabs"], 10).into_iter().map(|t| t.name).collect();
+        for expected in tab_names {
+            assert!(selected.contains(expected), "countryview_tabs hover selection dropped {expected:?}: {selected:?}");
+        }
     }
 
     impl Capture {

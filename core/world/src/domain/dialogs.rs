@@ -29,7 +29,7 @@ pub mod peace;
 pub mod rename;
 mod unit_cursor;
 pub mod war;
-pub use hover::{country_cores, Hover, MapTarget, Modifiers};
+pub use hover::{country_cores, tab_fallback_key, Hover, MapTarget, Modifiers};
 pub use offers::{Check, Decision, Offer, OfferId, Rule};
 
 fn text(bytes: Vec<u8>) -> GResult<GameText> {
