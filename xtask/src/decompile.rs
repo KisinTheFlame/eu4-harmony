@@ -1,6 +1,6 @@
 //! Persistent Ghidra headless decompilation (`cargo xtask decompile`).
 mod bridge;
-mod config;
+pub(crate) mod config;
 mod format;
 mod types;
 
@@ -39,7 +39,9 @@ enum Mode {
 struct ParsedDecompile {
     mode: Mode,
     module: String,
+    linux: bool,
     game_dir: Option<PathBuf>,
+    raw_targets: Vec<String>,
 }
 
 pub fn run(raw: &[String]) -> Result<()> {
@@ -53,26 +55,33 @@ pub fn run(raw: &[String]) -> Result<()> {
     }
 
     let toolchain = config::resolve_toolchain(&dev_dir)?;
-    let dir = eu4_harmony_folders::game_dir(parsed.game_dir.as_deref())?;
-    let module_path = dir.join(&parsed.module);
-    if !module_path.is_file() {
-        return Err(format!("cannot find {}", module_path.display()));
-    }
+    let (module_path, module_name) = if parsed.linux {
+        let p = crate::sym::cache::discover_linux_binary(&dev_dir).ok_or_else(|| crate::sym::cache::missing_linux_binary_guide(&dev_dir))?;
+        (p, String::from("eu4-linux"))
+    } else {
+        let dir = eu4_harmony_folders::game_dir(parsed.game_dir.as_deref())?;
+        let p = dir.join(&parsed.module);
+        if !p.is_file() {
+            return Err(format!("cannot find {}", p.display()));
+        }
+        (p, parsed.module.clone())
+    };
     let bridge_hash = bridge::bridge_hash();
 
     match parsed.mode {
         Mode::Init { rebuild } => {
             let sha256 = crate::saves::hash_file(&module_path)?;
             config::record_sha256(&dev_dir, &module_path, &sha256);
-            let layout = config::project_layout(&dev_dir, &parsed.module, &sha256, &bridge_hash);
+            let layout = config::project_layout(&dev_dir, &module_name, &sha256, &bridge_hash);
             if !rebuild {
                 if let Some(ready) = layout.read_ready() {
                     println!("already initialized: {} ({}) at {}", ready.module, &ready.sha256[..16.min(ready.sha256.len())], layout.root.display());
                     return Ok(());
                 }
             }
-            let (image_base, image_size) = read_pe_image_bounds(&module_path)?;
-            println!("initializing persistent Ghidra project for {} ({})...", parsed.module, &sha256[..16.min(sha256.len())]);
+            let (image_base, image_size) =
+                if parsed.linux { crate::sym::elf::read_elf_image_bounds(&module_path)? } else { read_pe_image_bounds(&module_path)? };
+            println!("initializing persistent Ghidra project for {} ({})...", module_name, &sha256[..16.min(sha256.len())]);
             println!("cache: {}", layout.root.display());
             println!("heap: {}", toolchain.max_mem);
             let marker = bridge::init_project(&toolchain, &layout, &module_path, image_base, image_size, rebuild)?;
@@ -81,17 +90,31 @@ pub fn run(raw: &[String]) -> Result<()> {
         }
         Mode::Query { rvas, oneshot, timeout_seconds, format_options, no_types, sig_spec, type_specs } => {
             let sha256 = config::resolve_cached_sha256(&dev_dir, &module_path)?;
-            let layout = config::project_layout(&dev_dir, &parsed.module, &sha256, &bridge_hash);
+            let layout = config::project_layout(&dev_dir, &module_name, &sha256, &bridge_hash);
             let ready = layout.read_ready().ok_or_else(|| {
-                let module_flag = if parsed.module.eq_ignore_ascii_case("eu4.exe") { String::new() } else { format!(" --module {}", parsed.module) };
-                format!(
-                    "no analyzed Ghidra project for {} ({}); run `cargo xtask decompile --init{module_flag}` first",
-                    parsed.module,
-                    &sha256[..16.min(sha256.len())]
-                )
+                let flag = if parsed.linux {
+                    String::from(" --linux")
+                } else if module_name.eq_ignore_ascii_case("eu4.exe") {
+                    String::new()
+                } else {
+                    format!(" --module {module_name}")
+                };
+                format!("no analyzed Ghidra project for {} ({}); run `cargo xtask decompile --init{flag}` first", module_name, &sha256[..16.min(sha256.len())])
             })?;
 
-            let is_eu4 = parsed.module.eq_ignore_ascii_case("eu4.exe");
+            let rvas: Vec<u64> = if parsed.linux {
+                let mut resolved = Vec::with_capacity(parsed.raw_targets.len());
+                for raw_t in &parsed.raw_targets {
+                    let va = crate::sym::resolve_linux_target(&dev_dir, parsed.game_dir.as_deref(), raw_t)?;
+                    let rel = va.checked_sub(ready.image_base).ok_or_else(|| format!("Linux VA {va:#x} is below ELF image base {:#x}", ready.image_base))?;
+                    resolved.push(rel);
+                }
+                resolved
+            } else {
+                rvas
+            };
+
+            let is_eu4 = !parsed.linux && module_name.eq_ignore_ascii_case("eu4.exe");
             let overlay = if is_eu4 && !no_types { types::load(&crate::repo())? } else { None };
             let query_override = if let Some(ref sig) = sig_spec {
                 Some(types::parse_cli_signature(sig, overlay.as_ref())?)
@@ -104,7 +127,7 @@ pub fn run(raw: &[String]) -> Result<()> {
 
             let (image_base, mut results) = if oneshot {
                 // Oneshot pays JVM startup per invocation, so resolve `.pdata` upfront.
-                let exceptions = load_exception_table(&module_path);
+                let exceptions = if parsed.linux { None } else { load_exception_table(&module_path) };
                 let targets: Vec<DecompileTarget> = rvas
                     .iter()
                     .map(|&rva| DecompileTarget {
@@ -121,7 +144,7 @@ pub fn run(raw: &[String]) -> Result<()> {
                 // mid-function address before `.pdata` is consulted.
                 let initial_targets: Vec<DecompileTarget> = rvas
                     .iter()
-                    .map(|&rva| DecompileTarget { rva, pdata_start: None, allow_transient_recovery: false, r#override: query_override.clone() })
+                    .map(|&rva| DecompileTarget { rva, pdata_start: None, allow_transient_recovery: parsed.linux, r#override: query_override.clone() })
                     .collect();
                 bridge::decompile_warm(&toolchain, &layout, &initial_targets, timeout_seconds, overlay.as_ref())?
             };
@@ -130,7 +153,7 @@ pub fn run(raw: &[String]) -> Result<()> {
                 return Err(format!("Ghidra bridge returned {} result(s) for {} requested RVA(s)", results.len(), rvas.len()));
             }
 
-            if !oneshot {
+            if !oneshot && !parsed.linux {
                 let missed_indices: Vec<usize> = results.iter().enumerate().filter_map(|(idx, item)| (!item.ok && item.needs_pdata).then_some(idx)).collect();
                 if !missed_indices.is_empty() {
                     let exceptions = load_exception_table(&module_path);
@@ -156,7 +179,12 @@ pub fn run(raw: &[String]) -> Result<()> {
                 }
             }
 
-            let index = if is_eu4 { addresses::load(&crate::repo()).unwrap_or_default() } else { BTreeMap::new() };
+            let mut index = if is_eu4 { addresses::load(&crate::repo()).unwrap_or_default() } else { BTreeMap::new() };
+            if is_eu4 {
+                if let Some(sym_store) = crate::sym::load_optional(&dev_dir, parsed.game_dir.as_deref()) {
+                    overlay_aligned_symbols(&mut index, &sym_store, &results);
+                }
+            }
             let symbol_rvas = overlay.as_ref().map_or_else(HashMap::new, types::WireOverlay::symbol_rvas);
 
             let mut any_failed = false;
@@ -167,7 +195,7 @@ pub fn run(raw: &[String]) -> Result<()> {
                 if i > 0 {
                     println!();
                 }
-                print!("{}", format::format_item(&parsed.module, item, image_base, ready.image_size, &index, &symbol_rvas, format_options));
+                print!("{}", format::format_item(&module_name, item, image_base, ready.image_size, &index, &symbol_rvas, format_options));
             }
             if any_failed {
                 Err("one or more functions failed to decompile".into())
@@ -176,6 +204,34 @@ pub fn run(raw: &[String]) -> Result<()> {
             }
         }
         Mode::Status | Mode::Stop { .. } => unreachable!(),
+    }
+}
+
+/// Fills unnamed or unindexed Windows RVAs in `index` with high-confidence
+/// aligned symbols from the local Linux 1.37.5 companion without overwriting
+/// any curated `addresses.toml` name.
+fn overlay_aligned_symbols(index: &mut addresses::Index, store: &crate::sym::cache::SymbolStore, results: &[bridge::DecompileItemResult]) {
+    use crate::sym::cache::Confidence;
+    for aligned in &store.cache.aligned {
+        if aligned.confidence < Confidence::High {
+            continue;
+        }
+        if let Some(label) = store.short_label(aligned.win_rva, Confidence::High) {
+            let entry = index.entry(aligned.win_rva).or_default();
+            if entry.name.is_empty() {
+                entry.name = format!("[sym] {label}");
+            }
+        }
+    }
+    // Also show medium-confidence match for the queried entry function(s) themselves.
+    for item in results {
+        let entry_rva = item.entry_rva.unwrap_or(item.requested_rva);
+        if let Some(label) = store.short_label(entry_rva, Confidence::Medium) {
+            let entry = index.entry(entry_rva).or_default();
+            if entry.name.is_empty() {
+                entry.name = format!("[sym~] {label}");
+            }
+        }
     }
 }
 
@@ -318,6 +374,7 @@ fn parse_args(raw: &[String]) -> Result<ParsedDecompile> {
     let mut oneshot = false;
     let mut show_addrs = false;
     let mut no_types = false;
+    let mut linux = false;
     let mut context: Option<usize> = None;
     let mut line_range: Option<LineRange> = None;
     let mut sig_spec: Option<String> = None;
@@ -356,6 +413,10 @@ fn parse_args(raw: &[String]) -> Result<ParsedDecompile> {
             }
             "--no-types" => {
                 no_types = true;
+                i += 1;
+            }
+            "--linux" => {
+                linux = true;
                 i += 1;
             }
             "--sig" => {
@@ -415,24 +476,29 @@ fn parse_args(raw: &[String]) -> Result<ParsedDecompile> {
     if action_flags > 1 {
         return Err("--init/--rebuild, --status, and --stop cannot be combined".into());
     }
+    if linux && module.is_some() {
+        return Err("--linux and --module cannot be combined".into());
+    }
     let has_query_formatting = show_addrs || no_types || context.is_some() || line_range.is_some() || sig_spec.is_some() || !type_specs.is_empty();
     if status {
-        if !raw_rvas.is_empty() || module.is_some() || oneshot || has_query_formatting {
-            return Err("--status takes no RVA, --module, --oneshot, or query flags".into());
+        if !raw_rvas.is_empty() || module.is_some() || linux || oneshot || has_query_formatting {
+            return Err("--status takes no RVA, --module, --linux, --oneshot, or query flags".into());
         }
-        return Ok(ParsedDecompile { mode: Mode::Status, module: String::from("eu4.exe"), game_dir });
+        return Ok(ParsedDecompile { mode: Mode::Status, module: String::from("eu4.exe"), linux: false, game_dir, raw_targets: Vec::new() });
     }
     if stop {
         if !raw_rvas.is_empty() || oneshot || has_query_formatting {
             return Err("--stop takes no RVA, --oneshot, or query flags".into());
         }
-        return Ok(ParsedDecompile { mode: Mode::Stop { module }, module: String::from("eu4.exe"), game_dir });
+        let stop_mod = if linux { Some(String::from("eu4-linux")) } else { module };
+        return Ok(ParsedDecompile { mode: Mode::Stop { module: stop_mod }, module: String::from("eu4.exe"), linux, game_dir, raw_targets: Vec::new() });
     }
     if init || rebuild {
         if !raw_rvas.is_empty() || oneshot || has_query_formatting {
             return Err("--init/--rebuild takes no RVA, --oneshot, or query flags".into());
         }
-        return Ok(ParsedDecompile { mode: Mode::Init { rebuild }, module: module.unwrap_or_else(|| String::from("eu4.exe")), game_dir });
+        let init_mod = if linux { String::from("eu4-linux") } else { module.unwrap_or_else(|| String::from("eu4.exe")) };
+        return Ok(ParsedDecompile { mode: Mode::Init { rebuild }, module: init_mod, linux, game_dir, raw_targets: Vec::new() });
     }
     if context.is_some() && line_range.is_some() {
         return Err("--context and --lines cannot be combined".into());
@@ -446,12 +512,15 @@ fn parse_args(raw: &[String]) -> Result<ParsedDecompile> {
     if (sig_spec.is_some() || !type_specs.is_empty()) && raw_rvas.len() > 1 {
         return Err("--sig and --type apply to a single target RVA at a time".into());
     }
-    let active_module = module.unwrap_or_else(|| String::from("eu4.exe"));
-    let rvas = raw_rvas.iter().map(|raw| parse_rva(raw, &active_module)).collect::<Result<Vec<_>>>()?;
+    let active_module = if linux { String::from("eu4-linux") } else { module.unwrap_or_else(|| String::from("eu4.exe")) };
+    let raw_targets: Vec<String> = raw_rvas.iter().map(|s| (*s).to_string()).collect();
+    let rvas = if linux { Vec::new() } else { raw_rvas.iter().map(|raw| parse_rva(raw, &active_module)).collect::<Result<Vec<_>>>()? };
     Ok(ParsedDecompile {
         mode: Mode::Query { rvas, oneshot, timeout_seconds, format_options: FormatOptions { show_addrs, context, line_range }, no_types, sig_spec, type_specs },
         module: active_module,
+        linux,
         game_dir,
+        raw_targets,
     })
 }
 
@@ -498,6 +567,17 @@ mod tests {
         assert!(parse_args(&s(&[])).is_err());
         assert!(parse_args(&s(&["--init", "--status"])).is_err());
         assert!(parse_args(&s(&["--init", "0x8fa80"])).is_err());
+        assert!(parse_args(&s(&["--linux", "--module", "pops_api.dll", "0x1000"])).is_err());
+        let lin_init = parse_args(&s(&["--init", "--linux"])).unwrap();
+        assert!(lin_init.linux);
+        assert_eq!(lin_init.module, "eu4-linux");
+        assert!(matches!(lin_init.mode, Mode::Init { rebuild: false }));
+        let lin_stop = parse_args(&s(&["--stop", "--linux"])).unwrap();
+        assert!(lin_stop.linux);
+        assert!(matches!(lin_stop.mode, Mode::Stop { module: Some(ref m) } if m == "eu4-linux"));
+        let lin_query = parse_args(&s(&["--linux", "CCountry::GetMaximumBankLoans"])).unwrap();
+        assert!(lin_query.linux);
+        assert_eq!(lin_query.raw_targets, ["CCountry::GetMaximumBankLoans"]);
         assert!(parse_args(&s(&["--timeout", "0", "0x8fa80"])).is_err());
         assert!(parse_args(&s(&["--context", "10", "--lines", "1..5", "0x8fa80"])).is_err());
         assert!(parse_args(&s(&["pops_api.dll+0x6bd70"])).unwrap_err().contains("--module pops_api.dll"));

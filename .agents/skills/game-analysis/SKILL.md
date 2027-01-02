@@ -20,9 +20,10 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
    - In a troubleshooting zip, read `about.txt` and the `crash:` lines in `harmony-logs/core.log` / `core.prev.log` first (exact `eu4.exe` RVAs and `eu4_harmony_core.dll` offsets).
    - Inspect `minidump.dmp` with `cargo xtask crash-dump <dump> <log> '.ecxr' 'r' 'kn 30' '~*k 10'` (uses Windows `dbgeng.dll` with local build + Microsoft symbols, no debugger install needed) instead of parsing MDMP bytes by hand.
    - Map the entire crash stack in one call with `cargo xtask what --brief <rva1> <rva2> ...`, then decompile the faulting function and callers.
-1. **Check prior knowledge first (`what`)**:
-   - By RVA(s): `cargo xtask what 0x8fa80` (full notes + code references) or `cargo xtask what --brief 0x12e0f37 0x12db339 0x10a5c03` (compact containing-function & doc summary for a whole stack in one invocation).
+1. **Check prior knowledge first (`what` and optional `sym`)**:
+   - By RVA(s): `cargo xtask what 0x8fa80` (full notes + code references + aligned Linux 1.37.5 symbol when available) or `cargo xtask what --brief 0x12e0f37 0x12db339 0x10a5c03` (compact containing-function & doc summary for a whole stack in one invocation).
    - By keywords: `cargo xtask what color fill` or `cargo xtask what advisor` — case-insensitive AND search over `name` and `notes` in `docs/game/addresses.toml`. Single hits expand automatically unless `--brief` is passed.
+   - Optional 1.37.5 Linux symbol companion (`sym`): when the official Steam 1.37.5 Linux depot (`depot 236854`) is installed locally, use `cargo xtask sym find <terms>`, `sym class <Class>`, `sym file <cpp>`, `sym vtable <Class|0xRva>`, `sym getters <Class>`, or `sym win <0xRva>` to locate functions, aligned Windows RVAs, vtables, and candidate MSVC getter offsets immediately (if not installed, fall back to Windows-only `disasm`/`decompile` without blocking). Use `cargo xtask decompile --linux <Class::Method|0xVA>` to read full-symbol 1.37.5 pseudocode, then verify exact MSVC offsets and instruction bytes on Windows `eu4.exe`.
 2. **Locate addresses, callers, vtables, and strings (`disasm`)**:
    - Use pure-Rust lookup (`--module <file>` switches from `eu4.exe` to another game DLL such as `pops_api.dll`; non-`eu4.exe` modules do not apply `eu4.exe` names; `--no-stack` omits `[rsp/rbp+offset]` stack-slot hits in `refs:`):
      - `str:TEXT` / `stri:TEXT` / `wstr:TEXT`: ASCII, case-insensitive ASCII, and UTF-16LE string searches with code references.

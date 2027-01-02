@@ -71,6 +71,7 @@ pub struct GhidraToml {
     pub ghidra_dir: Option<PathBuf>,
     pub java_home: Option<PathBuf>,
     pub max_mem: Option<String>,
+    pub linux_binary: Option<PathBuf>,
 }
 
 /// Resolved Ghidra headless toolchain and JVM settings.
@@ -248,7 +249,8 @@ fn parse_ghidra_toml(path: &Path, text: &str) -> Result<GhidraToml> {
             "ghidra_dir" => out.ghidra_dir = non_empty.map(PathBuf::from),
             "java_home" => out.java_home = non_empty.map(PathBuf::from),
             "max_mem" => out.max_mem = non_empty,
-            other => return Err(format!("{}: unknown option {other:?} (expected ghidra_dir, java_home, max_mem)", path.display())),
+            "linux_binary" => out.linux_binary = non_empty.map(PathBuf::from),
+            other => return Err(format!("{}: unknown option {other:?} (expected ghidra_dir, java_home, max_mem, linux_binary)", path.display())),
         }
     }
     Ok(out)
@@ -422,10 +424,13 @@ mod tests {
 
     #[test]
     fn parses_ghidra_toml_and_rejects_unknown_keys() {
-        let parsed = parse_ghidra_toml(Path::new("ghidra.toml"), "ghidra_dir = 'C:\\ghidra'\njava_home = 'C:\\jdk'\nmax_mem = '6G'\n").unwrap();
+        let parsed =
+            parse_ghidra_toml(Path::new("ghidra.toml"), "ghidra_dir = 'C:\\ghidra'\njava_home = 'C:\\jdk'\nmax_mem = '6G'\nlinux_binary = 'D:\\depot\\eu4'\n")
+                .unwrap();
         assert_eq!(parsed.ghidra_dir, Some(PathBuf::from("C:\\ghidra")));
         assert_eq!(parsed.java_home, Some(PathBuf::from("C:\\jdk")));
         assert_eq!(parsed.max_mem.as_deref(), Some("6G"));
+        assert_eq!(parsed.linux_binary, Some(PathBuf::from("D:\\depot\\eu4")));
         assert!(parse_ghidra_toml(Path::new("ghidra.toml"), "unknown = 'x'\n").unwrap_err().contains("unknown option"));
     }
 

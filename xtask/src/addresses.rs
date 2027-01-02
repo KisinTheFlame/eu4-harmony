@@ -204,6 +204,7 @@ pub fn what(repo: &Path, query: &[String], brief: bool) -> Result<()> {
     let index = load(repo)?;
     if let Some(rvas) = parse_rva_queries(query) {
         let image = crate::game::dir().ok().and_then(|dir| Image::read(&dir.join("eu4.exe")).ok());
+        let sym_store = crate::dev_dir_path().ok().and_then(|dev_dir| crate::sym::load_optional(&dev_dir, None));
         for (i, rva) in rvas.iter().copied().enumerate() {
             if rvas.len() > 1 && !brief {
                 if i > 0 {
@@ -211,7 +212,7 @@ pub fn what(repo: &Path, query: &[String], brief: bool) -> Result<()> {
                 }
                 println!("=== {rva:#x} ===");
             }
-            what_rva(repo, &index, image.as_ref(), rva, brief)?;
+            what_rva(repo, &index, image.as_ref(), sym_store.as_ref(), rva, brief)?;
         }
         return Ok(());
     }
@@ -281,7 +282,8 @@ fn what_search(repo: &Path, index: &Index, query: &[String], brief: bool) -> Res
         [] => println!("no address matches {joined:?}"),
         [(rva, _)] if !brief => {
             let image = crate::game::dir().ok().and_then(|dir| Image::read(&dir.join("eu4.exe")).ok());
-            return what_rva(repo, index, image.as_ref(), *rva, false);
+            let sym_store = crate::dev_dir_path().ok().and_then(|dev_dir| crate::sym::load_optional(&dev_dir, None));
+            return what_rva(repo, index, image.as_ref(), sym_store.as_ref(), *rva, false);
         }
         _ => {
             println!("{} address(es) match {joined:?}:", matches.len());
@@ -303,7 +305,7 @@ fn what_search(repo: &Path, index: &Index, query: &[String], brief: bool) -> Res
 /// Looks up one RVA in the index, its explanations in the game's system
 /// pages, and then code references. Investigations are reached through the
 /// system pages.
-fn what_rva(repo: &Path, index: &Index, image: Option<&Image>, rva: u64, brief: bool) -> Result<()> {
+fn what_rva(repo: &Path, index: &Index, image: Option<&Image>, sym_store: Option<&crate::sym::cache::SymbolStore>, rva: u64, brief: bool) -> Result<()> {
     let function = image.and_then(|i| i.function(rva));
     let mut asked = vec![rva];
     match function {
@@ -314,14 +316,19 @@ fn what_rva(repo: &Path, index: &Index, image: Option<&Image>, rva: u64, brief: 
         _ => {}
     }
     for a in &asked {
+        let sym_note = sym_store.and_then(|s| s.lookup_win(*a)).map(|(aligned, sym)| {
+            let file = if sym.src_file.is_empty() { String::new() } else { format!(" [{}]", sym.src_file) };
+            format!(" | linux({}): {}{file}", aligned.confidence.label(), sym.display_name)
+        });
+        let sym_suffix = sym_note.as_deref().unwrap_or("");
         match index.get(a) {
             Some(e) => println!(
-                "{a:#x}: {}{}{}",
+                "{a:#x}: {}{}{}{sym_suffix}",
                 if e.kind.is_empty() { String::new() } else { format!("{}, ", e.kind) },
                 if e.name.is_empty() { "not named yet".to_string() } else { e.name.clone() },
                 if e.notes.is_empty() { String::new() } else { format!(" (in {})", e.notes.iter().cloned().collect::<Vec<_>>().join(", ")) }
             ),
-            None => println!("{a:#x}: not in the index"),
+            None => println!("{a:#x}: not in the index{sym_suffix}"),
         }
     }
     if brief {
