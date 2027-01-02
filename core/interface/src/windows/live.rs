@@ -78,7 +78,7 @@ const STRIP_LAYOUT: usize = 0x80c9f0;
 const TEXT_PLACE: GameFunction<2> = GameFunction::at(0x152af90);
 const TEXT_SHOW: GameFunction<1> = GameFunction::at(0x152ac90);
 const TEXT_HIDE: GameFunction<1> = GameFunction::at(0x152ad10);
-const TEXT_PLACE_SLOT: usize = 0x260;
+const TEXT_PLACE_SLOT: usize = GuiTextBox::PLACE;
 
 /// The strip's own vanilla slot count (`f_button_1..8`,
 /// docs/game/interface/extension-windows.md §5).

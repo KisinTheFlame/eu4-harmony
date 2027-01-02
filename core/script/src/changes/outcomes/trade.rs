@@ -1,8 +1,8 @@
 //! Merchant assignment and travel are distinct from arrival.
 use super::*;
-use eu4_harmony_core_native::objects::{Construction, TradeNodeEntry};
+use eu4_harmony_core_native::objects::{country::EnvoyMission, Construction, TradeNodeEntry};
 use world::envoys::{HAS_MERCHANT, MISSION};
-const TRAVEL: usize = 0x98;
+const TRAVEL: usize = EnvoyMission::PHASE;
 const RETURNING: i32 = 2;
 
 // A new trade task is attached to a specific merchant. Arrival and

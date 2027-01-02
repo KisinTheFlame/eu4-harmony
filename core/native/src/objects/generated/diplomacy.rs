@@ -141,6 +141,28 @@ impl DiplomaticCommand {
 }
 
 native_object! {
+    /// A bilateral diplomatic relation (`CRelation`: guarantee, subsidy, access, or subject base).
+    pub struct DiplomaticRelation {
+        /// First / initiating country tag (`Tag`).
+        sender: Tag @ 0x10,
+        /// Second / target country tag (`Tag`).
+        recipient: Tag @ 0x18,
+        /// Nonzero once ended/removed (also cleared during history repair).
+        mut removed: bool @ 0x28,
+        /// Nonzero once registered in active relations.
+        given: bool @ 0x29,
+    }
+}
+
+native_object! {
+    /// Fabricate-claim diplomatic action (subclass of [`DiplomaticAction`]).
+    pub struct FabricateClaimAction {
+        /// Target province pointer.
+        target: Option<Province> @ 0x40,
+    }
+}
+
+native_object! {
     /// A peace offer action (`CRequestPeaceAction`, subclass of [`DiplomaticAction`]).
     pub struct PeaceAction (size = 0x210) {
         /// Embedded peace treaty (`PeaceTreaty`, [`PeaceTreaty::SIZE`] bytes).
@@ -180,6 +202,10 @@ impl PeaceTerm {
 native_object! {
     /// A peace treaty (`CPeaceTreaty`), held inside [`PeaceAction::TREATY`].
     pub struct PeaceTreaty (size = 0x1c0) {
+        /// First negotiating country tag (`Tag`).
+        first: Tag @ 0x10,
+        /// Second negotiating country tag (`Tag`).
+        second: Tag @ 0x18,
         /// Nonzero when demanding terms (`0` when offering terms).
         demand: bool @ 0x20,
         /// Every term offered by the peace view (`std::vector<CPeaceTerm*>`).
@@ -205,6 +231,14 @@ native_object! {
     pub struct SendDiplomacyWindow (size = 0x1c8) {
         /// Action being sent (`DiplomaticAction*`).
         action: Option<DiplomaticAction> @ 0x1c0,
+    }
+}
+
+native_object! {
+    /// Active spy network mission on a target country.
+    pub struct SpyMission {
+        /// Nonzero once the spy was discovered.
+        mut discovered: bool @ 0x29,
     }
 }
 

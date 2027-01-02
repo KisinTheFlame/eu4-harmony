@@ -20,7 +20,19 @@ native_object! {
         mut save_index: i32 @ 0x35c,
         /// Country tag played by the selected save (`Tag`).
         mut save_player: Tag @ 0xc48,
+        /// Start-game confirmation panel ([`SetupStartPanel`]).
+        mut start_panel: Option<SetupStartPanel> @ 0x2ca8,
         /// Nonzero once a game start has been triggered (cleared only by the constructor).
         started: bool @ 0x2cb0,
+    }
+}
+
+native_object! {
+    /// Single-player setup start panel (`GameSetup::START_PANEL`, vtable `0x1d7ff70`).
+    pub struct SetupStartPanel {
+        /// Nonzero when ironman mode is selected on the start panel.
+        ironman: bool @ 0x280,
+        /// Open ironman save-file chooser dialog pointer.
+        mut ironman_chooser: usize @ 0x298,
     }
 }

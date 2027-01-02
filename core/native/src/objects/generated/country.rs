@@ -3,7 +3,7 @@ use crate::{
     layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
     objects::{
         campaign::Tag,
-        province::{Culture, ModifierSet, Province},
+        province::{Culture, ModifierSet, Province, ProvinceState, TradeNode},
     },
 };
 use eu4_harmony_core_macros::native_object;
@@ -78,6 +78,19 @@ native_object! {
 }
 
 native_object! {
+    /// Child / theater AI agent (`CAIAgent`).
+    pub struct AiAgent {
+        /// Country tag controlled by this agent (`Tag`).
+        country_tag: Tag @ 0x28,
+    }
+}
+
+impl AiAgent {
+    /// Vtable offset invoked for an AI agent's daily step.
+    pub const DAY: usize = 0x58;
+}
+
+native_object! {
     /// Top-level country AI controller (`CAIKing`).
     pub struct AiKing {
         /// Working child agents (`list` of agent pointers).
@@ -97,9 +110,16 @@ native_object! {
         sub sides: InlineArray<Option<BattleSide>, 2> @ 0x20,
         /// Province where the battle or siege takes place.
         province: Option<Province> @ 0x30,
+        /// Days elapsed in the current combat phase (`u32`).
+        mut phase_days: u32 @ 0x38,
         /// Nonzero once the battle result is settled.
         settled: bool @ 0x44,
     }
+}
+
+impl Battle {
+    /// Vtable offset returning combat kind (`1` land, `2` naval, `3` siege).
+    pub const KIND: usize = 0x60;
 }
 
 native_object! {
@@ -171,6 +191,8 @@ native_object! {
         stability: i32 @ 0xbd8,
         /// Embraced institutions (`std::vector<i32>`, `1` once embraced).
         sub embraced: ValVec<i32> @ 0xc68,
+        /// Active disaster pointers (`std::vector<CDisaster*>`).
+        sub active_disasters: ValVec<usize> @ 0xc98,
         /// Prestige (`i32` thousandths).
         prestige: i32 @ 0xcf8,
         /// Whether war taxes are currently raised.
@@ -251,8 +273,12 @@ native_object! {
         sub religious_reforms: StructVec<ReligiousReformEntry> @ 0x1450,
         /// Active military leaders (`list` of `CLeader*`).
         sub leaders: PtrList<Leader> @ 0x1468,
+        /// Country's envoy pools ([`EnvoyPools`]).
+        envoy_pools: Option<EnvoyPools> @ 0x1480,
         /// Capital province (`CProvince*`).
         capital: Option<Province> @ 0x14b0,
+        /// Main trading port province ID (`i32`).
+        trade_port: i32 @ 0x14d0,
         /// Three seated advisor pointers (ADM, DIP, MIL).
         sub advisor_seats: InlineArray<usize, 3> @ 0x14e0,
         /// Embedded diplomacy sub-object (`CCountryDiplomacy`).
@@ -265,6 +291,8 @@ native_object! {
         hostile_count: i32 @ 0x1554,
         /// Overlord tag (invalid when independent).
         overlord: Tag @ 0x18f0,
+        /// Target tag of the coalition this country has joined (`Tag`).
+        coalition_target: Tag @ 0x18f8,
         /// Coalition members (`list` of `Tag`).
         sub coalition: ValList<Tag> @ 0x1928,
         /// Support-independence relations (`list` of `Tag`).
@@ -283,6 +311,8 @@ native_object! {
         technology: Option<Technology> @ 0x2440,
         /// Technology group (`CTechGroup*`).
         tech_group: Option<TechGroup> @ 0x2448,
+        /// Owned province states (`std::vector<CProvinceState*>`).
+        sub states: PtrVec<ProvinceState> @ 0x24b0,
         /// Golden era start date (`i32`).
         golden_era_start: i32 @ 0x2788,
         /// Months the golden era has been extended (`i32`).
@@ -316,6 +346,8 @@ native_object! {
 native_object! {
     /// A country's diplomacy sub-object (`CCountryDiplomacy`, embedded at [`Country::DIPLOMACY`]).
     pub struct CountryDiplomacy {
+        /// Owning country pointer (`CCountry*`).
+        holder: Option<Country> @ 0x10,
         /// Subject relation records (`SubjectEntry` inline array) pointer.
         subjects: usize @ 0x128,
         /// Number of subject relation items (`i32`).
@@ -349,12 +381,20 @@ native_object! {
     pub struct CountryRelation (size = 0x48) {
         /// Owning country's diplomacy sub-object pointer (`CCountryDiplomacy*`).
         diplomacy: Option<CountryDiplomacy> @ 0x00,
+        /// Owning country's tag (`Tag`).
+        owner: Tag @ 0x08,
         /// Other country's tag (`Tag`).
         other: Tag @ 0x10,
         /// Trust toward the other country (`u8`).
         trust: u8 @ 0x1e,
         /// Favors owed (`i32` thousandths).
         favors: i32 @ 0x20,
+        /// Last spy-discovery date (`i32`).
+        mut spy_date: i32 @ 0x40,
+        /// Relation flags byte (`bit 0` = truce active).
+        mut flags: u8 @ 0x45,
+        /// Secondary relation flags byte (`bit 1` = embargo active).
+        flags_46: u8 @ 0x46,
     }
 }
 
@@ -369,6 +409,64 @@ native_object! {
 impl Dynasty {
     /// Vtable offset of the method answering whether this is a real dynasty.
     pub const VALID: usize = 0x08;
+}
+
+native_object! {
+    /// An active envoy (`CEnvoy`: colonist, merchant, or missionary).
+    pub struct Envoy {
+        /// Current envoy mission pointer.
+        mission: Option<EnvoyMission> @ 0x10,
+        /// Nonzero while this envoy is assigned away from home.
+        away: bool @ 0x18,
+        /// Envoy ID (`i32`).
+        id: i32 @ 0x44,
+    }
+}
+
+native_object! {
+    /// Mission assigned to an [`Envoy`] (such as a merchant mission).
+    pub struct EnvoyMission {
+        /// Target trade node pointer for merchant missions.
+        trade_node: Option<TradeNode> @ 0x80,
+        /// Merchant travel phase (`2` = returning).
+        phase: i32 @ 0x98,
+        /// Merchant mission kind (`0` collect, `1` steer).
+        mission_kind: u8 @ 0x9c,
+    }
+}
+
+native_object! {
+    /// One envoy category pool (colonists, merchants, or missionaries).
+    pub struct EnvoyPool {
+        /// Envoys in this pool (`std::vector<CEnvoy*>`).
+        sub envoys: PtrVec<Envoy> @ 0x20,
+    }
+}
+
+native_object! {
+    /// Country's envoy pools holder (`Country::ENVOY_POOLS`).
+    pub struct EnvoyPools {
+        /// Colonist envoy pool pointer.
+        colonists: Option<EnvoyPool> @ 0x00,
+        /// Merchant envoy pool pointer.
+        merchants: Option<EnvoyPool> @ 0x08,
+        /// Missionary envoy pool pointer.
+        missionaries: Option<EnvoyPool> @ 0x10,
+    }
+}
+
+native_object! {
+    /// Estate agenda definition (`CEstateAgenda`).
+    pub struct EstateAgendaDef {
+        /// Agenda script key (`std::string`).
+        sub key: NativeString @ 0x18,
+        /// Embedded `task_requirements` trigger block.
+        addr requirements @ 0x38,
+        /// Embedded `failing_effect` block.
+        addr failing_effect @ 0x300,
+        /// Embedded `task_completed_effect` block.
+        addr completed_effect @ 0x338,
+    }
 }
 
 native_object! {
@@ -491,6 +589,8 @@ native_object! {
         set: Option<ModifierSet> @ 0x30,
         /// Expiration date (`i32`; `<= Self::NEVER` when permanent).
         expires: i32 @ 0x44,
+        /// Nonzero while expiration tracking is active.
+        mut expiry_flag: bool @ 0x48,
         /// Nonzero when the modifier does not expire.
         permanent: bool @ 0x4a,
         /// Nonzero when hidden by script.
@@ -533,6 +633,8 @@ native_object! {
         dynasty: Option<Dynasty> @ 0x68,
         /// Birth date (`i32`).
         birth: i32 @ 0x70,
+        /// Ruler personality pointers (`std::vector<CRulerPersonality*>`).
+        sub personalities: ValVec<usize> @ 0x80,
     }
 }
 
@@ -541,6 +643,24 @@ impl Person {
     pub const PRESENT: usize = 0x58;
     /// Vtable offset answering whether this person is a consort regent.
     pub const IS_CONSORT_REGENT: usize = 0x60;
+}
+
+native_object! {
+    /// Stack-built monarch power spending request (`CPowerSpending`, `0x38` bytes, vtable `0x1c55480`).
+    pub struct PowerSpending (size = 0x38) {
+        /// Persistent object type mark (`0x165`).
+        mut object_type: u32 @ 0x08,
+        /// Spending kind enum (`i32`).
+        mut kind: i32 @ 0x10,
+        /// Monarch power category (`0` ADM, `1` DIP, `2` MIL).
+        mut skill: i32 @ 0x14,
+        /// Primary target/data argument (`i32`).
+        mut data: i32 @ 0x18,
+        /// Secondary argument (`i32`).
+        mut second: i32 @ 0x1c,
+        /// Subject/target persistent ID (`u64`).
+        mut about_id: u64 @ 0x28,
+    }
 }
 
 native_object! {
@@ -578,6 +698,8 @@ native_object! {
         strength: i32 @ 0x28,
         /// Current morale (`i32` fixed-point).
         morale: i32 @ 0x2c,
+        /// Origin/owning country tag (`Tag`).
+        origin: Tag @ 0x50,
         /// Regiment name (`std::string`).
         sub name: NativeString @ 0x68,
     }
@@ -592,6 +714,8 @@ native_object! {
         token: u32 @ 0xd0,
         /// Papacy object pointer (`0` for religions without one).
         papacy: usize @ 0x578,
+        /// Religious league member country tags (`std::vector<Tag>`).
+        sub league: ValVec<Tag> @ 0x628,
     }
 }
 
@@ -651,6 +775,12 @@ native_object! {
 native_object! {
     /// An active siege (`CSiege`).
     pub struct Siege {
+        /// Province controller tag before the siege began (`Tag`, unaligned).
+        original_controller: Tag @ 0x54,
+        /// Current wall breach level (`i32`).
+        mut breach: i32 @ 0x60,
+        /// Accumulated siege phase progress (`u32`).
+        mut breach_progress: u32 @ 0x64,
         /// Nonzero while a fort assault is in progress.
         assault: bool @ 0x74,
     }

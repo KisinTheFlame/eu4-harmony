@@ -1,18 +1,21 @@
 //! Successful changes to country institutions and personnel.
 use super::*;
 use eu4_harmony_core_native::objects::campaign::{globals, scope_fields, COMPLETE_MISSION_EPILOGUE};
-use eu4_harmony_core_native::{memory::hooked_memory, objects::EstateEntry};
+use eu4_harmony_core_native::{
+    memory::hooked_memory,
+    objects::{country::PowerSpending, script::AcceptRebelDemandsCommand, EstateEntry, Religion},
+};
 
-const LEAGUE: usize = 0x628;
+const LEAGUE: usize = Religion::LEAGUE;
 const INSERTED: usize = 8;
 const REWARD_RESULT: isize = 0x10;
 const REWARD_OWNER: isize = 0x68;
 const SCRIPT_RESULT: isize = 0x60;
 const SCRIPT_FRAME: isize = 0x1a0;
 const DECISION_OWNER: isize = 0x520;
-const DEMAND_SCOPE: usize = 0x50;
+const DEMAND_SCOPE: usize = AcceptRebelDemandsCommand::SCOPE;
 const PROMOTING_COUNTRY: isize = 0xf0;
-const CATEGORY: usize = 0x10;
+const CATEGORY: usize = PowerSpending::KIND;
 
 fn league(call: &mut Call) {
     if !monitor::watches(Source::Court) {

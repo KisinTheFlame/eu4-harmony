@@ -49,9 +49,12 @@ const LOAD: usize = 0x5cdc60;
 
 /// The reader of a save: its tokenizer, the key of the entry it stands in,
 /// and the type of the value after the key's `=`.
-use eu4_harmony_core_native::objects::saves_rva::{READER_TOKENIZER, READER_VALUE_TYPE, TOKENIZER_NEXT, TOKEN_TYPE};
-const READER_KEY_TEXT: usize = 0x34;
-const TOKEN_TEXT: usize = TOKEN_TYPE + 4;
+use eu4_harmony_core_native::objects::{
+    saves_rva::{READER_TOKENIZER, READER_VALUE_TYPE, TOKENIZER_NEXT, TOKEN_TYPE},
+    SaveReader, Token as NativeToken,
+};
+const READER_KEY_TEXT: usize = SaveReader::KEY_TOKEN + NativeToken::TEXT;
+const TOKEN_TEXT: usize = TOKEN_TYPE + NativeToken::TEXT;
 
 /// Token types, the same for what the writer takes and what the tokenizer
 /// reads: `{`, `}`, and a string with no id of its own.

@@ -12,3 +12,33 @@ fields = [
   { offset = 0x44, name = "override_tag", type = "Tag", doc = "Override country tag (`Tag`, unaligned), used when [`Self::OVERRIDE_VALID`] is nonzero." },
   { offset = 0x4b, name = "override_valid", type = "bool", ghidra_omit = true, doc = "Nonzero (`u8`) when [`Self::OVERRIDE_TAG`] overrides [`Self::TAG`] (byte 7 of `override_tag`)." },
 ]
+
+[structs.AcceptRebelDemandsCommand]
+doc = "Command accepting rebel faction demands."
+fields = [
+  { offset = 0x50, name = "scope", kind = "sub", type = "EventScope", doc = "Embedded event scope ([`EventScope`])." },
+]
+
+[structs.ScriptedFunctionCondition]
+doc = "One condition entry inside a [`ScriptedFunction`]."
+fields = [
+  { offset = 0x30, name = "potential", kind = "addr", doc = "Embedded potential trigger block." },
+  { offset = 0xa8, name = "allow", kind = "addr", doc = "Embedded allow trigger block." },
+]
+
+[structs.ScriptedFunction]
+doc = "A `common/scripted_functions` entry."
+fields = [
+  { offset = 0x10, name = "conditions", kind = "sub", type = "PtrCArray<ScriptedFunctionCondition>", doc = "Embedded `CArray` of condition pointers." },
+  { offset = 0x18, name = "data", type = "usize", ghidra_omit = true, doc = "Convenience alias for `conditions.data` (`+0x18`)." },
+  { offset = 0x24, name = "count", type = "i32", ghidra_omit = true, doc = "Convenience alias for `conditions.count` (`+0x24`)." },
+]
+
+[structs.ScriptedFunctions]
+doc = "Global scripted functions table (at `0x242bdd8`)."
+fields = [
+  { offset = 0x68, name = "can_reduce_war_exhaustion", type = "Option<ScriptedFunction>", doc = "`can_reduce_war_exhaustion` scripted function." },
+  { offset = 0x78, name = "can_reduce_inflation", type = "Option<ScriptedFunction>", doc = "`can_reduce_inflation` scripted function." },
+  { offset = 0x88, name = "can_declare_bankruptcy", type = "Option<ScriptedFunction>", doc = "`can_declare_bankruptcy` scripted function." },
+  { offset = 0xc8, name = "can_increase_stability", type = "Option<ScriptedFunction>", doc = "`can_increase_stability` scripted function." },
+]

@@ -47,6 +47,8 @@ fields = [
   { offset = 0xc8, name = "signal", kind = "sub", type = "GuiSignal", doc = "Embedded click signal ([`GuiSignal`])." },
   { offset = 0x161, name = "right_click", type = "bool", doc = "Nonzero when the button reports right clicks." },
   { offset = 0x162, name = "double_click", type = "bool", doc = "Nonzero when the button reports double clicks." },
+  { offset = 0x188, name = "extra_node", type = "Option<SceneNode>", doc = "Secondary scene node attached to this button." },
+  { offset = 0x290, name = "node", type = "Option<SceneNode>", doc = "Primary scene node attached to this button." },
 ]
 
 [vtables.GuiCallback]
@@ -167,9 +169,12 @@ slots = [
 doc = "Base fields shared by GUI buttons, icons, and text boxes (`CGuiObject`)."
 vtable = "GuiElement"
 fields = [
+  { offset = 0x8a, name = "allows_wheel", type = "bool", doc = "Nonzero when this element handles mouse wheel events." },
+  { offset = 0x8f, name = "hit_state", kind = "mut", type = "u8", doc = "Hover/hit state byte (`u8`)." },
   { offset = 0x90, name = "animations", kind = "sub", type = "StructVec<GuiElementAnimation>", doc = "Animations attached to this element (`std::vector<GuiElementAnimation>`)." },
   { offset = 0xc4, name = "dead", type = "bool", doc = "Nonzero once the element is marked dead." },
   { offset = 0xc5, name = "visible", type = "bool", doc = "Nonzero while the element is visible." },
+  { offset = 0x168, name = "attached_node", type = "Option<SceneNode>", doc = "Attached scene node on icons and background elements." },
 ]
 
 [structs.GuiElementAnimation]
@@ -209,6 +214,7 @@ doc = "The GUI manager (`CGui`, at [`crate::objects::gui::globals::MANAGER`])."
 vtable = "GuiManager"
 fields = [
   { offset = 0xc0, name = "scene", type = "Option<GuiScene>", doc = "Scene in which windows are drawn ([`GuiScene`])." },
+  { offset = 0x130, name = "current_hit", kind = "mut", type = "usize", doc = "Currently hovered GUI element pointer (`GuiElement*`)." },
   { offset = 0x210, name = "focused_listener", type = "usize", doc = "Keyboard listener holding focus (an edit box's [`GuiEditBox::LISTENER`], or null).\nThe game may leave it set after the box lets go, so check [`GuiEditBox::FOCUSED`] too." },
 ]
 
@@ -222,12 +228,69 @@ fields = [
 [structs.GuiScene]
 doc = "The GUI scene (`GuiManager::SCENE`)."
 fields = [
+  { offset = 0x48, name = "cursor", kind = "sub", type = "InlineArray<f32, 2>", doc = "Live cursor position `[x, y]` in GUI units (`[f32; 2]`)." },
+  { offset = 0x50, name = "prepared_cursor", kind = "sub", type = "InlineArray<f32, 2>", doc = "Prepared-frame cursor position `[x, y]` in GUI units (`[f32; 2]`)." },
+  { offset = 0x58, name = "hit_list", kind = "sub", type = "ValVec<usize>", doc = "Prepared hit-test node vector (`std::vector<Node*>`)." },
+  { offset = 0x70, name = "owner_list", kind = "sub", type = "ValVec<usize>", doc = "Prepared hit-owner vector (`std::vector<GuiElement*>`)." },
+  { offset = 0x110, name = "root", kind = "addr", ghidra_type = "SceneNode", doc = "Embedded primary GUI scene root node." },
   { offset = 0x298, name = "draw_list", kind = "sub", type = "ValVec<usize>", doc = "Current frame's prepared GUI draw-order node vector (`std::vector<Node*>`)." },
+  { offset = 0x488, name = "viewport", kind = "sub", type = "InlineArray<i32, 2>", doc = "Active viewport dimensions `[width, height]` in pixels (`[i32; 2]`)." },
   { offset = 0x490, name = "size", kind = "sub", type = "InlineArray<i32, 2>", doc = "Screen width and height in GUI units (`[i32; 2]`)." },
   { offset = 0x4d8, name = "cursor_scale_x", type = "f32", doc = "Client cursor pixels to GUI units, horizontal (`f32`, `0x14debe0`)." },
   { offset = 0x4dc, name = "cursor_scale_y", type = "f32", doc = "Client cursor pixels to GUI units, vertical (`f32`, `0x14debe0`)." },
   { offset = 0x4e0, name = "clip_scale_x", type = "f32", doc = "GUI units to scissor-clip pixels, horizontal (`f32`, `0x14dda50`)." },
   { offset = 0x4e4, name = "clip_scale_y", type = "f32", doc = "GUI units to scissor-clip pixels, vertical (`f32`, `0x14dda50`)." },
+]
+
+[structs.GuiScrollbar]
+doc = "A GUI scrollbar element (vtable `0x1d93748`)."
+fields = [
+  { offset = 0x528, name = "container", kind = "addr", ghidra_type = "SceneNode", doc = "Embedded scrollbar scene-node container." },
+]
+
+[vtables.SceneNode]
+doc = "CSceneNode virtual dispatch table."
+slots = [
+  { offset = 0xe0, name = "detach", doc = "Vtable offset detaching this node from its parent.", sig = "void(SceneNode* self)", rva = "0x1562390" },
+  { offset = 0x270, name = "children_visible", doc = "Vtable offset answering whether this node's children are visible.", sig = "bool(SceneNode* self)" },
+]
+
+[structs.SceneNode]
+doc = "GUI scene graph node (`CSceneNode`, base of [`GuiTextRenderer`])."
+vtable = "SceneNode"
+fields = [
+  { offset = 0xf0, name = "previous", type = "Option<SceneNode>", doc = "Previous sibling node pointer." },
+  { offset = 0xf8, name = "next", type = "Option<SceneNode>", doc = "Next sibling node pointer." },
+  { offset = 0x100, name = "first_child", type = "Option<SceneNode>", doc = "First child node pointer." },
+  { offset = 0x108, name = "last_child", type = "Option<SceneNode>", doc = "Last child node pointer." },
+  { offset = 0x110, name = "parent", type = "Option<SceneNode>", doc = "Parent node pointer." },
+  { offset = 0x178, name = "children_shown", type = "bool", doc = "Nonzero while child nodes of a window container are shown." },
+]
+
+[structs.TooltipHitResult]
+doc = "Output record written by GUI tooltip hit-testing (`0x14debe0`)."
+fields = [
+  { offset = 0x08, name = "element", type = "Option<GuiElement>", doc = "Hit GUI element pointer." },
+]
+
+[structs.GotoEntry]
+doc = "One search result row (`0x90` bytes) in the goto-province search list."
+size = 0x90
+fields = [
+  { offset = 0x00, name = "score", kind = "mut", type = "i32", doc = "Match priority score (`i32`)." },
+  { offset = 0x04, name = "province_id", type = "i32", doc = "Matching province ID (`i32`)." },
+  { offset = 0x08, name = "tag", type = "Tag", doc = "Matching country tag (`Tag`)." },
+  { offset = 0x10, name = "area_key", kind = "sub", type = "NativeString", doc = "Area key (`std::string`)." },
+  { offset = 0x30, name = "display_name", kind = "sub", type = "NativeString", doc = "Localized display name (`std::string`)." },
+  { offset = 0x50, name = "normalized_name", kind = "sub", type = "NativeString", doc = "Normalized base name (`std::string`)." },
+  { offset = 0x70, name = "normalized_dynamic_name", kind = "sub", type = "NativeString", doc = "Normalized dynamic name (`std::string`)." },
+]
+
+[structs.GotoSearchList]
+doc = "Result list populated by the goto-province search (`GotoEntry` vector + exact-match flag)."
+fields = [
+  { offset = 0x00, name = "entries", kind = "sub", type = "StructVec<GotoEntry>", doc = "Vector of matching [`GotoEntry`] rows." },
+  { offset = 0x18, name = "has_exact_match", kind = "mut", type = "bool", doc = "Nonzero when an exact match was found." },
 ]
 
 [vtables.GuiSignal]
@@ -313,6 +376,7 @@ fields = [
   { offset = 0x520, name = "background", type = "Option<GuiButton>", doc = "Background button (`backGround` in `.gui`), or null when none." },
   { offset = 0x598, name = "position", kind = "sub", type = "InlineArray<i32, 2>", doc = "Window position `[x, y]` in GUI units from screen top-left (`[i32; 2]`)." },
   { offset = 0x958, name = "subwindows", kind = "sub", type = "StructVec<SubwindowEntry>", doc = "Subwindow table (`std::vector<SubwindowEntry>`)." },
+  { offset = 0xa30, name = "node", type = "Option<SceneNode>", doc = "Window container scene node pointer." },
 ]
 
 [vtables.MainMenu]
@@ -330,6 +394,7 @@ fields = [
   { offset = 0x330, offset_expr = "application::idler::APPLICATION", name = "application", type = "Option<Application>", doc = "The application pointer, as every idler keeps it." },
   { offset = 0x714, name = "launch_accepted", kind = "mut", type = "bool", doc = "Nonzero once the start of a game was accepted (its start command ran)." },
   { offset = 0x715, name = "launch", type = "bool", doc = "Nonzero when the game will start on the main menu's next frame." },
+  { offset = 0x720, name = "intro_elapsed", kind = "mut", type = "f32", doc = "Elapsed intro fade-in time in seconds (`f32`)." },
   { offset = 0x8e8, name = "pages", type = "usize", doc = "Array of page interface pointers indexed by page number." },
   { offset = 0x900, name = "page", type = "u32", doc = "Active page index (`u32`: [`Self::FIRST_PAGE`], [`Self::SETUP_PAGE`], etc.)." },
   { offset = 0x910, name = "continuing", kind = "mut", type = "bool", doc = "Nonzero when entering single-player setup to continue a save." },
@@ -361,6 +426,7 @@ fields = [
   { offset = 0x14, name = "kind", kind = "mut", type = "u32", doc = "Event kind (`u32`: [`Self::PRESSED`], [`Self::DOUBLE`], etc.)." },
   { offset = 0x18, name = "button", type = "u32", doc = "Mouse button ID (`u32`: [`Self::RIGHT`] for right button)." },
   { offset = 0x50, name = "device", type = "u32", doc = "Input device ID (`u32`: [`Self::MOUSE`] for mouse)." },
+  { offset = 0x54, name = "handled", type = "u16", doc = "Nonzero once an input listener has consumed this event (`u16`)." },
 ]
 
 [vtables.SpriteType]

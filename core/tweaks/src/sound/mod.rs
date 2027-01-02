@@ -21,7 +21,10 @@ mod cache;
 pub mod loudness;
 pub mod music;
 
-use eu4_harmony_core_native::points::{Function, Point};
+use eu4_harmony_core_native::{
+    objects::application::{AudioSettingsHolder, AudioSound, AudioVoice, GameSettings},
+    points::{Function, Point},
+};
 use music::{Choices, Track};
 use std::collections::HashMap;
 use std::path::Path;
@@ -51,12 +54,12 @@ const VOLUMES_READ: usize = 0x14c2744;
 const EFFECTS_SCALED: usize = 0x14c2778;
 /// The settings, at `[[0x23494e8]+0x28]`, and their fields: master, factor,
 /// effects, music, ambient.
-const SETTINGS: usize = 0x28;
-const MASTER: usize = 0xb4;
-const FACTOR: usize = 0xb8;
-const EFFECTS: usize = 0xbc;
-const MUSIC: usize = 0xc0;
-const AMBIENT: usize = 0xc4;
+const SETTINGS: usize = AudioSettingsHolder::SETTINGS;
+const MASTER: usize = GameSettings::MASTER_VOLUME;
+const FACTOR: usize = GameSettings::VOLUME_FACTOR;
+const EFFECTS: usize = GameSettings::EFFECTS_VOLUME;
+const MUSIC: usize = GameSettings::MUSIC_VOLUME;
+const AMBIENT: usize = GameSettings::AMBIENT_VOLUME;
 /// The map's ambient sound: the ambient volume over 100 times the master
 /// volume over 100, into xmm3, from the settings at rax.
 const AMBIENT_SCALED: usize = 0x6e80f5;
@@ -79,24 +82,24 @@ const STREAM_REST_MIXED_NEXT: usize = 0x16a75e4;
 /// which loading a sound puts in its message when the file cannot be loaded
 /// (`lea r8, [rdi+0x50]`); 128 bytes, up to the sound's volume at `+0xd0`.
 const PATH_GIVEN: usize = 0x16a9f6d;
-const PATH: usize = 0x50;
+const PATH: usize = AudioSound::PATH;
 const PATH_LENGTH: usize = 0x80;
 /// After the first call, the mixer moves the voice on by what it mixed:
 /// `add [rbx+0x10], r14d`, the bytes it passed, to the voice's position in
 /// its buffer.
 const POSITION_MOVED: usize = 0x16a7497;
-const POSITION: usize = 0x10;
+const POSITION: usize = AudioVoice::POSITION;
 /// Where the mixer tells a streaming voice: its sound `[voice+8]`, whose
 /// kind `[sound+0xc]` is 1 for a stream.
 const VOICE_KIND: usize = 0x16a7452;
-const SOUND: usize = 0x8;
-const KIND: usize = 0xc;
+const SOUND: usize = AudioVoice::SOUND;
+const KIND: usize = AudioSound::KIND;
 const STREAM: u32 = 1;
 /// The gain in xmm6: the voice's volume `[voice+0x40]`, times the master and
 /// music volumes for a stream.
 const GAIN_FROM_VOICE: usize = 0x16a72ab;
 const GAIN_FOR_STREAM: usize = 0x16a72d8;
-const VOICE_VOLUME: usize = 0x40;
+const VOICE_VOLUME: usize = AudioVoice::VOLUME;
 /// SDL's `SDL_MixAudioFormat`, through its jump table.
 const SDL_MIX: usize = 0x1735360;
 /// The audio the game asks SDL for, allowing no change: 44.1 kHz, signed

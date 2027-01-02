@@ -2,6 +2,55 @@
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
+    /// Base command object (`CCommand`, parent of [`crate::objects::DiplomaticCommand`]).
+    pub struct Command {
+        /// Sender player index stamped by the session (`i32`).
+        mut sender: i32 @ 0x38,
+        /// Execution tick stamped by the session (`u16`).
+        mut tick: u16 @ 0x48,
+        /// Nonzero when the command executes locally without multiplayer sync.
+        one_machine: bool @ 0x4a,
+        /// Sequential command ID (`u32`).
+        #[cfg(feature = "dev")]
+        id: u32 @ 0x4c,
+    }
+}
+
+impl Command {
+    /// Vtable offset of `(command, flags)` destructor.
+    pub const DESTROY: usize = 0x00;
+    /// Vtable offset writing the command to a [`crate::objects::SaveWriter`].
+    pub const WRITE_BLOCK: usize = 0x08;
+    /// Vtable offset reading the command from a [`crate::objects::SaveReader`].
+    pub const READ_BLOCK: usize = 0x18;
+    /// Vtable offset validating whether the command may execute.
+    pub const CHECK: usize = 0x40;
+    /// Vtable offset returning the command's save/script token ID.
+    pub const TYPE: usize = 0x50;
+    /// Vtable offset running pre-execution hooks.
+    pub const BEFORE: usize = 0x68;
+    /// Vtable offset running post-execution hooks.
+    pub const AFTER: usize = 0x70;
+}
+
+native_object! {
+    /// Queued command closure (`0x40` bytes, vtable `0x1d8c8b0`).
+    pub struct CommandLambda (size = 0x40) {
+        /// Owned command pointer (`Command*`).
+        mut command: Option<Command> @ 0x08,
+        /// Internal `std::function` target pointer (`self`).
+        mut self_ptr: usize @ 0x38,
+    }
+}
+
+impl CommandLambda {
+    /// Vtable offset invoking the queued command lambda.
+    pub const EXECUTE: usize = 0x10;
+    /// Vtable offset destroying the queued command lambda.
+    pub const DESTROY: usize = 0x20;
+}
+
+native_object! {
     /// The active Clausewitz session (`CSession`, vtable [`Self::CLASS`]).
     pub struct GameSession {
         /// Session state (`u32`): runs queued commands in [`Self::RUNS_QUEUE`] states and [`Self::RUNNING`].

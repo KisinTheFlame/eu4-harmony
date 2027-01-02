@@ -23,6 +23,16 @@ native_object! {
 }
 
 native_object! {
+    /// Static map area definition (`CArea`, `RuntimeArea::MAP_AREA`, `ProvinceGeometry::AREA`).
+    pub struct AreaDefinition {
+        /// Area script key (`std::string`).
+        sub key: NativeString @ 0x48,
+        /// Member province IDs (`std::vector<u32>`).
+        sub provinces: ValVec<u32> @ 0x88,
+    }
+}
+
+native_object! {
     /// A kind of building (`common/buildings`).
     pub struct Building {
         /// Index in the building database (`i32`; `0` for the none placeholder).
@@ -180,6 +190,8 @@ native_object! {
         grid_width: i32 @ 0x28,
         /// Map pixel height (`i32`).
         grid_height: i32 @ 0x2c,
+        /// Nonzero once the map has finished initialization.
+        ready: bool @ 0x30,
         /// Contiguous province storage (`std::vector<Province>`).
         sub provinces: StructVec<Province> @ 0x6f0,
         /// Terrain definitions (`std::vector<Terrain*>`).
@@ -244,6 +256,8 @@ native_object! {
         base_production: i32 @ 0x3e8,
         /// Colony size in settlers (`i32` thousandths).
         colony_size: i32 @ 0x3f8,
+        /// Local autonomy (`i32` thousandths).
+        local_autonomy: i32 @ 0x428,
         /// Devastation in percent (`i32` thousandths).
         devastation: i32 @ 0x42c,
         /// Culture definition pointer.
@@ -266,10 +280,18 @@ native_object! {
         separatism: i32 @ 0x5a0,
         /// Discovery bitset (`u32*`, indexed by country tag index).
         discovered_by: usize @ 0x5e0,
+        /// Center-of-reformation conversion progress (`i32`).
+        reformation_progress: i32 @ 0x830,
+        /// Reformation center currently converting this province.
+        converting_center: usize @ 0x838,
+        /// Center of reformation located in this province (`0` when none).
+        mut center: usize @ 0x840,
         /// Missionary progress (`i32` thousandths, `100_000` when done).
         missionary_progress: i32 @ 0x894,
         /// Colonial region (`CColonialRegion*`, `0` outside colonial regions).
         colonial_region: usize @ 0x8a0,
+        /// Remaining lootable ducats (`i32` thousandths).
+        remaining_loot: i32 @ 0x8c8,
         /// Fort mothball state (`MOTHBALLED` when mothballed).
         mothball: u8 @ 0x8f4,
         /// Flags byte (`HIDDEN_BIT`, `TRADE_COMPANY_BIT`, `CITY_BIT`).
@@ -316,10 +338,22 @@ native_object! {
 native_object! {
     /// Owner's country state for an area (`Province::STATE`).
     pub struct ProvinceState {
+        /// Runtime area instance pointer ([`RuntimeArea`]).
+        area: Option<RuntimeArea> @ 0x10,
         /// State prosperity (`i32` thousandths).
         prosperity: i32 @ 0x18,
+        /// Owning country tag (`Tag`, unaligned).
+        owner: Tag @ 0x1c,
         /// Active state edict pointer (`None` when no edict is active).
         edict: Option<ProvinceEdict> @ 0x28,
+    }
+}
+
+native_object! {
+    /// Runtime area instance (`ProvinceState::AREA`).
+    pub struct RuntimeArea {
+        /// Static map area definition pointer ([`AreaDefinition`]).
+        map_area: Option<AreaDefinition> @ 0x10,
     }
 }
 
@@ -342,6 +376,8 @@ native_object! {
 native_object! {
     /// A trade node (`Province::TRADE_NODE`).
     pub struct TradeNode {
+        /// Backing [`TradeNodeEntry`] array indexed by country tag index.
+        entries: usize @ 0x18,
         /// Static definition pointer.
         definition: Option<TradeNodeDefinition> @ 0xa8,
     }
@@ -356,9 +392,11 @@ native_object! {
 }
 
 native_object! {
-    /// A country's entry in the trade node's country array.
-    pub struct TradeNodeEntry {
+    /// A country's entry in the trade node's country array (`0xc0` bytes).
+    pub struct TradeNodeEntry (size = 0xc0) {
         country: Tag @ 0x10,
+        /// Nonzero when the country has a merchant assigned to this node.
+        has_merchant: bool @ 0xae,
         /// Current trading policy pointer, or null before assignment.
         policy: usize @ 0xb0,
     }

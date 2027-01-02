@@ -17,7 +17,7 @@
 //! see a change.
 use eu4_harmony_core_base::{called_by_game, settings::Settings};
 use eu4_harmony_core_native::{
-    objects::{Achievements, World},
+    objects::{setup::SetupStartPanel, Achievements, World},
     points::{Function, Point},
 };
 use std::{
@@ -44,7 +44,7 @@ const REASONS: usize = 0x13b6eec;
 const REASONS_IRONMAN: usize = 0x13b6ef5;
 const REASONS_NOT_IRONMAN: usize = 0x13b6f22;
 /// The setup panel's ironman checkbox (u8).
-const PANEL_IRONMAN: usize = 0x280;
+const PANEL_IRONMAN: usize = SetupStartPanel::IRONMAN;
 
 /// Achievements outside ironman, as the settings say.
 static OUTSIDE_IRONMAN: AtomicBool = AtomicBool::new(false);

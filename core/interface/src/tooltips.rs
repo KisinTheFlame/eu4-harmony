@@ -12,7 +12,7 @@ use eu4_harmony_core_native::{
     game_string,
     hooks::Call,
     memory::Memory,
-    objects::{GuiElement, GuiScene, GuiTextBox, NativeString},
+    objects::{gui::TooltipHitResult, GuiElement, GuiScene, GuiTextBox, NativeString},
     points::Point,
 };
 use std::sync::Mutex;
@@ -23,7 +23,7 @@ const HIT_RETURN: usize = 0x141548f;
 const CONTENT: usize = 0x1415bf0;
 const ARMY_PANEL_TOOLTIP: usize = 0x1453b70;
 const IDLER_TOOLTIP: usize = 0xb81870;
-const HIT_ELEMENT: usize = 8;
+const HIT_ELEMENT: usize = TooltipHitResult::ELEMENT;
 
 #[derive(Default)]
 struct Presentation {

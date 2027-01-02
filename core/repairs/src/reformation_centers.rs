@@ -4,7 +4,10 @@
 //! and leaves a dangling pointer (docs/game/provinces/reformation-centers.md).
 //! Complete that detach at the two writes, before the new center is installed,
 //! using the game's setter so conversion progress and map colors follow it.
-use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::{
+    objects::Province,
+    points::{GameFunction, Point},
+};
 
 const CREATE_DETACH: usize = 0xdae38f;
 const CREATE_DETACHED: usize = 0xdae397;
@@ -13,8 +16,8 @@ const POLICY_DETACHED: usize = 0xd37b1f;
 /// `(province, &progress, center)`: updates both province fields and marks
 /// the map colors stale when the conversion is cleared.
 const SET_CONVERSION: GameFunction<3> = GameFunction::at(0xa16a50);
-const PROGRESS: usize = 0x830;
-const CONVERTING_CENTER: usize = 0x838;
+const PROGRESS: usize = Province::REFORMATION_PROGRESS;
+const CONVERTING_CENTER: usize = Province::CONVERTING_CENTER;
 const CENTER_TARGET: usize = 0x20;
 
 pub(super) const REPAIR: super::Repair = super::Repair { points, ..super::Repair::NONE };

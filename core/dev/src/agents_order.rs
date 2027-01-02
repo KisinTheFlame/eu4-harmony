@@ -27,11 +27,12 @@ const WALKS: usize = 0x14b622;
 const ARMIES_WALK: usize = 0x14b645;
 const WALKED: usize = 0x14b675;
 use eu4_harmony_core_native::objects::{
+    country::AiAgent,
     list::{NEXT, PREVIOUS, TAIL as LAST},
     AiKing,
 };
 /// An agent's day, in its vtable.
-const DAY: usize = 0x58;
+const DAY: usize = AiAgent::DAY;
 
 fn order() -> AgentsOrder {
     options::options().test_switches.agents_order

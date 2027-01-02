@@ -7,6 +7,8 @@ native_object! {
     pub struct Application {
         /// Nonzero when an idler switch is pending on the next frame.
         switch_pending: bool @ 0x48,
+        /// Quit flag (`u8`; `+0x84` is the adjacent restart flag).
+        mut quits: u8 @ 0x83,
         /// First extra argument passed to the main menu constructor at startup.
         main_menu_arg_a: usize @ 0x350,
         /// Second extra argument passed to the main menu constructor at startup.
@@ -17,5 +19,59 @@ native_object! {
         continue_task: usize @ 0x5d0,
         /// Continue-game metadata copied by `0x210a80`.
         continue_info: usize @ 0x5d8,
+    }
+}
+
+native_object! {
+    /// Audio subsystem settings holder (`[0x23494e8]`).
+    pub struct AudioSettingsHolder {
+        /// Pointer to the active [`GameSettings`] singleton.
+        settings: Option<GameSettings> @ 0x28,
+    }
+}
+
+native_object! {
+    /// Loaded audio asset used by [`AudioVoice`].
+    pub struct AudioSound {
+        /// Sound playback kind (`1` for streamed music).
+        kind: u32 @ 0x0c,
+        /// Inline 128-byte sound file path buffer.
+        addr path @ 0x50,
+    }
+}
+
+native_object! {
+    /// Active SDL audio voice playing an [`AudioSound`].
+    pub struct AudioVoice {
+        /// Backing sound asset pointer.
+        sound: Option<AudioSound> @ 0x08,
+        /// Current playback position (`i32`).
+        mut position: i32 @ 0x10,
+        /// Per-voice gain (`f32`).
+        volume: f32 @ 0x40,
+    }
+}
+
+native_object! {
+    /// Game settings object (`CEU4Settings` / `CSystemSettings`, at `application::globals::SETTINGS`).
+    pub struct GameSettings {
+        /// Master audio volume (`f32`).
+        master_volume: f32 @ 0xb4,
+        /// Global volume scale factor (`f32`).
+        volume_factor: f32 @ 0xb8,
+        /// Sound effects volume (`f32`).
+        effects_volume: f32 @ 0xbc,
+        /// Music volume (`f32`).
+        music_volume: f32 @ 0xc0,
+        /// Ambient volume (`f32`).
+        ambient_volume: f32 @ 0xc4,
+        /// Camera scroll zoom speed (`f32`).
+        zoom_speed: f32 @ 0xd0,
+        /// Camera pan speed (`f32`).
+        camera_speed: f32 @ 0x278,
+        /// Camera tilt factor (`f32`).
+        camera_tilt: f32 @ 0x27c,
+        /// Nonzero when autosaves target Steam Cloud.
+        cloud_autosave: bool @ 0x289,
     }
 }

@@ -4,9 +4,45 @@
 doc = "The global application singleton (`CEU4Application`, at [`crate::objects::application::globals::APP`])."
 fields = [
   { offset = 0x48, name = "switch_pending", type = "bool", doc = "Nonzero when an idler switch is pending on the next frame." },
+  { offset = 0x83, name = "quits", kind = "mut", type = "u8", doc = "Quit flag (`u8`; `+0x84` is the adjacent restart flag)." },
   { offset = 0x350, name = "main_menu_arg_a", type = "usize", doc = "First extra argument passed to the main menu constructor at startup." },
   { offset = 0x358, name = "main_menu_arg_b", type = "usize", doc = "Second extra argument passed to the main menu constructor at startup." },
   { offset = 0x360, name = "map", type = "Option<GraphicalMap>", doc = "The graphical map (`GraphicalMap*`)." },
   { offset = 0x5d0, name = "continue_task", type = "usize", doc = "Startup task that populates [`Self::CONTINUE_INFO`]." },
   { offset = 0x5d8, name = "continue_info", type = "usize", doc = "Continue-game metadata copied by `0x210a80`." },
+]
+
+[structs.AudioSettingsHolder]
+doc = "Audio subsystem settings holder (`[0x23494e8]`)."
+fields = [
+  { offset = 0x28, name = "settings", type = "Option<GameSettings>", doc = "Pointer to the active [`GameSettings`] singleton." },
+]
+
+[structs.AudioSound]
+doc = "Loaded audio asset used by [`AudioVoice`]."
+fields = [
+  { offset = 0x0c, name = "kind", type = "u32", doc = "Sound playback kind (`1` for streamed music)." },
+  { offset = 0x50, name = "path", kind = "addr", ghidra_type = "u8[128]", doc = "Inline 128-byte sound file path buffer." },
+]
+
+[structs.AudioVoice]
+doc = "Active SDL audio voice playing an [`AudioSound`]."
+fields = [
+  { offset = 0x08, name = "sound", type = "Option<AudioSound>", doc = "Backing sound asset pointer." },
+  { offset = 0x10, name = "position", kind = "mut", type = "i32", doc = "Current playback position (`i32`)." },
+  { offset = 0x40, name = "volume", type = "f32", doc = "Per-voice gain (`f32`)." },
+]
+
+[structs.GameSettings]
+doc = "Game settings object (`CEU4Settings` / `CSystemSettings`, at `application::globals::SETTINGS`)."
+fields = [
+  { offset = 0xb4, name = "master_volume", type = "f32", doc = "Master audio volume (`f32`)." },
+  { offset = 0xb8, name = "volume_factor", type = "f32", doc = "Global volume scale factor (`f32`)." },
+  { offset = 0xbc, name = "effects_volume", type = "f32", doc = "Sound effects volume (`f32`)." },
+  { offset = 0xc0, name = "music_volume", type = "f32", doc = "Music volume (`f32`)." },
+  { offset = 0xc4, name = "ambient_volume", type = "f32", doc = "Ambient volume (`f32`)." },
+  { offset = 0xd0, name = "zoom_speed", type = "f32", doc = "Camera scroll zoom speed (`f32`)." },
+  { offset = 0x278, name = "camera_speed", type = "f32", doc = "Camera pan speed (`f32`)." },
+  { offset = 0x27c, name = "camera_tilt", type = "f32", doc = "Camera tilt factor (`f32`)." },
+  { offset = 0x289, name = "cloud_autosave", type = "bool", doc = "Nonzero when autosaves target Steam Cloud." },
 ]

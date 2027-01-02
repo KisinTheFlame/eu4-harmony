@@ -14,7 +14,7 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_world::{Country, Province, Tag};
 use std::{cell::Cell, collections::BTreeMap};
-const EXPIRY_FLAG: usize = 0x48;
+const EXPIRY_FLAG: usize = NamedModifier::EXPIRY_FLAG;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Owner {

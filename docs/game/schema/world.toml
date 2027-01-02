@@ -1,5 +1,27 @@
 # Verified world object layouts for `core/native/src/objects/generated/world.rs` and `cargo xtask decompile`.
 
+[structs.Achievement]
+doc = "One campaign achievement definition (`CAchievement`, `0x130` bytes)."
+size = 0x130
+fields = [
+  { offset = 0x30, name = "local_name", kind = "sub", type = "NativeString", doc = "Localized achievement name (`std::string`)." },
+  { offset = 0x50, name = "local_desc", kind = "sub", type = "NativeString", doc = "Localized achievement description (`std::string`)." },
+  { offset = 0x70, name = "platform", type = "Option<PlatformAchievement>", doc = "Platform achievement backend handle." },
+]
+
+[vtables.PlatformAchievement]
+rva = "0x1da5598"
+doc = "Steam/platform achievement object vtable."
+slots = [
+  { offset = 0x30, name = "get_name", doc = "Vtable offset returning the platform achievement name.", sig = "StdString*(PlatformAchievement* self)" },
+  { offset = 0x38, name = "get_desc", doc = "Vtable offset returning the platform achievement description.", sig = "StdString*(PlatformAchievement* self)" },
+]
+
+[structs.PlatformAchievement]
+doc = "Platform achievement handle (`Achievement::PLATFORM`, vtable `0x1da5598`)."
+vtable = "PlatformAchievement"
+fields = []
+
 [structs.Achievements]
 doc = "The campaign's achievements manager (`globals::ACHIEVEMENTS`)."
 fields = [
@@ -66,6 +88,7 @@ fields = [
   { offset = 0x330, offset_expr = "application::idler::APPLICATION", name = "application", type = "Option<Application>", doc = "The application pointer, as every idler keeps it." },
   { offset = 0x370, name = "open_dialogs", kind = "sub", type = "PtrList<GuiDialog>", doc = "Open diplomatic dialogs (`list` of `GuiDialog*`)." },
   { offset = 0x418, name = "pause", type = "Option<PauseState>", doc = "Pause state pointer (`PauseState*`)." },
+  { offset = 0x460, name = "skip_map_mode_refresh", type = "bool", doc = "Nonzero while map mode refresh is suppressed during load transition." },
   { offset = 0x4b8, name = "message_windows", kind = "sub", type = "PtrList<MessageWindow>", doc = "Menubar message windows (`list` of `MessageWindow*`)." },
   { offset = 0x10e0, name = "minimap", type = "Option<GuiWindow>", doc = "Minimap window pointer." },
   { offset = 0x1198, name = "panel_buttons", type = "Option<GuiWindow>", doc = "Panel button strip (`floating_buttons` window pointer)." },

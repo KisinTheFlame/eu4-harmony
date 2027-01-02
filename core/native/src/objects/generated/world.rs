@@ -14,6 +14,18 @@ use crate::{
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
+    /// One campaign achievement definition (`CAchievement`, `0x130` bytes).
+    pub struct Achievement (size = 0x130) {
+        /// Localized achievement name (`std::string`).
+        sub local_name: NativeString @ 0x30,
+        /// Localized achievement description (`std::string`).
+        sub local_desc: NativeString @ 0x50,
+        /// Platform achievement backend handle.
+        platform: Option<PlatformAchievement> @ 0x70,
+    }
+}
+
+native_object! {
     /// The campaign's achievements manager (`globals::ACHIEVEMENTS`).
     pub struct Achievements {
         /// Nonzero when the startup game checksum matches vanilla (`u8`).
@@ -113,6 +125,8 @@ native_object! {
         sub open_dialogs: PtrList<GuiDialog> @ 0x370,
         /// Pause state pointer (`PauseState*`).
         pause: Option<PauseState> @ 0x418,
+        /// Nonzero while map mode refresh is suppressed during load transition.
+        skip_map_mode_refresh: bool @ 0x460,
         /// Menubar message windows (`list` of `MessageWindow*`).
         sub message_windows: PtrList<MessageWindow> @ 0x4b8,
         /// Minimap window pointer.
@@ -229,6 +243,18 @@ native_object! {
         /// Save-unique pending event ID (`i32`).
         id: i32 @ 0x24,
     }
+}
+
+native_object! {
+    /// Platform achievement handle (`Achievement::PLATFORM`, vtable `0x1da5598`).
+    pub struct PlatformAchievement {}
+}
+
+impl PlatformAchievement {
+    /// Vtable offset returning the platform achievement name.
+    pub const GET_NAME: usize = 0x30;
+    /// Vtable offset returning the platform achievement description.
+    pub const GET_DESC: usize = 0x38;
 }
 
 native_object! {

@@ -18,7 +18,11 @@ use eu4_harmony_core_native::{containers, objects::IdeaGroup};
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{campaign::classes, Unit},
+    objects::{
+        campaign::classes,
+        country::{EstateAgendaDef, RivalNode},
+        Unit,
+    },
     points::Point,
 };
 use eu4_harmony_core_world::{Country, Province, Tag};
@@ -100,7 +104,7 @@ impl Watch for School {
 
 // The preferred target and its reverse list track AI preferences even
 // after a member leaves. Only the member's coalition target counts.
-const COALITION_TARGET: usize = 0x18f8;
+const COALITION_TARGET: usize = Country::COALITION_TARGET;
 struct Coalition {
     member: Tag,
     target: Option<Tag>,
@@ -251,7 +255,7 @@ struct Disasters {
     owner: Tag,
     active: Vec<usize>,
 }
-const ACTIVE_DISASTERS: usize = 0xc98;
+const ACTIVE_DISASTERS: usize = Country::ACTIVE_DISASTERS;
 impl Watch for Disasters {
     const SOURCE: Source = Source::Disasters;
     fn read(m: &Memory, address: usize) -> Option<Self> {
@@ -295,8 +299,8 @@ impl Watch for Diet {
 
 // The resolver selects a different effect for invalidation. Select
 // the outcome here, before running effects that can change the agenda.
-const FAILING_EFFECT: usize = 0x300;
-const COMPLETED_EFFECT: usize = 0x338;
+const FAILING_EFFECT: usize = EstateAgendaDef::FAILING_EFFECT;
+const COMPLETED_EFFECT: usize = EstateAgendaDef::COMPLETED_EFFECT;
 
 fn resolved(address: usize, outcome: crate::catalogue::Action) {
     if monitor::watches(Source::Agenda) {
@@ -340,7 +344,7 @@ struct Loot {
     id: u32,
     remaining: i32,
 }
-const REMAINING_LOOT: usize = 0x8c8;
+const REMAINING_LOOT: usize = Province::REMAINING_LOOT;
 impl Watch for Loot {
     const SOURCE: Source = Source::Loot;
     fn read(m: &Memory, address: usize) -> Option<Self> {
@@ -355,7 +359,7 @@ impl Watch for Loot {
 
 // Both removal implementations can mark a node instead of freeing it
 // while the list is in use. Treat the first mark as the logical removal.
-const RIVAL_REMOVED: usize = 0x30;
+const RIVAL_REMOVED: usize = RivalNode::REMOVED;
 
 fn active_rival(m: &Memory, node: usize) -> eu4_harmony_core_base::Result<Option<Tag>> {
     if m.u8(node + RIVAL_REMOVED)? != 0 {

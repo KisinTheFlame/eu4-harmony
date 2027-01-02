@@ -5,7 +5,7 @@ use eu4_harmony_core_native::{
     layout::PtrCArray,
     objects::{CountryDiplomacy, OpinionModifier},
 };
-const HOLDER: usize = 0x10;
+const HOLDER: usize = CountryDiplomacy::HOLDER;
 
 struct Bucket {
     owner: Tag,

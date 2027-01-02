@@ -16,30 +16,30 @@ const QUALIFY: GameFunction<1> = GameFunction::at(0x14defd0);
 const COUNT: usize = 0x23494d0;
 use eu4_harmony_core_native::objects::{
     campaign::functions::YES,
-    gui::{classes, globals},
-    GuiElement, GuiManager, GuiScene, GuiTextBox, GuiTextRenderer, GuiWindow, MouseInput,
+    gui::{classes, globals, GuiScrollbar, SceneNode},
+    GuiButton, GuiElement, GuiManager, GuiScene, GuiTextBox, GuiTextRenderer, GuiWindow, MouseInput,
 };
-const HIT_LIST: usize = 0x58;
-const OWNER_LIST: usize = 0x70;
-const CURSOR: usize = 0x48;
-const PREPARED_CURSOR: usize = 0x50;
-const HIT_STATE: usize = 0x8f;
-const CURRENT_HIT: usize = 0x130;
-pub(super) const ROOT: usize = 0x110;
-const WINDOW_NODE: usize = 0xa30;
-const CHILDREN_SHOWN: usize = 0x178;
-pub(super) const PARENT_SLOT: usize = 0xe8;
+const HIT_LIST: usize = GuiScene::HIT_LIST;
+const OWNER_LIST: usize = GuiScene::OWNER_LIST;
+const CURSOR: usize = GuiScene::CURSOR;
+const PREPARED_CURSOR: usize = GuiScene::PREPARED_CURSOR;
+const HIT_STATE: usize = GuiElement::HIT_STATE;
+const CURRENT_HIT: usize = GuiManager::CURRENT_HIT;
+pub(super) const ROOT: usize = GuiScene::ROOT;
+const WINDOW_NODE: usize = GuiWindow::NODE;
+const CHILDREN_SHOWN: usize = SceneNode::CHILDREN_SHOWN;
+pub(super) const PARENT_SLOT: usize = GuiElement::PARENT_NODE;
 pub(super) const SCROLLBAR_CLASS: usize = 0x1d93748;
 pub(super) const SCROLLBAR_PARENT: usize = 0x1554660;
 pub(super) const SCROLLBAR_CONTAINER_CLASS: usize = 0x1d60238;
 pub(super) const BASE_ICON_CLASS: usize = 0x1d96d00;
 pub(super) const GAME_ICON_CLASS: usize = 0x1d585c8;
 pub(super) const ICON_PARENT: usize = 0x1586190;
-pub(super) const HANDLED: usize = 0x54;
-pub(super) const BUTTON_NODE: usize = 0x290;
-pub(super) const BUTTON_EXTRA: usize = 0x188;
-pub(super) const SCROLLBAR_CONTAINER: usize = 0x528;
-pub(super) const ATTACHED_NODE: usize = 0x168;
+pub(super) const HANDLED: usize = MouseInput::HANDLED;
+pub(super) const BUTTON_NODE: usize = GuiButton::NODE;
+pub(super) const BUTTON_EXTRA: usize = GuiButton::EXTRA_NODE;
+pub(super) const SCROLLBAR_CONTAINER: usize = GuiScrollbar::CONTAINER;
+pub(super) const ATTACHED_NODE: usize = GuiElement::ATTACHED_NODE;
 pub(super) use super::placement::PARENT;
 
 pub(super) fn scene(m: &Memory) -> Result<Option<(GuiManager, GuiScene)>> {

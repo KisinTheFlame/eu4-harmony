@@ -74,6 +74,27 @@ fields = [
   { offset = 0x50, name = "action", type = "Option<DiplomaticAction>", doc = "Owned copy of the diplomatic action (`DiplomaticAction*`)." },
 ]
 
+[structs.DiplomaticRelation]
+doc = "A bilateral diplomatic relation (`CRelation`: guarantee, subsidy, access, or subject base)."
+fields = [
+  { offset = 0x10, name = "sender", type = "Tag", doc = "First / initiating country tag (`Tag`)." },
+  { offset = 0x18, name = "recipient", type = "Tag", doc = "Second / target country tag (`Tag`)." },
+  { offset = 0x28, name = "removed", kind = "mut", type = "bool", doc = "Nonzero once ended/removed (also cleared during history repair)." },
+  { offset = 0x29, name = "given", type = "bool", doc = "Nonzero once registered in active relations." },
+]
+
+[structs.FabricateClaimAction]
+doc = "Fabricate-claim diplomatic action (subclass of [`DiplomaticAction`])."
+fields = [
+  { offset = 0x40, name = "target", type = "Option<Province>", doc = "Target province pointer." },
+]
+
+[structs.SpyMission]
+doc = "Active spy network mission on a target country."
+fields = [
+  { offset = 0x29, name = "discovered", kind = "mut", type = "bool", doc = "Nonzero once the spy was discovered." },
+]
+
 [structs.PeaceAction]
 doc = "A peace offer action (`CRequestPeaceAction`, subclass of [`DiplomaticAction`])."
 size = 0x210
@@ -94,6 +115,8 @@ fields = [
 doc = "A peace treaty (`CPeaceTreaty`), held inside [`PeaceAction::TREATY`]."
 size = 0x1c0
 fields = [
+  { offset = 0x10, name = "first", type = "Tag", doc = "First negotiating country tag (`Tag`)." },
+  { offset = 0x18, name = "second", type = "Tag", doc = "Second negotiating country tag (`Tag`)." },
   { offset = 0x20, name = "demand", type = "bool", doc = "Nonzero when demanding terms (`0` when offering terms)." },
   { offset = 0x88, name = "terms", kind = "sub", type = "PtrVec<PeaceTerm>", doc = "Every term offered by the peace view (`std::vector<CPeaceTerm*>`)." },
   { offset = 0xe8, name = "effects", kind = "addr", doc = "Embedded accumulated effects passed to [`PeaceTerm::APPLY`]." },

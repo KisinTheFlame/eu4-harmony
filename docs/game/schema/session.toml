@@ -11,3 +11,42 @@ fields = [
   { offset = 0x840, name = "starting", type = "bool", doc = "Nonzero when the update must start the session's next stage first in [`Self::RUNNING`]." },
   { offset = 0x841, name = "held", type = "bool", doc = "Nonzero while commands are held back (e.g. during a hot join)." },
 ]
+
+[vtables.Command]
+doc = "Base CCommand virtual dispatch table."
+slots = [
+  { offset = 0x00, name = "destroy", doc = "Vtable offset of `(command, flags)` destructor.", sig = "void(Command* self, u32 flags)" },
+  { offset = 0x08, name = "write_block", doc = "Vtable offset writing the command to a [`crate::objects::SaveWriter`].", sig = "void(Command* self, SaveWriter* writer)" },
+  { offset = 0x18, name = "read_block", doc = "Vtable offset reading the command from a [`crate::objects::SaveReader`].", sig = "void(Command* self, SaveReader* reader)" },
+  { offset = 0x40, name = "check", doc = "Vtable offset validating whether the command may execute.", sig = "bool(Command* self)" },
+  { offset = 0x50, name = "kind", rust_const = "TYPE", doc = "Vtable offset returning the command's save/script token ID.", sig = "u32(Command* self)" },
+  { offset = 0x68, name = "before", doc = "Vtable offset running pre-execution hooks.", sig = "void(Command* self)" },
+  { offset = 0x70, name = "after", doc = "Vtable offset running post-execution hooks.", sig = "void(Command* self)" },
+]
+
+[structs.Command]
+doc = "Base command object (`CCommand`, parent of [`crate::objects::DiplomaticCommand`])."
+vtable = "Command"
+fields = [
+  { offset = 0x38, name = "sender", kind = "mut", type = "i32", doc = "Sender player index stamped by the session (`i32`)." },
+  { offset = 0x48, name = "tick", kind = "mut", type = "u16", doc = "Execution tick stamped by the session (`u16`)." },
+  { offset = 0x4a, name = "one_machine", type = "bool", doc = "Nonzero when the command executes locally without multiplayer sync." },
+  { offset = 0x4c, name = "id", type = "u32", cfg = "feature = \"dev\"", doc = "Sequential command ID (`u32`)." },
+]
+
+[vtables.CommandLambda]
+rva = "0x1d8c8b0"
+doc = "Session queued command lambda (`std::function`) vtable."
+slots = [
+  { offset = 0x10, name = "execute", doc = "Vtable offset invoking the queued command lambda.", sig = "void(CommandLambda* self)", rva = "0x14cea10" },
+  { offset = 0x20, name = "destroy", doc = "Vtable offset destroying the queued command lambda.", sig = "void(CommandLambda* self, u32 flags)" },
+]
+
+[structs.CommandLambda]
+doc = "Queued command closure (`0x40` bytes, vtable `0x1d8c8b0`)."
+size = 0x40
+vtable = "CommandLambda"
+fields = [
+  { offset = 0x08, name = "command", kind = "mut", type = "Option<Command>", doc = "Owned command pointer (`Command*`)." },
+  { offset = 0x38, name = "self_ptr", kind = "mut", type = "usize", doc = "Internal `std::function` target pointer (`self`)." },
+]

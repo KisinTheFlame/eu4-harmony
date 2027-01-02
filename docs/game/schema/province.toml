@@ -10,6 +10,19 @@ fields = [
   { offset = 0x1c, name = "kind", type = "i32", ghidra_type = "AdjacencyKind", doc = "Connection kind (`i32`: `LAND`, `STRAIT`, `RIVER`, `CANAL`)." },
 ]
 
+[structs.AreaDefinition]
+doc = "Static map area definition (`CArea`, `RuntimeArea::MAP_AREA`, `ProvinceGeometry::AREA`)."
+fields = [
+  { offset = 0x48, name = "key", kind = "sub", type = "NativeString", doc = "Area script key (`std::string`)." },
+  { offset = 0x88, name = "provinces", kind = "sub", type = "ValVec<u32>", doc = "Member province IDs (`std::vector<u32>`)." },
+]
+
+[structs.RuntimeArea]
+doc = "Runtime area instance (`ProvinceState::AREA`)."
+fields = [
+  { offset = 0x10, name = "map_area", type = "Option<AreaDefinition>", doc = "Static map area definition pointer ([`AreaDefinition`])." },
+]
+
 [structs.Building]
 doc = "A kind of building (`common/buildings`)."
 fields = [
@@ -123,6 +136,7 @@ fields = [
   { offset = 0x10, name = "grid_ids", type = "usize", doc = "Province ID grid (`*const i16`, row-major from bottom row up, width [`Self::GRID_WIDTH`])." },
   { offset = 0x28, name = "grid_width", type = "i32", doc = "Map pixel width (`i32`)." },
   { offset = 0x2c, name = "grid_height", type = "i32", doc = "Map pixel height (`i32`)." },
+  { offset = 0x30, name = "ready", type = "bool", doc = "Nonzero once the map has finished initialization." },
   { offset = 0x6f0, name = "provinces", kind = "sub", type = "StructVec<Province>", doc = "Contiguous province storage (`std::vector<Province>`)." },
   { offset = 0x758, name = "terrains", kind = "sub", type = "PtrVec<Terrain>", doc = "Terrain definitions (`std::vector<Terrain*>`)." },
 ]
@@ -165,7 +179,7 @@ fields = [
   { offset = 0x3e8, name = "base_production", type = "i32", doc = "Base production (`i32` thousandths)." },
   { offset = 0x3f8, name = "colony_size", type = "i32", doc = "Colony size in settlers (`i32` thousandths)." },
   { offset = 0x408, name = "unrest", type = "i32", analysis_only = true },
-  { offset = 0x428, name = "local_autonomy", type = "i32", analysis_only = true },
+  { offset = 0x428, name = "local_autonomy", type = "i32", doc = "Local autonomy (`i32` thousandths)." },
   { offset = 0x42c, name = "devastation", type = "i32", doc = "Devastation in percent (`i32` thousandths)." },
   { offset = 0x440, name = "culture", type = "Option<Culture>", doc = "Culture definition pointer." },
   { offset = 0x448, name = "religion", type = "Option<Religion>", doc = "Religion (`CReligion*`)." },
@@ -177,8 +191,12 @@ fields = [
   { offset = 0x4d8, name = "constructions", kind = "sub", type = "PtrList<Construction>", doc = "Active constructions (`list` of `Construction*`)." },
   { offset = 0x5a0, name = "separatism", type = "i32", doc = "Years of separatism left (`i32`, saved as `nationalism`)." },
   { offset = 0x5e0, name = "discovered_by", type = "usize", doc = "Discovery bitset (`u32*`, indexed by country tag index)." },
+  { offset = 0x830, name = "reformation_progress", type = "i32", doc = "Center-of-reformation conversion progress (`i32`)." },
+  { offset = 0x838, name = "converting_center", type = "usize", doc = "Reformation center currently converting this province." },
+  { offset = 0x840, name = "center", kind = "mut", type = "usize", doc = "Center of reformation located in this province (`0` when none)." },
   { offset = 0x894, name = "missionary_progress", type = "i32", doc = "Missionary progress (`i32` thousandths, `100_000` when done)." },
   { offset = 0x8a0, name = "colonial_region", type = "usize", ghidra_type = "ColonialRegion*", doc = "Colonial region (`CColonialRegion*`, `0` outside colonial regions)." },
+  { offset = 0x8c8, name = "remaining_loot", type = "i32", doc = "Remaining lootable ducats (`i32` thousandths)." },
   { offset = 0x8f4, name = "mothball", type = "u8", doc = "Fort mothball state (`MOTHBALLED` when mothballed)." },
   { offset = 0x958, name = "hidden", type = "u8", doc = "Flags byte (`HIDDEN_BIT`, `TRADE_COMPANY_BIT`, `CITY_BIT`).", comment = "0x02 fog, 0x04 trade_company, 0x10 is_city, 0x20 hre" },
   { offset = 0x959, name = "fogged", type = "u8", doc = "Fog/discovery byte (`FOGGED_BIT`, `UNDISCOVERED_BIT`).", comment = "0x10 terra_incognita, 0x20 fog" },
@@ -210,7 +228,9 @@ fields = [
 [structs.ProvinceState]
 doc = "Owner's country state for an area (`Province::STATE`)."
 fields = [
+  { offset = 0x10, name = "area", type = "Option<RuntimeArea>", doc = "Runtime area instance pointer ([`RuntimeArea`])." },
   { offset = 0x18, name = "prosperity", type = "i32", doc = "State prosperity (`i32` thousandths)." },
+  { offset = 0x1c, name = "owner", type = "Tag", doc = "Owning country tag (`Tag`, unaligned)." },
   { offset = 0x28, name = "edict", type = "Option<ProvinceEdict>", doc = "Active state edict pointer (`None` when no edict is active)." },
 ]
 
@@ -229,6 +249,7 @@ fields = [
 [structs.TradeNode]
 doc = "A trade node (`Province::TRADE_NODE`)."
 fields = [
+  { offset = 0x18, name = "entries", type = "usize", doc = "Backing [`TradeNodeEntry`] array indexed by country tag index." },
   { offset = 0xa8, name = "definition", type = "Option<TradeNodeDefinition>", doc = "Static definition pointer." },
 ]
 
@@ -239,8 +260,10 @@ fields = [
 ]
 
 [structs.TradeNodeEntry]
-doc = "A country's entry in the trade node's country array."
+doc = "A country's entry in the trade node's country array (`0xc0` bytes)."
+size = 0xc0
 fields = [
   { offset = 0x10, name = "country", type = "Tag" },
+  { offset = 0xae, name = "has_merchant", type = "bool", doc = "Nonzero when the country has a merchant assigned to this node." },
   { offset = 0xb0, name = "policy", type = "usize", doc = "Current trading policy pointer, or null before assignment." },
 ]

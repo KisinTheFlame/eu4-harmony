@@ -1,13 +1,16 @@
 //! Follow project membership and the country's share of a map area.
 use super::*;
-use eu4_harmony_core_native::objects::ProvinceState;
+use eu4_harmony_core_native::objects::{
+    province::{AreaDefinition, RuntimeArea},
+    ProvinceState,
+};
 
 const BUILDING: u32 = 0x28c7;
 const MISSIONARY: u32 = 0x28c9;
 const CORE: u32 = 0x2dfd;
 const CULTURE: u32 = 0x2dfe;
-const AUTONOMY: usize = 0x428;
-const TRADE_PORT: usize = 0x14d0;
+const AUTONOMY: usize = Province::LOCAL_AUTONOMY;
+const TRADE_PORT: usize = Country::TRADE_PORT;
 
 fn start(kind: u32) -> Option<Action> {
     Some(match kind {
@@ -146,11 +149,11 @@ impl Area {
     }
 }
 
-const STATES: usize = 0x24b0;
-const STATE_AREA: usize = 0x10;
-const STATE_OWNER: usize = 0x1c;
-const MAP_AREA: usize = 0x10;
-const MEMBERS: usize = 0x88;
+const STATES: usize = Country::STATES;
+const STATE_AREA: usize = ProvinceState::AREA;
+const STATE_OWNER: usize = ProvinceState::OWNER;
+const MAP_AREA: usize = RuntimeArea::MAP_AREA;
+const MEMBERS: usize = AreaDefinition::PROVINCES;
 
 // Match the game's edict effect scope: first province in map order
 // belonging to this country, even when several countries share an area.

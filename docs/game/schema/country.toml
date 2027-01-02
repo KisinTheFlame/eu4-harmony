@@ -69,6 +69,70 @@ fields = [
   { offset = 0x30, name = "removed", type = "bool", doc = "Nonzero once this rival entry has been removed." },
 ]
 
+[vtables.AiAgent]
+doc = "Child / theater AI agent vtable (`AiKing::CHILDREN`, `AiKing::AGENTS`)."
+slots = [
+  { offset = 0x58, name = "day", doc = "Vtable offset invoked for an AI agent's daily step.", sig = "void(AiAgent* self, usize day)" },
+]
+
+[structs.AiAgent]
+doc = "Child / theater AI agent (`CAIAgent`)."
+vtable = "AiAgent"
+fields = [
+  { offset = 0x28, name = "country_tag", type = "Tag", doc = "Country tag controlled by this agent (`Tag`)." },
+]
+
+[structs.Envoy]
+doc = "An active envoy (`CEnvoy`: colonist, merchant, or missionary)."
+fields = [
+  { offset = 0x10, name = "mission", type = "Option<EnvoyMission>", doc = "Current envoy mission pointer." },
+  { offset = 0x18, name = "away", type = "bool", doc = "Nonzero while this envoy is assigned away from home." },
+  { offset = 0x44, name = "id", type = "i32", doc = "Envoy ID (`i32`)." },
+]
+
+[structs.EnvoyMission]
+doc = "Mission assigned to an [`Envoy`] (such as a merchant mission)."
+fields = [
+  { offset = 0x80, name = "trade_node", type = "Option<TradeNode>", doc = "Target trade node pointer for merchant missions." },
+  { offset = 0x98, name = "phase", type = "i32", doc = "Merchant travel phase (`2` = returning)." },
+  { offset = 0x9c, name = "mission_kind", type = "u8", doc = "Merchant mission kind (`0` collect, `1` steer)." },
+]
+
+[structs.EnvoyPool]
+doc = "One envoy category pool (colonists, merchants, or missionaries)."
+fields = [
+  { offset = 0x20, name = "envoys", kind = "sub", type = "PtrVec<Envoy>", doc = "Envoys in this pool (`std::vector<CEnvoy*>`)." },
+]
+
+[structs.EnvoyPools]
+doc = "Country's envoy pools holder (`Country::ENVOY_POOLS`)."
+fields = [
+  { offset = 0x00, name = "colonists", type = "Option<EnvoyPool>", doc = "Colonist envoy pool pointer." },
+  { offset = 0x08, name = "merchants", type = "Option<EnvoyPool>", doc = "Merchant envoy pool pointer." },
+  { offset = 0x10, name = "missionaries", type = "Option<EnvoyPool>", doc = "Missionary envoy pool pointer." },
+]
+
+[structs.EstateAgendaDef]
+doc = "Estate agenda definition (`CEstateAgenda`)."
+fields = [
+  { offset = 0x18, name = "key", kind = "sub", type = "NativeString", doc = "Agenda script key (`std::string`)." },
+  { offset = 0x38, name = "requirements", kind = "addr", doc = "Embedded `task_requirements` trigger block." },
+  { offset = 0x300, name = "failing_effect", kind = "addr", doc = "Embedded `failing_effect` block." },
+  { offset = 0x338, name = "completed_effect", kind = "addr", doc = "Embedded `task_completed_effect` block." },
+]
+
+[structs.PowerSpending]
+doc = "Stack-built monarch power spending request (`CPowerSpending`, `0x38` bytes, vtable `0x1c55480`)."
+size = 0x38
+fields = [
+  { offset = 0x08, name = "object_type", kind = "mut", type = "u32", doc = "Persistent object type mark (`0x165`)." },
+  { offset = 0x10, name = "kind", kind = "mut", type = "i32", doc = "Spending kind enum (`i32`)." },
+  { offset = 0x14, name = "skill", kind = "mut", type = "i32", doc = "Monarch power category (`0` ADM, `1` DIP, `2` MIL)." },
+  { offset = 0x18, name = "data", kind = "mut", type = "i32", doc = "Primary target/data argument (`i32`)." },
+  { offset = 0x1c, name = "second", kind = "mut", type = "i32", doc = "Secondary argument (`i32`)." },
+  { offset = 0x28, name = "about_id", kind = "mut", type = "u64", doc = "Subject/target persistent ID (`u64`)." },
+]
+
 [structs.AiKing]
 doc = "Top-level country AI controller (`CAIKing`)."
 fields = [
@@ -77,11 +141,19 @@ fields = [
   { offset = 0xc50, name = "agents", kind = "addr", ghidra_type = "List", doc = "Agents started by this king (`list` of agent pointers)." },
 ]
 
+[vtables.Battle]
+doc = "Base CCombat / CBattle virtual dispatch table."
+slots = [
+  { offset = 0x60, name = "kind", doc = "Vtable offset returning combat kind (`1` land, `2` naval, `3` siege).", sig = "i32(Battle* self)" },
+]
+
 [structs.Battle]
 doc = "An active battle (`CBattle`)."
+vtable = "Battle"
 fields = [
   { offset = 0x20, name = "sides", kind = "sub", type = "InlineArray<Option<BattleSide>, 2>", doc = "The two participating sides (`[Option<BattleSide>; 2]`, winner first once settled)." },
   { offset = 0x30, name = "province", type = "Option<Province>", doc = "Province where the battle or siege takes place." },
+  { offset = 0x38, name = "phase_days", kind = "mut", type = "u32", doc = "Days elapsed in the current combat phase (`u32`)." },
   { offset = 0x44, name = "settled", type = "bool", doc = "Nonzero once the battle result is settled." },
 ]
 
@@ -129,6 +201,7 @@ fields = [
   { offset = 0xbd4, name = "inflation", type = "i32", doc = "Inflation in fixed-point percent (`i32` thousandths)." },
   { offset = 0xbd8, name = "stability", type = "i32", doc = "Stability (`i32` thousandths)." },
   { offset = 0xc68, name = "embraced", kind = "sub", type = "ValVec<i32>", doc = "Embraced institutions (`std::vector<i32>`, `1` once embraced)." },
+  { offset = 0xc98, name = "active_disasters", kind = "sub", type = "ValVec<usize>", doc = "Active disaster pointers (`std::vector<CDisaster*>`)." },
   { offset = 0xcf8, name = "prestige", type = "i32", doc = "Prestige (`i32` thousandths)." },
   { offset = 0xd08, name = "war_taxes", kind = "mut", type = "bool", doc = "Whether war taxes are currently raised." },
   { offset = 0xd18, name = "units", kind = "sub", type = "PtrList<Unit>", doc = "Armies and fleets (`list` of `CUnit*`)." },
@@ -169,13 +242,16 @@ fields = [
   { offset = 0x1438, name = "idea_groups", kind = "sub", type = "StructVec<IdeaGroupEntry>", doc = "Taken idea groups (`std::vector` of `IdeaGroupEntry`)." },
   { offset = 0x1450, name = "religious_reforms", kind = "sub", type = "StructVec<ReligiousReformEntry>", doc = "Passed religious reforms (`std::vector` of `ReligiousReformEntry`)." },
   { offset = 0x1468, name = "leaders", kind = "sub", type = "PtrList<Leader>", doc = "Active military leaders (`list` of `CLeader*`)." },
+  { offset = 0x1480, name = "envoy_pools", type = "Option<EnvoyPools>", doc = "Country's envoy pools ([`EnvoyPools`])." },
   { offset = 0x14b0, name = "capital", type = "Option<Province>", doc = "Capital province (`CProvince*`)." },
+  { offset = 0x14d0, name = "trade_port", type = "i32", doc = "Main trading port province ID (`i32`)." },
   { offset = 0x14e0, name = "advisor_seats", kind = "sub", type = "InlineArray<usize, 3>", doc = "Three seated advisor pointers (ADM, DIP, MIL)." },
   { offset = 0x14f8, name = "diplomacy", kind = "sub", type = "CountryDiplomacy", doc = "Embedded diplomacy sub-object (`CCountryDiplomacy`)." },
   { offset = 0x1510, name = "relations", kind = "sub", type = "StructVec<CountryRelation>", ghidra_omit = true, doc = "Relation records by other country index (`std::vector<CountryRelation>`)." },
   { offset = 0x1548, name = "hostile", type = "usize", ghidra_omit = true, doc = "Hostile countries array (`HOSTILE_SIZE`-byte entries)." },
   { offset = 0x1554, name = "hostile_count", type = "i32", ghidra_omit = true, doc = "Number of hostile countries (`i32`)." },
   { offset = 0x18f0, name = "overlord", type = "Tag", doc = "Overlord tag (invalid when independent)." },
+  { offset = 0x18f8, name = "coalition_target", type = "Tag", doc = "Target tag of the coalition this country has joined (`Tag`)." },
   { offset = 0x1928, name = "coalition", kind = "sub", type = "ValList<Tag>", doc = "Coalition members (`list` of `Tag`)." },
   { offset = 0x19a0, name = "support_independence", kind = "sub", type = "ValList<Tag>", doc = "Support-independence relations (`list` of `Tag`)." },
   { offset = 0x19b8, name = "allies", kind = "sub", type = "ValList<Tag>", doc = "Allies (`list` of `Tag`)." },
@@ -185,6 +261,7 @@ fields = [
   { offset = 0x2248, name = "rivals", type = "usize", ghidra_type = "RivalNode*", doc = "Head of rival node chain ([`RivalNode`])." },
   { offset = 0x2440, name = "technology", type = "Option<Technology>", doc = "Technology state (`CTechnology*`)." },
   { offset = 0x2448, name = "tech_group", type = "Option<TechGroup>", doc = "Technology group (`CTechGroup*`)." },
+  { offset = 0x24b0, name = "states", kind = "sub", type = "PtrVec<ProvinceState>", doc = "Owned province states (`std::vector<CProvinceState*>`)." },
   { offset = 0x2788, name = "golden_era_start", type = "i32", doc = "Golden era start date (`i32`)." },
   { offset = 0x278c, name = "golden_era_months", type = "i32", doc = "Months the golden era has been extended (`i32`)." },
   { offset = 0x28b8, name = "school", type = "usize", doc = "Islamic school pointer (`0` for none)." },
@@ -203,6 +280,7 @@ fields = [
 [structs.CountryDiplomacy]
 doc = "A country's diplomacy sub-object (`CCountryDiplomacy`, embedded at [`Country::DIPLOMACY`])."
 fields = [
+  { offset = 0x10, name = "holder", type = "Option<Country>", doc = "Owning country pointer (`CCountry*`)." },
   { offset = 0x18, name = "relations", type = "RawVec", analysis_only = true },
   { offset = 0x50, name = "hostility_records", type = "void*", analysis_only = true },
   { offset = 0x5c, name = "hostility_count", type = "i32", analysis_only = true },
@@ -227,9 +305,13 @@ doc = "One inline diplomatic relation record in `Country::RELATIONS` (`0x48` byt
 size = 0x48
 fields = [
   { offset = 0x00, name = "diplomacy", type = "Option<CountryDiplomacy>", doc = "Owning country's diplomacy sub-object pointer (`CCountryDiplomacy*`)." },
+  { offset = 0x08, name = "owner", type = "Tag", doc = "Owning country's tag (`Tag`)." },
   { offset = 0x10, name = "other", type = "Tag", doc = "Other country's tag (`Tag`)." },
   { offset = 0x1e, name = "trust", type = "u8", doc = "Trust toward the other country (`u8`)." },
   { offset = 0x20, name = "favors", type = "i32", doc = "Favors owed (`i32` thousandths)." },
+  { offset = 0x40, name = "spy_date", kind = "mut", type = "i32", doc = "Last spy-discovery date (`i32`)." },
+  { offset = 0x45, name = "flags", kind = "mut", type = "u8", doc = "Relation flags byte (`bit 0` = truce active)." },
+  { offset = 0x46, name = "flags_46", type = "u8", doc = "Secondary relation flags byte (`bit 1` = embargo active)." },
 ]
 
 [vtables.Dynasty]
@@ -321,6 +403,7 @@ doc = "A scripted named modifier (`Country::NAMED_MODIFIERS`, `Province::NAMED_M
 fields = [
   { offset = 0x30, name = "set", type = "Option<ModifierSet>", doc = "Modifier set granted by this named modifier (`CModifierSet*`)." },
   { offset = 0x44, name = "expires", type = "i32", doc = "Expiration date (`i32`; `<= Self::NEVER` when permanent)." },
+  { offset = 0x48, name = "expiry_flag", kind = "mut", type = "bool", doc = "Nonzero while expiration tracking is active." },
   { offset = 0x4a, name = "permanent", type = "bool", doc = "Nonzero when the modifier does not expire." },
   { offset = 0x4b, name = "hidden", type = "bool", doc = "Nonzero when hidden by script." },
 ]
@@ -356,6 +439,7 @@ fields = [
   { offset = 0x60, name = "culture", type = "Option<Culture>", doc = "Culture definition pointer." },
   { offset = 0x68, name = "dynasty", type = "Option<Dynasty>", doc = "Dynasty pointer." },
   { offset = 0x70, name = "birth", type = "i32", doc = "Birth date (`i32`)." },
+  { offset = 0x80, name = "personalities", kind = "sub", type = "ValVec<usize>", doc = "Ruler personality pointers (`std::vector<CRulerPersonality*>`)." },
 ]
 
 [structs.RebelFaction]
@@ -381,6 +465,7 @@ fields = [
   { offset = 0x20, name = "type", type = "Option<UnitType>", doc = "Regiment unit type (`CUnitType*`)." },
   { offset = 0x28, name = "strength", type = "i32", doc = "Current strength (`i32` fixed-point)." },
   { offset = 0x2c, name = "morale", type = "i32", doc = "Current morale (`i32` fixed-point)." },
+  { offset = 0x50, name = "origin", type = "Tag", doc = "Origin/owning country tag (`Tag`)." },
   { offset = 0x68, name = "name", kind = "sub", type = "NativeString", doc = "Regiment name (`std::string`)." },
 ]
 
@@ -390,6 +475,7 @@ fields = [
   { offset = 0x70, name = "index", type = "i32", doc = "One-based index among religions (`i32`)." },
   { offset = 0xd0, name = "token", type = "u32", doc = "Save/script token ID (`u32`)." },
   { offset = 0x578, name = "papacy", type = "usize", ghidra_type = "void*", doc = "Papacy object pointer (`0` for religions without one)." },
+  { offset = 0x628, name = "league", kind = "sub", type = "ValVec<Tag>", doc = "Religious league member country tags (`std::vector<Tag>`)." },
 ]
 
 [structs.ReligionDatabase]
@@ -430,6 +516,9 @@ slots = [
 doc = "An active siege (`CSiege`)."
 vtable = "Siege"
 fields = [
+  { offset = 0x54, name = "original_controller", type = "Tag", doc = "Province controller tag before the siege began (`Tag`, unaligned)." },
+  { offset = 0x60, name = "breach", kind = "mut", type = "i32", doc = "Current wall breach level (`i32`)." },
+  { offset = 0x64, name = "breach_progress", kind = "mut", type = "u32", doc = "Accumulated siege phase progress (`u32`)." },
   { offset = 0x74, name = "assault", type = "bool", doc = "Nonzero while a fort assault is in progress." },
 ]
 

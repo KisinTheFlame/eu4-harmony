@@ -7,7 +7,7 @@ use crate::{
 use eu4_harmony_core_native::{memory::hooked_memory, points::Point};
 use eu4_harmony_core_world::Province;
 
-const CENTER: usize = 0x840;
+const CENTER: usize = Province::CENTER;
 
 fn set_center(address: usize, value: usize) {
     // SAFETY: replay the original aligned pointer store on the live province.

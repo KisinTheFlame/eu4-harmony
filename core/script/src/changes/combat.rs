@@ -3,15 +3,18 @@
 use super::*;
 use crate::catalogue::Action;
 use eu4_harmony_core_native::objects::campaign::UNIT_TAKEN_OUT;
-use eu4_harmony_core_native::{memory::hooked_memory, objects::Battle};
+use eu4_harmony_core_native::{
+    memory::hooked_memory,
+    objects::{Battle, Siege},
+};
 
-const KIND: usize = 0x60;
+const KIND: usize = Battle::KIND;
 const LAND: usize = 0xe61f0;
 const SIEGE: usize = 0xe6250;
-const PHASE_DAYS: usize = 0x38;
-const BREACH: usize = 0x60;
-const BREACH_PROGRESS: usize = 0x64;
-const ORIGINAL_CONTROLLER: usize = 0x54;
+const PHASE_DAYS: usize = Battle::PHASE_DAYS;
+const BREACH: usize = Siege::BREACH;
+const BREACH_PROGRESS: usize = Siege::BREACH_PROGRESS;
+const ORIGINAL_CONTROLLER: usize = Siege::ORIGINAL_CONTROLLER;
 
 fn army(m: &Memory, address: usize) -> Option<Unit> {
     let u = Unit::from_addr(address)?;
@@ -116,7 +119,7 @@ fn breach(address: usize, next: i32) {
     }
 }
 
-const ASSAULTING: usize = 0x74;
+const ASSAULTING: usize = Siege::ASSAULT;
 fn assault(call: &mut Call) {
     let m = call.memory();
     let addr = call.arg(0);
