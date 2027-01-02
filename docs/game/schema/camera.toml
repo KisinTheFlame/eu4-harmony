@@ -1,0 +1,19 @@
+# Verified camera object layouts for `core/native/src/objects/generated/camera.rs` and `cargo xtask decompile`.
+
+[structs.Camera]
+doc = "The map camera (`CCamera`, vtable [`Self::CLASS`]).\n\nA 3D point is `[f32; 3]`: `(x, y /* height */, z)`."
+fields = [
+  { offset = 0x30, name = "main_view", kind = "addr", doc = "Main camera view struct (`+0x80..+0xbf` holds the 4×4 projection matrix)." },
+  { offset = 0x248, name = "left_wrap_view", kind = "addr", doc = "Left horizontal world-wrap camera view struct." },
+  { offset = 0x460, name = "right_wrap_view", kind = "addr", doc = "Right horizontal world-wrap camera view struct." },
+  { offset = 0x678, name = "left_wrap_active", type = "bool", doc = "Nonzero while the left world-wrap view is active for the current frame." },
+  { offset = 0x679, name = "right_wrap_active", type = "bool", doc = "Nonzero while the right world-wrap view is active for the current frame." },
+  { offset = 0x67c, name = "position", kind = "sub", type = "InlineArray<f32, 3>", doc = "Current camera position `[x, y, z]`." },
+  { offset = 0x688, name = "look_at", kind = "sub", type = "InlineArray<f32, 3>", doc = "Current look-at point `[x, y, z]`." },
+  { offset = 0x694, name = "goal_position", kind = "sub", type = "InlineArray<f32, 3>", doc = "Target camera position `[x, y, z]`." },
+  { offset = 0x6a0, name = "goal_look_at", kind = "sub", type = "InlineArray<f32, 3>", doc = "Target look-at point `[x, y, z]`." },
+  { offset = 0x6ec, name = "min_height", type = "i32", doc = "Minimum allowed height (`i32`, from `NFrontend.CAMERA_MIN_HEIGHT`)." },
+  { offset = 0x6f0, name = "max_height", type = "i32", doc = "Maximum allowed height (`i32`, from `NFrontend.CAMERA_MAX_HEIGHT`)." },
+  { offset = 0x758, name = "locked", kind = "mut", type = "bool", doc = "Nonzero while camera movement is locked." },
+  { offset = 0x778, name = "wraps", type = "bool", doc = "Nonzero when the map wraps horizontally from right edge to left." },
+]

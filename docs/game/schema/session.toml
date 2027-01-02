@@ -1,0 +1,13 @@
+# Verified session object layouts for `core/native/src/objects/generated/session.rs` and `cargo xtask decompile`.
+
+[structs.GameSession]
+doc = "The active Clausewitz session (`CSession`, vtable [`Self::CLASS`])."
+fields = [
+  { offset = 0x48, name = "state", type = "u32", doc = "Session state (`u32`): runs queued commands in [`Self::RUNS_QUEUE`] states and [`Self::RUNNING`]." },
+  { offset = 0x50, name = "mode", type = "u32", doc = "Session mode (`u32`): commands' pre/post steps run in modes 4, 6, and 7." },
+  { offset = 0x68, name = "tick", type = "i32", doc = "Tick number stamped onto posted commands (`i32`)." },
+  { offset = 0x8c, name = "sender", type = "i32", doc = "Sender ID stamped onto posted commands (`i32`)." },
+  { offset = 0x7d4, name = "executing", kind = "mut", type = "bool", doc = "Nonzero while a command is executing." },
+  { offset = 0x840, name = "starting", type = "bool", doc = "Nonzero when the update must start the session's next stage first in [`Self::RUNNING`]." },
+  { offset = 0x841, name = "held", type = "bool", doc = "Nonzero while commands are held back (e.g. during a hot join)." },
+]

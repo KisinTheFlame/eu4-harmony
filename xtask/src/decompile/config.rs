@@ -48,6 +48,12 @@ impl Drop for NamedMutex {
 /// Atomically writes `contents` to `path` using a PID+counter unique temporary
 /// sibling file, removing the temporary file if writing or renaming fails.
 pub fn atomic_write(path: &Path, contents: &str) -> Result<()> {
+    atomic_write_bytes(path, contents.as_bytes())
+}
+
+/// Atomically writes raw bytes to `path` using a PID+counter unique temporary
+/// sibling file, retrying transient Windows sharing violations briefly before failing.
+pub fn atomic_write_bytes(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
@@ -58,11 +64,22 @@ pub fn atomic_write(path: &Path, contents: &str) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(format!("cannot write {}: {e}", tmp.display()));
     }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("cannot move {} to {}: {e}", tmp.display(), path.display()));
+    let mut last_err = None;
+    for attempt in 0..5u32 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 4 => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(attempt + 1)));
+            }
+            Err(e) => {
+                last_err = Some(e);
+                break;
+            }
+        }
     }
-    Ok(())
+    let _ = fs::remove_file(&tmp);
+    Err(format!("cannot move {} to {}: {}", tmp.display(), path.display(), last_err.unwrap()))
 }
 
 /// User-optional settings in `<dev_dir>\ghidra.toml`.
@@ -71,6 +88,7 @@ pub struct GhidraToml {
     pub ghidra_dir: Option<PathBuf>,
     pub java_home: Option<PathBuf>,
     pub max_mem: Option<String>,
+    pub linux_binary: Option<PathBuf>,
 }
 
 /// Resolved Ghidra headless toolchain and JVM settings.
@@ -87,6 +105,8 @@ pub struct Toolchain {
 pub struct ProjectLayout {
     pub key: String,
     pub module_name: String,
+    /// Actual program name inside the Ghidra project (matches imported disk filename).
+    pub program_name: String,
     pub sha256: String,
     pub root: PathBuf,
     pub ghidra_project_dir: PathBuf,
@@ -106,6 +126,8 @@ pub struct ProjectLayout {
 pub struct ReadyMarker {
     pub version: u32,
     pub module: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_name: Option<String>,
     pub sha256: String,
     pub image_base: u64,
     pub image_size: u64,
@@ -248,7 +270,8 @@ fn parse_ghidra_toml(path: &Path, text: &str) -> Result<GhidraToml> {
             "ghidra_dir" => out.ghidra_dir = non_empty.map(PathBuf::from),
             "java_home" => out.java_home = non_empty.map(PathBuf::from),
             "max_mem" => out.max_mem = non_empty,
-            other => return Err(format!("{}: unknown option {other:?} (expected ghidra_dir, java_home, max_mem)", path.display())),
+            "linux_binary" => out.linux_binary = non_empty.map(PathBuf::from),
+            other => return Err(format!("{}: unknown option {other:?} (expected ghidra_dir, java_home, max_mem, linux_binary)", path.display())),
         }
     }
     Ok(out)
@@ -352,7 +375,7 @@ fn physical_memory_bytes() -> u64 {
     }
 }
 
-pub fn project_layout(dev_dir: &Path, module_name: &str, sha256: &str, bridge_hash: &str) -> ProjectLayout {
+pub fn project_layout(dev_dir: &Path, module_name: &str, program_name: &str, sha256: &str, bridge_hash: &str) -> ProjectLayout {
     let safe_module: String = module_name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
     let short_hash = &sha256[..16.min(sha256.len())];
     let key = format!("{safe_module}-{short_hash}");
@@ -361,6 +384,7 @@ pub fn project_layout(dev_dir: &Path, module_name: &str, sha256: &str, bridge_ha
     ProjectLayout {
         key,
         module_name: module_name.to_string(),
+        program_name: program_name.to_string(),
         sha256: sha256.to_string(),
         ghidra_project_dir: root.join("project"),
         ready_path: root.join("ready.json"),
@@ -396,9 +420,17 @@ pub fn read_ready_marker(path: &Path) -> Option<ReadyMarker> {
     (marker.version == READY_VERSION).then_some(marker)
 }
 
-pub fn new_ready_marker(module: &str, sha256: &str, image_base: u64, image_size: u64) -> ReadyMarker {
+pub fn new_ready_marker(module: &str, program_name: &str, sha256: &str, image_base: u64, image_size: u64) -> ReadyMarker {
     let completed_at_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    ReadyMarker { version: READY_VERSION, module: module.to_string(), sha256: sha256.to_string(), image_base, image_size, completed_at_unix }
+    ReadyMarker {
+        version: READY_VERSION,
+        module: module.to_string(),
+        program_name: Some(program_name.to_string()),
+        sha256: sha256.to_string(),
+        image_base,
+        image_size,
+        completed_at_unix,
+    }
 }
 
 /// Lists all project directories under `<dev_dir>\ghidra\projects` in sorted order.
@@ -422,10 +454,13 @@ mod tests {
 
     #[test]
     fn parses_ghidra_toml_and_rejects_unknown_keys() {
-        let parsed = parse_ghidra_toml(Path::new("ghidra.toml"), "ghidra_dir = 'C:\\ghidra'\njava_home = 'C:\\jdk'\nmax_mem = '6G'\n").unwrap();
+        let parsed =
+            parse_ghidra_toml(Path::new("ghidra.toml"), "ghidra_dir = 'C:\\ghidra'\njava_home = 'C:\\jdk'\nmax_mem = '6G'\nlinux_binary = 'D:\\depot\\eu4'\n")
+                .unwrap();
         assert_eq!(parsed.ghidra_dir, Some(PathBuf::from("C:\\ghidra")));
         assert_eq!(parsed.java_home, Some(PathBuf::from("C:\\jdk")));
         assert_eq!(parsed.max_mem.as_deref(), Some("6G"));
+        assert_eq!(parsed.linux_binary, Some(PathBuf::from("D:\\depot\\eu4")));
         assert!(parse_ghidra_toml(Path::new("ghidra.toml"), "unknown = 'x'\n").unwrap_err().contains("unknown option"));
     }
 

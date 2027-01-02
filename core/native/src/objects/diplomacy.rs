@@ -3,14 +3,10 @@
 //! session, the war goals a declaration of war chooses from, and the peace
 //! treaty a peace offer holds (docs/game/diplomacy/diplomacy.md,
 //! docs/game/diplomacy/questions-and-offers.md).
+pub use super::generated::diplomacy::*;
 use super::{campaign::Tag, Province};
-use crate::{
-    layout::{NativeObject, NativeString, PtrVec, StructVec, ValVec},
-    memory::Memory,
-    points::Point,
-};
+use crate::{layout::NativeObject, memory::Memory, points::Point};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_macros::native_object;
 
 /// Globals, by RVA.
 pub mod globals {
@@ -43,36 +39,6 @@ pub mod classes {
     pub const WAR_GOALS: usize = 0x1c3d1e0;
     /// The diplomacy panel's list of actions ([`super::ActionList`]).
     pub const ACTION_LIST: usize = 0x1d3a470;
-}
-
-native_object! {
-    /// A diplomatic action (`CDiplomaticAction`), the base of every kind, whoever
-    /// makes it: the player's own, which diplomacy sends, and one made to the
-    /// player, an offer, which the country it is made to keeps
-    /// ([`super::DiplomacyDialog`]).
-    pub struct DiplomaticAction {
-        /// Persistent object type ID (`u32`, [`Self::TYPE_ACTION`] for an action).
-        object_type: u32 @ 0x08,
-        /// Country that makes the action (`Tag`).
-        from: Tag @ 0x10,
-        /// Acting country (`Tag`, the maker again in actions the framework builds).
-        actor: Tag @ 0x18,
-        /// Recipient country (`Tag`).
-        to: Tag @ 0x20,
-        /// Date when the action was made (`i32`; updated on send).
-        mut made: i32 @ 0x28,
-        /// Date when the action was sent (`i32`).
-        sent: i32 @ 0x2c,
-        /// AI plan index (`i32`, `-1` for none).
-        plan: i32 @ 0x30,
-        /// Answer state (`i32`: [`Self::UNANSWERED`], [`Self::DECLINED`], or [`Self::ACCEPTED`]).
-        state: i32 @ 0x34,
-        /// Nonzero when starting something (an alliance, a war), `0` when ending it
-        /// (the trailing byte at `+0x39` is also zeroed by the game's constructor).
-        offer: bool @ 0x38,
-        /// Offer ID assigned when reaching a human player (`u32`, `0` until then).
-        id: u32 @ 0x3c,
-    }
 }
 
 impl DiplomaticAction {
@@ -147,58 +113,6 @@ impl DiplomaticAction {
     }
 }
 
-native_object! {
-    /// A declaration of war action (`CDeclareWarAction`, subclass of [`DiplomaticAction`]).
-    pub struct DeclareWarAction (size = 0x98) {
-        /// Owned war goal pointer (`WarGoal*`).
-        war_goal: Option<WarGoal> @ 0x48,
-        /// Allies called (`attacker` in a save, `std::vector<Tag>`).
-        sub called: ValVec<Tag> @ 0x50,
-        /// Allies promised land (`promised_land`, `std::vector<Tag>`).
-        sub promised_land: ValVec<Tag> @ 0x68,
-    }
-}
-
-native_object! {
-    /// A peace offer action (`CRequestPeaceAction`, subclass of [`DiplomaticAction`]).
-    pub struct PeaceAction (size = 0x210) {
-        /// Embedded peace treaty (`PeaceTreaty`, [`PeaceTreaty::SIZE`] bytes).
-        sub treaty: PeaceTreaty @ 0x48,
-    }
-}
-
-native_object! {
-    /// The diplomacy panel's list of actions offered toward a country (`classes::ACTION_LIST`).
-    pub struct ActionList {
-        /// Pointer to array of owned `DiplomaticAction*` pointers.
-        items: usize @ 0x08,
-        /// Capacity of [`Self::ITEMS`] (`i32`).
-        capacity: i32 @ 0x10,
-        /// Number of actions currently stored (`i32`).
-        count: i32 @ 0x14,
-        /// Inline pointer buffer starting immediately after [`Self::COUNT`].
-        addr inline @ 0x18,
-    }
-}
-
-native_object! {
-    /// One AI acceptance factor (`0x30` bytes) returned in a breakdown or `ACCEPTS` vector.
-    pub struct AcceptanceFactor (size = 0x30) {
-        /// Signed acceptance weight (`i32`).
-        value: i32 @ 0x00,
-        /// Localized factor label (`std::string`).
-        sub text: NativeString @ 0x08,
-    }
-}
-
-native_object! {
-    /// Command carrying a diplomatic action to the session (`classes::ACTION_COMMAND`).
-    pub struct DiplomaticCommand {
-        /// Owned copy of the diplomatic action (`DiplomaticAction*`).
-        action: Option<DiplomaticAction> @ 0x50,
-    }
-}
-
 impl DiplomaticCommand {
     /// Vtable offset of the destructor `(command, flags)` (flag `1` frees it and its action).
     pub const DESTROY: usize = 0x00;
@@ -206,93 +120,9 @@ impl DiplomaticCommand {
     pub const CARRY_OUT: usize = 0x48;
 }
 
-native_object! {
-    /// A war goal type definition from `common/wargoal_types`.
-    pub struct WarGoalType {
-        /// Script key such as `take_claim` (`std::string`).
-        sub key: NativeString @ 0x18,
-    }
-}
-
-native_object! {
-    /// A casus belli type definition from `common/cb_types`.
-    pub struct CasusBelli {
-        /// Script key such as `cb_claim` (`std::string`).
-        sub key: NativeString @ 0x18,
-        /// Nonzero for `exclusive = yes` (hides non-exclusive CBs and no-CB war).
-        exclusive: bool @ 0x159,
-    }
-}
-
-native_object! {
-    /// A war goal (`CWarGoal`): what a war is declared for, under a casus belli.
-    pub struct WarGoal {
-        /// War goal type definition (`WarGoalType*`).
-        kind: Option<WarGoalType> @ 0x10,
-        /// Target province ID (`i32`, `-1` for none).
-        province: i32 @ 0x18,
-        /// Target country tag (unaligned; valid when [`Self::TARGET_VALID`] is nonzero).
-        target: Tag @ 0x1c,
-        /// High validity byte of [`Self::TARGET`].
-        target_valid: bool @ 0x23,
-        /// Casus belli type (`CasusBelli*`, null for no CB).
-        casus_belli: Option<CasusBelli> @ 0x40,
-    }
-}
-
 impl WarGoal {
     /// Vtable offset of `(war_goal, out std::string)` formatting its display name.
     pub const NAME: usize = 0x40;
-}
-
-native_object! {
-    /// Owned list of [`WarGoal`] pointers returned for a declaration of war (`classes::WAR_GOALS`).
-    pub struct WarGoalList (size = 0x18) {
-        /// Pointer to array of `WarGoal*` pointers.
-        items: usize @ 0x08,
-        /// Number of war goals (`i32`).
-        count: i32 @ 0x14,
-    }
-}
-
-native_object! {
-    /// A colonial region definition referenced by a peace term.
-    pub struct ColonialRegion {
-        /// Colonial region script key (`std::string`).
-        sub key: NativeString @ 0x138,
-    }
-}
-
-native_object! {
-    /// Wrapper stored on a colonial-region peace term pointing to [`ColonialRegion`].
-    pub struct ColonialRegionRef {
-        /// Pointer to the [`ColonialRegion`] definition.
-        object: Option<ColonialRegion> @ 0x10,
-    }
-}
-
-native_object! {
-    /// A scripted peace treaty definition (`po_*`).
-    pub struct ScriptedTreaty {
-        /// Script key (`std::string`).
-        sub key: NativeString @ 0x10,
-    }
-}
-
-native_object! {
-    /// One peace treaty term ("peace option", `po_*`): one class per kind.
-    ///
-    /// Offset `+0x30` ([`Self::PAYLOAD`]) is polymorphic across term subclasses
-    /// (`taker`, `gold`, `region`, or `scripted` depending on the term's kind).
-    pub struct PeaceTerm {
-        /// Nonzero when the player selected this term.
-        chosen: bool @ 0x20,
-        /// Polymorphic subclass payload slot (`Tag` taker, `i32` gold,
-        /// `ColonialRegionRef*`, or `ScriptedTreaty*`).
-        addr payload @ 0x30,
-        /// Province pointer for kinds in [`Self::WITH_PROVINCE`].
-        province: Option<Province> @ 0x38,
-    }
 }
 
 impl PeaceTerm {
@@ -371,67 +201,6 @@ impl PeaceTerm {
     #[inline]
     pub fn war_score_cost(self, m: &Memory, treaty: PeaceTreaty) -> Result<i32> {
         Ok(m.call(self.vslot(m, Self::COST)?, &[self.addr(), treaty.addr(), 1])? as i32)
-    }
-}
-
-native_object! {
-    /// A peace treaty (`CPeaceTreaty`), held inside [`PeaceAction::TREATY`].
-    pub struct PeaceTreaty (size = 0x1c0) {
-        /// Nonzero when demanding terms (`0` when offering terms).
-        demand: bool @ 0x20,
-        /// Every term offered by the peace view (`std::vector<CPeaceTerm*>`).
-        sub terms: PtrVec<PeaceTerm> @ 0x88,
-        /// Embedded accumulated effects passed to [`PeaceTerm::APPLY`].
-        addr effects @ 0xe8,
-    }
-}
-
-native_object! {
-    /// Outgoing diplomacy send window (default diplomacy window / declare war window).
-    ///
-    /// Distinct from incoming offer dialogs ([`super::DiplomacyDialog`], action at `+0x238`).
-    /// `SIZE` covers the prefix read by the declare-war ally-call check.
-    pub struct SendDiplomacyWindow (size = 0x1c8) {
-        /// Action being sent (`DiplomaticAction*`).
-        action: Option<DiplomaticAction> @ 0x1c0,
-    }
-}
-
-native_object! {
-    /// One country entry gathered for a side of a declaration of war (`0x18` bytes).
-    pub struct WarSide (size = 0x18) {
-        /// Country tag.
-        country: Tag @ 0x00,
-        /// Reason code for joining (`i32`).
-        reason: i32 @ 0x08,
-        /// Country through which it is called (unaligned `Tag`).
-        through: Tag @ 0x0c,
-        /// Nonzero when joining automatically without being called.
-        joins: bool @ 0x14,
-    }
-}
-
-native_object! {
-    /// Countries gathered on both sides of a declaration of war (`0x38` bytes).
-    pub struct WarSides (size = 0x38) {
-        /// Declarer's side (`std::vector<WarSide>`).
-        sub declarer: StructVec<WarSide> @ 0x00,
-        /// Target's side (`std::vector<WarSide>`).
-        sub other: StructVec<WarSide> @ 0x18,
-    }
-}
-
-native_object! {
-    /// One ally/enemy entry in the declare war window (`0x80` bytes read by the ally check).
-    pub struct WarEntry (size = 0x80) {
-        /// Owning declare war window (`SendDiplomacyWindow*`).
-        window: Option<SendDiplomacyWindow> @ 0x50,
-        /// Embedded copy of the entry's [`WarSide`] item.
-        sub side: WarSide @ 0x60,
-        /// Nonzero in the allies list (`0` in the enemies list).
-        ally: bool @ 0x78,
-        /// Promise-land checkbox flag (`1` when created).
-        promise_box: bool @ 0x79,
     }
 }
 

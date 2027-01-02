@@ -1,29 +1,8 @@
 //! The single player setup, the main menu's page 3 (`gamesetup.cpp`), and
 //! the text the `-start_tag` launch option leaves for it
 //! (docs/game/interface/main-menu.md).
-use super::{campaign::Tag, MainMenu};
-use crate::{game_string, layout::NativeString, points::Point};
-use eu4_harmony_core_macros::native_object;
-
-native_object! {
-    /// Single-player setup page (`CGameSetup`, vtable [`Self::CLASS`], main menu page 3).
-    pub struct GameSetup {
-        /// Embedded page interface held in [`MainMenu::PAGES`] (vtable [`Self::INTERFACE_CLASS`]).
-        addr interface @ 0x28,
-        /// Owning main menu (`MainMenu*`).
-        main_menu: Option<MainMenu> @ 0x30,
-        /// PhysFS path of the selected save (`std::string`).
-        sub save_path: NativeString @ 0x338,
-        /// Nonzero when the selected save lives in Steam Cloud.
-        mut cloud_save: bool @ 0x358,
-        /// Save list selection index (`i32`, `-1` for none).
-        mut save_index: i32 @ 0x35c,
-        /// Country tag played by the selected save (`Tag`).
-        mut save_player: Tag @ 0xc48,
-        /// Nonzero once a game start has been triggered (cleared only by the constructor).
-        started: bool @ 0x2cb0,
-    }
-}
+pub use super::generated::setup::*;
+use crate::{game_string, points::Point};
 
 impl GameSetup {
     /// Setup page vtable RVA.

@@ -20,9 +20,10 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
    - In a troubleshooting zip, read `about.txt` and the `crash:` lines in `harmony-logs/core.log` / `core.prev.log` first (exact `eu4.exe` RVAs and `eu4_harmony_core.dll` offsets).
    - Inspect `minidump.dmp` with `cargo xtask crash-dump <dump> <log> '.ecxr' 'r' 'kn 30' '~*k 10'` (uses Windows `dbgeng.dll` with local build + Microsoft symbols, no debugger install needed) instead of parsing MDMP bytes by hand.
    - Map the entire crash stack in one call with `cargo xtask what --brief <rva1> <rva2> ...`, then decompile the faulting function and callers.
-1. **Check prior knowledge first (`what`)**:
-   - By RVA(s): `cargo xtask what 0x8fa80` (full notes + code references) or `cargo xtask what --brief 0x12e0f37 0x12db339 0x10a5c03` (compact containing-function & doc summary for a whole stack in one invocation).
+1. **Check prior knowledge first (`what` and optional `sym`)**:
+   - By RVA(s): `cargo xtask what 0x8fa80` (full notes + code references + aligned Linux 1.37.5 symbol when available) or `cargo xtask what --brief 0x12e0f37 0x12db339 0x10a5c03` (compact containing-function & doc summary for a whole stack in one invocation).
    - By keywords: `cargo xtask what color fill` or `cargo xtask what advisor` — case-insensitive AND search over `name` and `notes` in `docs/game/addresses.toml`. Single hits expand automatically unless `--brief` is passed.
+   - Optional 1.37.5 Linux symbol companion (`sym`): when the official Steam 1.37.5 Linux depot (`depot 236854`) is installed locally, use `cargo xtask sym find <terms>`, `sym class <Class>`, `sym file <cpp>`, `sym vtable <Class|0xRva>`, `sym getters <Class>`, or `sym win <0xRva>` to locate functions, aligned Windows RVAs, vtables, and candidate MSVC getter offsets immediately (if not installed, fall back to Windows-only `disasm`/`decompile` without blocking). Use `cargo xtask decompile --linux <Class::Method|0xVA>` to read full-symbol 1.37.5 pseudocode, then verify exact MSVC offsets and instruction bytes on Windows `eu4.exe`.
 2. **Locate addresses, callers, vtables, and strings (`disasm`)**:
    - Use pure-Rust lookup (`--module <file>` switches from `eu4.exe` to another game DLL such as `pops_api.dll`; non-`eu4.exe` modules do not apply `eu4.exe` names; `--no-stack` omits `[rsp/rbp+offset]` stack-slot hits in `refs:`):
      - `str:TEXT` / `stri:TEXT` / `wstr:TEXT`: ASCII, case-insensitive ASCII, and UTF-16LE string searches with code references.
@@ -41,16 +42,16 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
      cargo xtask decompile --sig "bool(Unit* unit, Province* prov)" 0xd447d0
      cargo xtask decompile --module pops_api.dll 0x6bd70
      ```
-   - For `eu4.exe`, verified structs, globals, and function signatures in `docs/game/types.toml` are applied in memory automatically so Ghidra propagates field names (e.g. `unit->exiled`, `province->controller`) without mutating the cached `.gpr` project; pass `--no-types` to compare against raw untyped pseudocode. When exploring an unannotated function, probe parameter/return types temporarily with `--type` (`param_1=Unit*`, `param_2=Province*:prov`, `return=bool`) or `--sig` (rolled back after the query), then promote confirmed layouts/signatures into `docs/game/types.toml`.
+   - For `eu4.exe`, verified structs, vtables, globals, and function signatures in `docs/game/schema/*.toml` are applied in memory automatically so Ghidra propagates field names and vtable methods (e.g. `unit->exiled`, `province->controller`, `action->vtable->accepts(...)`) without mutating the cached `.gpr` project; pass `--no-types` to compare against raw untyped pseudocode. When exploring an unannotated function, probe parameter/return types temporarily with `--type` (`param_1=Unit*`, `param_2=Province*:prov`, `return=bool`) or `--sig` (rolled back after the query), then promote confirmed layouts/vtables/signatures into `docs/game/schema/*.toml` (and run `cargo xtask schema gen` if adding Rust fields).
    - Interior RVAs automatically highlight matching C line(s) with `>>>` and `<== RVA (+offset)`. Use `--addrs` to display per-line minimum RVAs (making it trivial to jump to exact `disasm RVA:N` / `bytes:` sites), `--context <n>` to slice large functions around crash/hook/write-watch sites, and `--lines <start..end>` to page through very large functions without truncating output.
    - Queries run against an auto-started read-only warm Ghidra server on `127.0.0.1` (15-minute idle exit, auto-restarting if the bridge script changes), so consecutive queries finish in under a second.
-   - Ghidra default symbols (`FUN_14...`, `thunk_FUN_14...`, `DAT_14...`, `LAB_14...`, `PTR_..._14...`) and bare module-VA hex literals are rewritten to RVAs for every module; for `eu4.exe`, `docs/game/addresses.toml` names/notes and RVAs for symbols renamed by `docs/game/types.toml` are overlaid live (scoped to displayed lines when sliced).
+   - Ghidra default symbols (`FUN_14...`, `thunk_FUN_14...`, `DAT_14...`, `LAB_14...`, `PTR_..._14...`) and bare module-VA hex literals are rewritten to RVAs for every module; for `eu4.exe`, `docs/game/addresses.toml` names/notes and RVAs for symbols renamed by `docs/game/schema/` are overlaid live (scoped to displayed lines when sliced).
 4. **Verify exact instructions and dependency-point bytes (`disasm`)**:
    - Extract bytes and confirm calling conventions or hook sites with `uses:RVA:VALUE...`, `bytes:RVA:N`, `args:RVA`, or targeted disassembly `RVA:N` (note the colon, e.g. `0x8fa80:24`).
 5. **Record what you establish**:
    - Document verified behavior, RVAs, callers, state ownership, and limits in the relevant topic under `docs/game/`.
    - Run `cargo xtask addresses` to refresh `docs/game/addresses.toml`, and fill in learned `name` entries by hand.
-   - Add newly verified high-value struct fields, globals, or function signatures to `docs/game/types.toml` (checked by `cargo test -p xtask`).
+   - Add newly verified struct fields, vtables, globals, or function signatures to `docs/game/schema/*.toml` and run `cargo xtask schema gen` / `cargo xtask schema check` (also verified by `cargo test -p xtask`).
 
 ## Setup and server management
 

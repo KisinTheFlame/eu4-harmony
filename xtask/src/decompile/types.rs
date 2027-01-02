@@ -1,5 +1,5 @@
-//! Verified game type definitions (`docs/game/types.toml`) and CLI `--type` /
-//! `--sig` override parsing for `cargo xtask decompile`.
+//! Verified game type definitions (`docs/game/schema/*.toml`) and CLI `--type`
+//! / `--sig` override parsing for `cargo xtask decompile`.
 //!
 //! All parsing, topological ordering, size/overlap checking, and identifier
 //! validation happen here in Rust so `HarmonyDecompileBridge.java` receives a
@@ -11,14 +11,14 @@ use std::{
     path::Path,
 };
 
-/// Repository-relative path of the curated game type definitions.
+/// Repository-relative path of the legacy single-file game type definitions.
 pub const TYPES_PATH: &str = "docs/game/types.toml";
 /// Size of the 1.37.5 `eu4.exe` image (matching `addresses.rs`).
-const MAX_EU4_IMAGE_SIZE: u64 = 0x25e_0000;
+pub(crate) const MAX_EU4_IMAGE_SIZE: u64 = 0x25e_0000;
 /// Pointer width on Windows x64.
-const PTR_SIZE: usize = 8;
+pub(crate) const PTR_SIZE: usize = 8;
 /// Upper bound on struct sizes, field offsets, and array byte sizes (well within Java `int`).
-const MAX_TYPE_BYTES: usize = 0x1000_0000;
+pub(crate) const MAX_TYPE_BYTES: usize = 0x1000_0000;
 /// Upper bound on 1-based parameter indices in `--type`.
 const MAX_PARAM_INDEX: usize = 64;
 
@@ -91,28 +91,53 @@ pub struct WireFunction {
     pub params: Vec<WireParam>,
 }
 
-/// Complete, topologically ordered type/symbol overlay derived from `types.toml`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WireVtableSlot {
+    pub offset: usize,
+    pub name: String,
+    pub return_type: WireType,
+    pub params: Vec<WireParam>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WireVtable {
+    pub name: String,
+    pub type_name: String,
+    pub size: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rva: Option<u64>,
+    pub slots: Vec<WireVtableSlot>,
+}
+
+/// Complete, topologically ordered type/symbol overlay derived from `docs/game/schema/`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct WireOverlay {
     pub hash: String,
     pub enums: Vec<WireEnum>,
     pub structs: Vec<WireStruct>,
     pub typedefs: Vec<WireTypedef>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub vtables: Vec<WireVtable>,
     pub globals: Vec<WireGlobal>,
     pub functions: Vec<WireFunction>,
 }
 
 impl WireOverlay {
-    /// Maps every overlay symbol name (`globals` and `functions`) back to its
-    /// RVA so formatted pseudocode preserves RVA provenance in annotations and
-    /// the `--- referenced addresses` footer.
+    /// Maps every overlay symbol name (`globals`, `functions`, and named
+    /// `vtables`) back to its RVA so formatted pseudocode preserves RVA
+    /// provenance in annotations and the `--- referenced addresses` footer.
     pub fn symbol_rvas(&self) -> HashMap<String, u64> {
-        let mut map = HashMap::with_capacity(self.globals.len() + self.functions.len());
+        let mut map = HashMap::with_capacity(self.globals.len() + self.functions.len() + self.vtables.len());
         for g in &self.globals {
             map.insert(g.name.clone(), g.rva);
         }
         for f in &self.functions {
             map.insert(f.name.clone(), f.rva);
+        }
+        for v in &self.vtables {
+            if let Some(rva) = v.rva {
+                map.insert(format!("vtable_{}", v.name), rva);
+            }
         }
         map
     }
@@ -148,9 +173,13 @@ impl QueryOverride {
     }
 }
 
-/// Loads and validates `docs/game/types.toml` from `repo`, returning `Ok(None)`
-/// if the file does not exist.
+/// Loads and validates the verified game schema (`docs/game/schema/*.toml`,
+/// falling back to legacy `docs/game/types.toml` if present), returning
+/// `Ok(None)` if neither exists.
 pub fn load(repo: &Path) -> Result<Option<WireOverlay>> {
+    if let Some(overlay) = crate::schema::load_wire_overlay(repo)? {
+        return Ok(Some(overlay));
+    }
     let path = repo.join(TYPES_PATH);
     if !path.is_file() {
         return Ok(None);
@@ -442,7 +471,7 @@ pub fn parse_types_toml(text: &str) -> Result<WireOverlay> {
     }
     functions.sort_by_key(|f| f.rva);
 
-    let mut overlay = WireOverlay { hash: String::new(), enums, structs, typedefs, globals, functions };
+    let mut overlay = WireOverlay { hash: String::new(), enums, structs, typedefs, vtables: Vec::new(), globals, functions };
     let canonical = serde_json::to_string(&overlay).map_err(|e| format!("failed serializing types overlay: {e}"))?;
     let mut hasher = crate::saves::Sha256::new();
     hasher.update(canonical.as_bytes());
@@ -450,15 +479,15 @@ pub fn parse_types_toml(text: &str) -> Result<WireOverlay> {
     Ok(overlay)
 }
 
-struct RawStruct {
-    explicit_size: Option<usize>,
-    fields: Vec<WireField>,
+pub(crate) struct RawStruct {
+    pub(crate) explicit_size: Option<usize>,
+    pub(crate) fields: Vec<WireField>,
 }
 
-struct ParsedSignature {
-    name: Option<String>,
-    return_type: WireType,
-    params: Vec<WireParam>,
+pub(crate) struct ParsedSignature {
+    pub(crate) name: Option<String>,
+    pub(crate) return_type: WireType,
+    pub(crate) params: Vec<WireParam>,
 }
 
 /// Parses a CLI `--sig` string such as `"bool(Unit* army, Province* prov)"` or
@@ -539,6 +568,10 @@ fn overlay_type_context(overlay: Option<&WireOverlay>) -> (BTreeSet<String>, Has
         known.insert(s.name.clone());
         sizes.insert(s.name.clone(), s.size);
     }
+    for v in &ov.vtables {
+        known.insert(v.type_name.clone());
+        sizes.insert(v.type_name.clone(), v.size);
+    }
     for t in &ov.typedefs {
         known.insert(t.name.clone());
         typedefs.insert(t.name.clone(), t.target.clone());
@@ -549,7 +582,7 @@ fn overlay_type_context(overlay: Option<&WireOverlay>) -> (BTreeSet<String>, Has
     (known, sizes, typedefs)
 }
 
-fn parse_signature(
+pub(crate) fn parse_signature(
     raw: &str,
     known_types: &BTreeSet<String>,
     sizes: &HashMap<String, usize>,
@@ -679,7 +712,7 @@ fn strip_trailing_const(s: &str) -> &str {
     s
 }
 
-fn parse_int_literal(s: &str) -> Option<usize> {
+pub(crate) fn parse_int_literal(s: &str) -> Option<usize> {
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         usize::from_str_radix(hex, 16).ok()
     } else {
@@ -687,7 +720,7 @@ fn parse_int_literal(s: &str) -> Option<usize> {
     }
 }
 
-fn primitive_size(name: &str) -> Option<usize> {
+pub(crate) fn primitive_size(name: &str) -> Option<usize> {
     match name {
         "void" => Some(0),
         "bool" | "char" | "i8" | "u8" => Some(1),
@@ -698,19 +731,19 @@ fn primitive_size(name: &str) -> Option<usize> {
     }
 }
 
-fn is_primitive(name: &str) -> bool {
+pub(crate) fn is_primitive(name: &str) -> bool {
     primitive_size(name).is_some()
 }
 
-fn validate_type_name(name: &str, kind: &str) -> Result<()> {
+pub(crate) fn validate_type_name(name: &str, kind: &str) -> Result<()> {
     validate_c_ident(name, kind)?;
     if is_primitive(name) {
-        return Err(format!("{TYPES_PATH}: {kind} name {name:?} conflicts with a built-in primitive type"));
+        return Err(format!("{kind} name {name:?} conflicts with a built-in primitive type"));
     }
     Ok(())
 }
 
-fn validate_c_ident(name: &str, ctx: &str) -> Result<()> {
+pub(crate) fn validate_c_ident(name: &str, ctx: &str) -> Result<()> {
     const C_KEYWORDS: &[&str] = &[
         "_Bool", "auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto",
         "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
@@ -728,36 +761,34 @@ fn validate_c_ident(name: &str, ctx: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_enum_values(name: &str, size: usize, values: &[WireEnumValue]) -> Result<()> {
+pub(crate) fn validate_enum_values(name: &str, size: usize, values: &[WireEnumValue]) -> Result<()> {
     let bits = (size * 8) as u32;
     let (smin, smax): (i128, i128) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
     let umax: i128 = if bits == 64 { i128::from(i64::MAX) } else { (1i128 << bits) - 1 };
     let all_signed = values.iter().all(|v| (smin..=smax).contains(&i128::from(v.value)));
     let all_unsigned = values.iter().all(|v| (0..=umax).contains(&i128::from(v.value)));
     if !all_signed && !all_unsigned {
-        return Err(format!(
-            "{TYPES_PATH}: [enums.{name}] values do not fit consistently in a {size}-byte signed ({smin}..={smax}) or unsigned (0..={umax}) enum"
-        ));
+        return Err(format!("[enums.{name}] values do not fit consistently in a {size}-byte signed ({smin}..={smax}) or unsigned (0..={umax}) enum"));
     }
     Ok(())
 }
 
-fn parse_eu4_rva(raw: &str, ctx: &str) -> Result<u64> {
-    let hex = raw.strip_prefix("0x").ok_or_else(|| format!("{TYPES_PATH}: {ctx} key {raw:?} must be a lowercase 0x... hex RVA"))?;
+pub(crate) fn parse_eu4_rva(raw: &str, ctx: &str) -> Result<u64> {
+    let hex = raw.strip_prefix("0x").ok_or_else(|| format!("{ctx} RVA {raw:?} must be a lowercase 0x... hex RVA"))?;
     if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
-        return Err(format!("{TYPES_PATH}: {ctx} key {raw:?} must be a lowercase 0x... hex RVA"));
+        return Err(format!("{ctx} RVA {raw:?} must be a lowercase 0x... hex RVA"));
     }
-    let rva = u64::from_str_radix(hex, 16).map_err(|_| format!("{TYPES_PATH}: {ctx} invalid RVA {raw:?}"))?;
+    let rva = u64::from_str_radix(hex, 16).map_err(|_| format!("{ctx} invalid RVA {raw:?}"))?;
     if format!("{rva:#x}") != raw {
-        return Err(format!("{TYPES_PATH}: {ctx} key {raw:?} must be canonical lowercase hex without leading zeros (use {rva:#x})"));
+        return Err(format!("{ctx} RVA {raw:?} must be canonical lowercase hex without leading zeros (use {rva:#x})"));
     }
     if !(0x1000..MAX_EU4_IMAGE_SIZE).contains(&rva) {
-        return Err(format!("{TYPES_PATH}: {ctx} RVA {raw:?} is outside eu4.exe image bounds (0x1000..{MAX_EU4_IMAGE_SIZE:#x})"));
+        return Err(format!("{ctx} RVA {raw:?} is outside eu4.exe image bounds (0x1000..{MAX_EU4_IMAGE_SIZE:#x})"));
     }
     Ok(rva)
 }
 
-fn validate_type_refs(ty: &WireType, known: &BTreeSet<String>, ctx: &str) -> Result<()> {
+pub(crate) fn validate_type_refs(ty: &WireType, known: &BTreeSet<String>, ctx: &str) -> Result<()> {
     match ty {
         WireType::Primitive { .. } => Ok(()),
         WireType::Named { name } => {
@@ -773,7 +804,7 @@ fn validate_type_refs(ty: &WireType, known: &BTreeSet<String>, ctx: &str) -> Res
 
 /// Validates that no `Array` anywhere inside `ty` (even behind a `Pointer`) has
 /// an unsized element or overflows `MAX_TYPE_BYTES`.
-fn validate_type_well_formed(ty: &WireType, sizes: &HashMap<String, usize>, ctx: &str) -> Result<()> {
+pub(crate) fn validate_type_well_formed(ty: &WireType, sizes: &HashMap<String, usize>, ctx: &str) -> Result<()> {
     match ty {
         WireType::Primitive { .. } | WireType::Named { .. } => Ok(()),
         WireType::Pointer { inner } => validate_type_well_formed(inner, sizes, ctx),
@@ -820,7 +851,7 @@ fn validate_return_type(ty: &WireType, sizes: &HashMap<String, usize>, typedefs:
     Ok(())
 }
 
-fn type_size(ty: &WireType, sizes: &HashMap<String, usize>) -> Result<usize> {
+pub(crate) fn type_size(ty: &WireType, sizes: &HashMap<String, usize>) -> Result<usize> {
     match ty {
         WireType::Primitive { name } => primitive_size(name).ok_or_else(|| format!("unknown primitive {name:?}")),
         WireType::Pointer { .. } => Ok(PTR_SIZE),
@@ -837,7 +868,7 @@ fn type_size(ty: &WireType, sizes: &HashMap<String, usize>) -> Result<usize> {
 
 /// Topologically orders typedefs over all typedef dependencies (including
 /// through pointers and arrays), rejecting any cycle among typedefs.
-fn sort_typedef(
+pub(crate) fn sort_typedef(
     name: &str,
     typedefs: &BTreeMap<String, WireType>,
     visiting: &mut BTreeSet<String>,
@@ -848,7 +879,7 @@ fn sort_typedef(
         return Ok(());
     }
     if !visiting.insert(name.to_string()) {
-        return Err(format!("{TYPES_PATH}: cyclic typedef involving {name:?}"));
+        return Err(format!("cyclic typedef involving {name:?}"));
     }
     if let Some(target) = typedefs.get(name) {
         let mut referenced = Vec::new();
@@ -873,7 +904,7 @@ fn collect_named_types(ty: &WireType, out: &mut Vec<String>) {
     }
 }
 
-fn resolve_named_size(
+pub(crate) fn resolve_named_size(
     name: &str,
     typedefs: &BTreeMap<String, WireType>,
     structs: &BTreeMap<String, RawStruct>,
@@ -886,7 +917,7 @@ fn resolve_named_size(
         return Ok(sz);
     }
     if !visiting.insert(name.to_string()) {
-        return Err(format!("{TYPES_PATH}: cyclic value dependency involving type {name:?} (use a pointer to break cycles)"));
+        return Err(format!("cyclic value dependency involving type {name:?} (use a pointer to break cycles)"));
     }
 
     let size = if let Some(target) = typedefs.get(name) {
@@ -895,7 +926,7 @@ fn resolve_named_size(
         let mut max_end = 0usize;
         for f in &raw.fields {
             let fsize = resolve_expr_size(&f.ty, typedefs, structs, size_cache, visiting, struct_order, visited_structs)?;
-            let end = f.offset.checked_add(fsize).ok_or_else(|| format!("{TYPES_PATH}: struct {name}.{} offset overflows", f.name))?;
+            let end = f.offset.checked_add(fsize).ok_or_else(|| format!("struct {name}.{} offset overflows", f.name))?;
             max_end = max_end.max(end);
         }
         let sz = raw.explicit_size.unwrap_or(max_end);
@@ -905,7 +936,7 @@ fn resolve_named_size(
         sz
     } else {
         visiting.remove(name);
-        return Err(format!("{TYPES_PATH}: unknown type {name:?}"));
+        return Err(format!("unknown type {name:?}"));
     };
 
     visiting.remove(name);
@@ -1060,8 +1091,8 @@ fields = [
     }
 
     #[test]
-    fn repo_types_toml_is_valid() {
-        let loaded = load(&crate::repo()).expect("docs/game/types.toml must parse and validate cleanly");
-        assert!(loaded.is_some(), "expected docs/game/types.toml to exist");
+    fn repo_schema_overlay_is_valid() {
+        let loaded = load(&crate::repo()).expect("docs/game/schema/*.toml must parse and validate cleanly");
+        assert!(loaded.is_some(), "expected docs/game/schema/*.toml to exist");
     }
 }

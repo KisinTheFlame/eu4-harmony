@@ -88,6 +88,7 @@ public final class HarmonyDecompileBridge extends HeadlessScript {
     private static final long DEFAULT_IDLE_TIMEOUT_MS = 15L * 60L * 1000L;
     private static final int DEFAULT_TIMEOUT_SECONDS = 60;
     private static final CategoryPath HARMONY_CATEGORY = new CategoryPath("/Harmony");
+    private static final CategoryPath HARMONY_VTABLE_FN_CATEGORY = new CategoryPath("/Harmony/vtable_fns");
 
     private DecompInterface decompiler;
     private String activeOverlayHash = "";
@@ -343,6 +344,16 @@ public final class HarmonyDecompileBridge extends HeadlessScript {
                     activeOverlayTypes.put(name, added);
                 }
             }
+            if (overlay.has("vtables") && overlay.get("vtables").isJsonArray()) {
+                for (JsonElement elem : overlay.getAsJsonArray("vtables")) {
+                    JsonObject obj = elem.getAsJsonObject();
+                    String typeName = requireString(obj, "type_name");
+                    int size = obj.get("size").getAsInt();
+                    StructureDataType shell = new StructureDataType(HARMONY_CATEGORY, typeName, size, dtm);
+                    DataType added = dtm.addDataType(shell, DataTypeConflictHandler.REPLACE_HANDLER);
+                    activeOverlayTypes.put(typeName, added);
+                }
+            }
 
             // Pass 2: typedefs (already topologically ordered by Rust).
             if (overlay.has("typedefs") && overlay.get("typedefs").isJsonArray()) {
@@ -374,6 +385,51 @@ public final class HarmonyDecompileBridge extends HeadlessScript {
                             ? f.get("comment").getAsString()
                             : null;
                         struct.replaceAtOffset(offset, fdt, fdt.getLength(), fname, comment);
+                    }
+                }
+            }
+
+            // Pass 3b: vtable slot function pointers and optional .rdata labels.
+            if (overlay.has("vtables") && overlay.get("vtables").isJsonArray()) {
+                for (JsonElement elem : overlay.getAsJsonArray("vtables")) {
+                    JsonObject vt = elem.getAsJsonObject();
+                    String name = requireString(vt, "name");
+                    String typeName = requireString(vt, "type_name");
+                    Structure vstruct = (Structure) activeOverlayTypes.get(typeName);
+                    if (vstruct != null) {
+                        for (JsonElement se : vt.getAsJsonArray("slots")) {
+                            JsonObject s = se.getAsJsonObject();
+                            int offset = s.get("offset").getAsInt();
+                            String sname = requireString(s, "name");
+                            DataType retType = resolveWireType(s.getAsJsonObject("return_type"), dtm);
+                            JsonArray paramsArr = s.getAsJsonArray("params");
+                            ParameterDefinition[] pdefs = new ParameterDefinition[paramsArr.size()];
+                            for (int i = 0; i < paramsArr.size(); i++) {
+                                JsonObject p = paramsArr.get(i).getAsJsonObject();
+                                pdefs[i] = new ParameterDefinitionImpl(requireString(p, "name"), resolveWireType(p.getAsJsonObject("type"), dtm), null);
+                            }
+                            FunctionDefinitionDataType fdef = new FunctionDefinitionDataType(HARMONY_VTABLE_FN_CATEGORY, typeName + "_" + sname, dtm);
+                            applyDefaultCallingConvention(fdef);
+                            fdef.setReturnType(retType);
+                            fdef.setArguments(pdefs);
+                            DataType addedFdef = dtm.addDataType(fdef, DataTypeConflictHandler.REPLACE_HANDLER);
+                            PointerDataType fnPtr = new PointerDataType(addedFdef, dtm);
+                            vstruct.replaceAtOffset(offset, fnPtr, fnPtr.getLength(), sname, null);
+                        }
+                    }
+                    if (vt.has("rva") && !vt.get("rva").isJsonNull()) {
+                        long rva = vt.get("rva").getAsLong();
+                        Address addr = imageBase.add(rva);
+                        if (currentProgram.getMemory().getBlock(addr) != null) {
+                            try {
+                                Symbol sym = currentProgram.getSymbolTable().createLabel(addr, "vtable_" + name, SourceType.USER_DEFINED);
+                                if (sym != null) {
+                                    sym.setPrimary();
+                                }
+                            } catch (Exception labelErr) {
+                                println("HarmonyDecompileBridge vtable label warning for " + name + " at 0x" + Long.toHexString(rva) + ": " + labelErr.getMessage());
+                            }
+                        }
                     }
                 }
             }
@@ -505,6 +561,9 @@ public final class HarmonyDecompileBridge extends HeadlessScript {
                         results.add(failResult(0L, "RVA is out of range", List.of(), false));
                         continue;
                     }
+                    boolean absoluteVa = item.has("absolute_va")
+                        && !item.get("absolute_va").isJsonNull()
+                        && item.get("absolute_va").getAsBoolean();
                     Long pdataStart = item.has("pdata_start") && !item.get("pdata_start").isJsonNull()
                         ? item.get("pdata_start").getAsLong()
                         : null;
@@ -514,7 +573,7 @@ public final class HarmonyDecompileBridge extends HeadlessScript {
                     JsonObject queryOverride = item.has("override") && item.get("override").isJsonObject()
                         ? item.getAsJsonObject("override")
                         : null;
-                    results.add(decompileOne(rva, pdataStart, allowTransientRecovery, queryOverride, timeoutSeconds));
+                    results.add(decompileOne(rva, absoluteVa, pdataStart, allowTransientRecovery, queryOverride, timeoutSeconds));
                 } catch (Exception e) {
                     String msg = e.getMessage() == null ? e.toString() : e.getMessage();
                     results.add(failResult(0L, "invalid decompile request: " + msg, List.of(), false));
@@ -528,32 +587,36 @@ public final class HarmonyDecompileBridge extends HeadlessScript {
         return response;
     }
 
-    private JsonObject decompileOne(long rva, Long pdataStart, boolean allowTransientRecovery, JsonObject queryOverride, int timeoutSeconds) {
+    private JsonObject decompileOne(long rva, boolean absoluteVa, Long pdataStart, boolean allowTransientRecovery, JsonObject queryOverride, int timeoutSeconds) {
         List<String> warnings = new ArrayList<>();
         try {
-            Address imageBase = currentProgram.getImageBase();
-            Address requestedAddr = imageBase.add(rva);
+            Address coordBase = absoluteVa
+                ? currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(0)
+                : currentProgram.getImageBase();
+            Address requestedAddr = coordBase.add(rva);
             MemoryBlock block = currentProgram.getMemory().getBlock(requestedAddr);
             if (block == null) {
-                return failResult(rva, "RVA 0x" + Long.toHexString(rva) + " is outside mapped memory", warnings, false);
+                String label = absoluteVa ? "VA" : "RVA";
+                return failResult(rva, label + " 0x" + Long.toHexString(rva) + " is outside mapped memory", warnings, false);
             }
 
-            Function fn = lookupExistingFunction(imageBase, requestedAddr, pdataStart);
+            Function fn = lookupExistingFunction(coordBase, requestedAddr, pdataStart);
             if (fn != null) {
                 if (fn.isExternal() || fn.getBody().isEmpty()) {
-                    return failResult(rva, "function at 0x" + Long.toHexString(fn.getEntryPoint().subtract(imageBase)) + " is external or has an empty body", warnings, false);
+                    return failResult(rva, "function at 0x" + Long.toHexString(fn.getEntryPoint().subtract(coordBase)) + " is external or has an empty body", warnings, false);
                 }
                 if (queryOverride != null) {
-                    return decompileWithTemporaryOverride(fn, imageBase, requestedAddr, rva, queryOverride, timeoutSeconds, warnings);
+                    return decompileWithTemporaryOverride(fn, coordBase, requestedAddr, rva, queryOverride, timeoutSeconds, warnings);
                 }
-                return runDecompileAndFormat(fn, imageBase, requestedAddr, rva, timeoutSeconds, warnings);
+                return runDecompileAndFormat(fn, coordBase, requestedAddr, rva, timeoutSeconds, warnings);
             }
 
             if (!allowTransientRecovery) {
-                return failResult(rva, "no function found at or containing RVA 0x" + Long.toHexString(rva), warnings, true);
+                String label = absoluteVa ? "VA" : "RVA";
+                return failResult(rva, "no function found at or containing " + label + " 0x" + Long.toHexString(rva), warnings, true);
             }
 
-            return decompileTransientlyRecovered(imageBase, requestedAddr, rva, pdataStart, queryOverride, timeoutSeconds, warnings);
+            return decompileTransientlyRecovered(coordBase, requestedAddr, rva, pdataStart, queryOverride, timeoutSeconds, warnings);
         } catch (Exception e) {
             return failResult(rva, e.getMessage() == null ? e.toString() : e.getMessage(), warnings, false);
         }
@@ -741,11 +804,34 @@ public final class HarmonyDecompileBridge extends HeadlessScript {
         }
     }
 
-    private static void applyCallingConvention(FunctionDefinitionDataType fdef, Function fn) {
+    private boolean isWindowsPe() {
+        String fmt = currentProgram.getExecutableFormat();
+        return fmt != null && fmt.toLowerCase().contains("portable executable");
+    }
+
+    private void applyDefaultCallingConvention(FunctionDefinitionDataType fdef) {
+        if (!isWindowsPe()) {
+            return;
+        }
+        try {
+            fdef.setCallingConvention("__fastcall");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void applyCallingConvention(FunctionDefinitionDataType fdef, Function fn) {
         String cc = fn.getCallingConventionName();
-        // Explicit C x64 prototypes list `this` as parameter 1 (`rcx`), so
-        // normalize both `unknown` and `__thiscall` to `__fastcall`.
-        String chosen = (cc != null && !cc.isBlank() && !"unknown".equals(cc) && !"__thiscall".equals(cc)) ? cc : "__fastcall";
+        // On Windows x64 PE, explicit C prototypes list `this` as parameter 1
+        // (`rcx`), so normalize `unknown` and `__thiscall` to `__fastcall`.
+        // On ELF (System V AMD64), leave unknown calling conventions at default.
+        String chosen;
+        if (cc != null && !cc.isBlank() && !"unknown".equals(cc) && !("__thiscall".equals(cc) && isWindowsPe())) {
+            chosen = cc;
+        } else if (isWindowsPe()) {
+            chosen = "__fastcall";
+        } else {
+            return;
+        }
         try {
             fdef.setCallingConvention(chosen);
         } catch (Exception ignored) {

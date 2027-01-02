@@ -4,44 +4,10 @@
 //! The camera works in the map's world: x across the map from its left edge,
 //! z up the map from its bottom edge, both in pixels of the province map, and
 //! y the height above it.
+pub use super::generated::camera::*;
 use super::{campaign::globals::MAP, InGameIdler, Map};
-use crate::{layout::InlineArray, memory::Memory, points::Point};
+use crate::{memory::Memory, points::Point};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_macros::native_object;
-
-native_object! {
-    /// The map camera (`CCamera`, vtable [`Self::CLASS`]).
-    ///
-    /// A 3D point is `[f32; 3]`: `(x, y /* height */, z)`.
-    pub struct Camera {
-        /// Main camera view struct (`+0x80..+0xbf` holds the 4×4 projection matrix).
-        addr main_view @ 0x30,
-        /// Left horizontal world-wrap camera view struct.
-        addr left_wrap_view @ 0x248,
-        /// Right horizontal world-wrap camera view struct.
-        addr right_wrap_view @ 0x460,
-        /// Nonzero while the left world-wrap view is active for the current frame.
-        left_wrap_active: bool @ 0x678,
-        /// Nonzero while the right world-wrap view is active for the current frame.
-        right_wrap_active: bool @ 0x679,
-        /// Current camera position `[x, y, z]`.
-        sub position: InlineArray<f32, 3> @ 0x67c,
-        /// Current look-at point `[x, y, z]`.
-        sub look_at: InlineArray<f32, 3> @ 0x688,
-        /// Target camera position `[x, y, z]`.
-        sub goal_position: InlineArray<f32, 3> @ 0x694,
-        /// Target look-at point `[x, y, z]`.
-        sub goal_look_at: InlineArray<f32, 3> @ 0x6a0,
-        /// Minimum allowed height (`i32`, from `NFrontend.CAMERA_MIN_HEIGHT`).
-        min_height: i32 @ 0x6ec,
-        /// Maximum allowed height (`i32`, from `NFrontend.CAMERA_MAX_HEIGHT`).
-        max_height: i32 @ 0x6f0,
-        /// Nonzero while camera movement is locked.
-        mut locked: bool @ 0x758,
-        /// Nonzero when the map wraps horizontally from right edge to left.
-        wraps: bool @ 0x778,
-    }
-}
 
 impl Camera {
     /// Vtable RVA of `CCamera`.

@@ -16,6 +16,8 @@ mod profile;
 mod release;
 mod saves;
 mod scenario;
+mod schema;
+mod sym;
 mod workshop;
 
 use std::{
@@ -131,22 +133,33 @@ usage:
       docs/dev-tools.md describes), without building the core or changing its
       build artifacts. Finds the game through EU4_GAME_DIR or Steam. --no-stack
       skips [rsp/rbp + offset] stack-slot accesses in refs:.
-  cargo xtask decompile --init [--rebuild] [--module <file>] [--game-dir <dir>]
-  cargo xtask decompile --status | --stop [--module <file>]
-  cargo xtask decompile [--module <file>] [--game-dir <dir>] [--timeout <seconds>] [--oneshot] [--addrs] [--context <n> | --lines <start..end>] [--no-types] [--type <param_n=type>...] [--sig <signature>] <rva>...
+  cargo xtask decompile --init [--rebuild] [--module <file> | --linux] [--game-dir <dir>]
+  cargo xtask decompile --status | --stop [--module <file> | --linux]
+  cargo xtask decompile [--module <file> | --linux] [--game-dir <dir>] [--timeout <seconds>] [--oneshot] [--addrs] [--context <n> | --lines <start..end>] [--no-types] [--type <param_n=type>...] [--sig <signature>] <rva|symbol>...
       Decompiles functions to C pseudocode using a persistent local Ghidra
       project under %LOCALAPPDATA%\\eu4-harmony-dev\\ghidra\\ (docs/dev-tools.md).
       Run --init once per binary to import and auto-analyze it, then query any
-      RVA (including `eu4+0x...` / `eu4.exe+0x...` prefixes) via the
-      auto-started warm server (or --oneshot). Interior RVAs highlight their
-      matching C line(s); --addrs prints per-line RVAs, --context <n> slices
-      around matched interior lines, and --lines <start..end> slices by line
-      number. For eu4.exe, verified layouts, globals, and signatures in
-      docs/game/types.toml are applied in memory (--no-types disables them);
-      --type and --sig apply temporary single-query overrides that roll back
-      immediately. Rewrites Ghidra default VA symbols and VA literals to RVAs
-      for every module, and annotates eu4.exe addresses named in
-      docs/game/addresses.toml.
+      RVA (including `eu4+0x...` / `eu4.exe+0x...` prefixes, or a Linux symbol
+      name / VA with `--linux`) via the auto-started warm server (or --oneshot).
+      Interior RVAs highlight their matching C line(s); --addrs prints per-line
+      RVAs, --context <n> slices around matched interior lines, and --lines
+      <start..end> slices by line number. For eu4.exe, verified layouts,
+      vtables, globals, and signatures in docs/game/schema/ are applied in
+      memory (--no-types disables them); --type and --sig apply temporary
+      single-query overrides that roll back immediately. Rewrites Ghidra
+      default VA symbols and VA literals to RVAs for every module, and
+      annotates eu4.exe addresses named in docs/game/addresses.toml (plus
+      optional local 1.37.5 Linux aligned symbols when installed).
+  cargo xtask schema <gen|check|stats>
+      Manages docs/game/schema/*.toml, the single source of truth for verified
+      game structs, enums, typedefs, vtables, globals, and function signatures:
+      gen regenerates core/native/src/objects/generated/*.rs, check validates
+      the schema and checks zero drift against generated Rust, and stats prints
+      coverage counts.
+  cargo xtask sym <status|rebuild|find|class|file|vtable|getters|win> [...]
+      Queries the optional local cross-platform symbol index built from the
+      installed Windows 1.37.5 eu4.exe and the official Steam 1.37.5 Linux
+      eu4 binary (depot 236854), cached under %LOCALAPPDATA%\\eu4-harmony-dev\\symbols\\.
   cargo xtask addresses
       Writes docs/game/addresses.toml again from the research notes and
       the game's pages: every address of eu4.exe they name, with the notes
@@ -589,6 +602,8 @@ fn main() {
         Some("workshop-status") => Args::parse(rest, &[], &["channel", "game-dir"]).and_then(|a| workshop::status(&a)),
         Some("disasm") => disasm::run(rest),
         Some("decompile") => decompile::run(rest),
+        Some("schema") => schema::run(rest),
+        Some("sym") => sym::run(rest),
         Some("verify-binaries") => Args::parse(rest, &[], &["dir"]).and_then(|a| files::verify_binaries(&a)),
         // A player's build's offline checks across every core crate that declares
         // them, then the developer build's with every tool, whose points the

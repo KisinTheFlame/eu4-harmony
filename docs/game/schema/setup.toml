@@ -1,0 +1,13 @@
+# Verified setup object layouts for `core/native/src/objects/generated/setup.rs` and `cargo xtask decompile`.
+
+[structs.GameSetup]
+doc = "Single-player setup page (`CGameSetup`, vtable [`Self::CLASS`], main menu page 3)."
+fields = [
+  { offset = 0x28, name = "interface", kind = "addr", doc = "Embedded page interface held in [`MainMenu::PAGES`] (vtable [`Self::INTERFACE_CLASS`])." },
+  { offset = 0x30, name = "main_menu", type = "Option<MainMenu>", doc = "Owning main menu (`MainMenu*`)." },
+  { offset = 0x338, name = "save_path", kind = "sub", type = "NativeString", doc = "PhysFS path of the selected save (`std::string`)." },
+  { offset = 0x358, name = "cloud_save", kind = "mut", type = "bool", doc = "Nonzero when the selected save lives in Steam Cloud." },
+  { offset = 0x35c, name = "save_index", kind = "mut", type = "i32", doc = "Save list selection index (`i32`, `-1` for none)." },
+  { offset = 0xc48, name = "save_player", kind = "mut", type = "Tag", doc = "Country tag played by the selected save (`Tag`)." },
+  { offset = 0x2cb0, name = "started", type = "bool", doc = "Nonzero once a game start has been triggered (cleared only by the constructor)." },
+]
