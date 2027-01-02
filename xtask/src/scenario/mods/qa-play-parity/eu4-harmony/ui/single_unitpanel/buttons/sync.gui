@@ -1,0 +1,4 @@
+guiButtonType = {
+	name = "unit_sync_button"
+	quadTextureSprite = "GFX_unitpanel_button_hunt_rebels"
+}

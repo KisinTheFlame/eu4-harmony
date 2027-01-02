@@ -434,7 +434,46 @@ fn top_level_roots_follow_scene_sibling_order_and_wait_for_camera_glides() {
     assert!(!inspect_tree(m, tree_args()).unwrap().settled);
 
     camera.set(Camera::MOVING, &[0]);
-    assert!(inspect_tree(m, tree_args()).unwrap().settled);
+    let settled_tree = inspect_tree(m, tree_args()).unwrap();
+    assert!(settled_tree.settled);
+    assert_eq!(settled_tree.windows.iter().map(|w| w.draw_rank).collect::<Vec<_>>(), [Some(0), Some(1)]);
+}
+
+#[test]
+fn preorder_draw_ranks_order_subwindows_and_modals_and_main_menu_idler_snapshots_frontend() {
+    let image = image();
+    let m = image.memory();
+    let scene = scene();
+    let root_node = scene.at() + GuiScene::ROOT;
+    let host_node = Object::new(0x120).u64(GuiScene::PARENT, root_node as u64);
+    let sub_node = Object::new(0x120).u64(GuiScene::PARENT, host_node.at() as u64);
+    let modal_node = Object::new(0x120).u64(GuiScene::PARENT, root_node as u64);
+    scene.set(GuiScene::ROOT + GuiScene::FIRST_CHILD, &host_node.at().to_le_bytes());
+    host_node.set(GuiScene::FIRST_CHILD, &sub_node.at().to_le_bytes());
+    host_node.set(GuiScene::NEXT_SIBLING, &modal_node.at().to_le_bytes());
+
+    let picker = window_object(m, "priv_picker").u64(GuiWindow::NODE, sub_node.at() as u64);
+    let sub_entry = Object::new(SubwindowEntry::SIZE).string(0, "priv_picker").u64(SubwindowEntry::WINDOW, picker.at() as u64);
+    let host = window_object(m, "estates_view")
+        .u64(GuiWindow::NODE, host_node.at() as u64)
+        .u64(GuiWindow::SUBWINDOWS, sub_entry.at() as u64)
+        .u64(GuiWindow::SUBWINDOWS_END, (sub_entry.at() + SubwindowEntry::SIZE) as u64);
+    let modal = window_object(m, "DefaultConfirm").u64(GuiWindow::NODE, modal_node.at() as u64);
+    let mgr = Object::new(0x220)
+        .points_to(GuiManager::SCENE, scene)
+        .vector(GuiManager::REGISTERED_WIDGETS, &[&modal, &picker, &host].map(|w| (w.at() + GuiWindow::GUI) as u64));
+    let frontend = Object::new(0x920).u64(0, m.at(classes::MAIN_MENU) as u64);
+    let app = Object::new(0x50).points_to(Application::CURRENT_IDLER, frontend);
+    image.u64(application::globals::APP, app.at() as u64).u64(globals::MANAGER, mgr.at() as u64);
+
+    let tree = inspect_tree(m, tree_args()).unwrap();
+    assert!(tree.settled);
+    assert_eq!(
+        tree.windows.iter().map(|w| (w.path.as_str(), w.draw_rank)).collect::<Vec<_>>(),
+        [("estates_view", Some(0)), ("estates_view/priv_picker", Some(1)), ("DefaultConfirm", Some(2))]
+    );
+    assert!(inspect_tooltip(m).unwrap().settled);
+    assert!(inspect_window(m, args::Window { window: "estates_view".into(), subwindow: Some("priv_picker".into()), controls: None }).unwrap().found);
 }
 
 #[test]
@@ -543,4 +582,46 @@ fn standalone_scrollbar_trie_reports_visibility_position_and_union_bounds() {
     let [hidden_bar] = tree_hidden.windows[0].controls.as_slice() else { panic!("{:?}", tree_hidden.windows) };
     assert!(!hidden_bar.visible);
     assert_eq!(hidden_bar.screen_rect, None);
+}
+
+#[test]
+fn tree_settlement_waits_for_sliding_diplomatic_offer_icons() {
+    use eu4_harmony_core_native::objects::{MessageIcon, MessageIconHolder};
+    let image = image();
+    let m = image.memory();
+    let offer_win = window_object(m, "offer_entry").points_to(GuiWindow::NODE, Object::new(0x120).u64(GuiScene::PARENT, 1));
+    let offer = Object::new(0x160)
+        .u32(MessageIcon::X, 164.0f32.to_bits())
+        .u32(MessageIcon::Y, 78.0f32.to_bits())
+        .u32(MessageIcon::VEL_X, 20.0f32.to_bits())
+        .u32(MessageIcon::VEL_Y, 0.0f32.to_bits())
+        .points_to(MessageIcon::WINDOW, offer_win);
+    let offer_addr = offer.at();
+    let holder = Object::new(0x4d00)
+        .i32(MessageIconHolder::BASE_X, 140)
+        .i32(MessageIconHolder::BASE_Y, 78)
+        .i32(MessageIconHolder::ACTIVE_ALERTS, 0)
+        .i32(MessageIconHolder::STRIDE_X, 60)
+        .i32(MessageIconHolder::COLUMNS, 12)
+        .list(MessageIconHolder::ICONS, vec![(offer, false)]);
+    let idler = Object::new(0x1500)
+        .u64(0, m.at(campaign::classes::MAP_MANAGER) as u64)
+        .points_to(InGameIdler::MESSAGE_ICON_HOLDER, holder);
+    let app = Object::new(0x50).points_to(Application::CURRENT_IDLER, idler);
+    image.u64(application::globals::APP, app.at() as u64).u64(globals::MANAGER, 0);
+
+    let mid_slide = inspect_tree(m, tree_args()).unwrap();
+    assert!(!mid_slide.settled, "offer icon still sliding from x=164 toward x=140 must hold tree.settled false");
+    assert!(
+        inspect_tooltip(m).unwrap().settled,
+        "an unrelated 2.7s top-bar banner slide must not mark resolved hover tooltips unsettled"
+    );
+
+    // Once the icon snaps to its target `(140, 78)` with zeroed velocities, settlement succeeds.
+    unsafe {
+        *((offer_addr + MessageIcon::X) as *mut u32) = 140.0f32.to_bits();
+        *((offer_addr + MessageIcon::VEL_X) as *mut u32) = 0.0f32.to_bits();
+    }
+    let settled = inspect_tree(m, tree_args()).unwrap();
+    assert!(settled.settled, "offer icon at target with zero velocity must settle");
 }

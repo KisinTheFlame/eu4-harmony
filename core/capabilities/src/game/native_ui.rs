@@ -12,7 +12,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         gui::{classes, functions, TooltipOwner},
-        GuiButton, GuiEditBox, GuiElement, GuiWindow, InGameIdler, NativeString, SubwindowEntry,
+        GuiButton, GuiEditBox, GuiElement, GuiManager, GuiScene, GuiWindow, InGameIdler, NativeString, SubwindowEntry,
     },
     points::Point,
 };
@@ -100,8 +100,34 @@ fn camera_settled(m: &Memory, idler: InGameIdler) -> bool {
     sq(snap.goal_position, snap.position) <= 0.02 && sq(snap.goal_look_at, snap.look_at) <= 0.02
 }
 
-fn settled(m: &Memory, idler: InGameIdler) -> bool {
-    crate::hooks().is_none_or(|h| (h.interface_settled)()) && camera_settled(m, idler)
+fn holder_icons_settled(m: &Memory, idler: InGameIdler) -> bool {
+    let Ok(blocked) = idler.alerts_blocked(m) else { return true };
+    if blocked {
+        return true;
+    }
+    let Ok(Some(holder)) = idler.message_icon_holder(m) else { return true };
+    holder.animations_settled(m).unwrap_or(true)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ActiveIdler {
+    InGame(InGameIdler),
+    MainMenu,
+}
+
+fn tooltip_settled(m: &Memory, idler: ActiveIdler) -> bool {
+    let hooks_ok = crate::hooks().is_none_or(|h| (h.interface_settled)());
+    match idler {
+        ActiveIdler::InGame(idler) => hooks_ok && camera_settled(m, idler),
+        ActiveIdler::MainMenu => hooks_ok,
+    }
+}
+
+fn settled(m: &Memory, idler: ActiveIdler) -> bool {
+    match idler {
+        ActiveIdler::InGame(ingame) => tooltip_settled(m, idler) && holder_icons_settled(m, ingame),
+        ActiveIdler::MainMenu => tooltip_settled(m, idler),
+    }
 }
 
 fn tree(_: Caller, args: args::Tree) -> GResult<NativeUiTree> {
@@ -114,7 +140,17 @@ fn tooltip(_: Caller) -> GResult<NativeTooltipSnapshot> {
 
 fn inspect_tooltip(m: &Memory) -> GResult<NativeTooltipSnapshot> {
     let idler = active_idler(m)?;
-    let settled = settled(m, idler);
+    let settled = tooltip_settled(m, idler);
+    let ActiveIdler::InGame(idler) = idler else {
+        return Ok(NativeTooltipSnapshot {
+            settled,
+            visible: false,
+            hit_element: None,
+            displayed: String::new(),
+            main: String::new(),
+            delayed: String::new(),
+        });
+    };
     let addr = idler.tooltips(m)?;
     let owner = match TooltipOwner::from_addr(addr) {
         Some(owner) if owner.is_class(m, classes::TOOLTIP_OWNER)? => owner,
@@ -248,20 +284,67 @@ fn display_memory() -> GResult<&'static Memory> {
     Ok(m)
 }
 
-fn active_idler(m: &Memory) -> GResult<InGameIdler> {
-    let Some(app) = Application::current(m)? else { return fail(Status::NotInGame, "no application") };
-    let Some(idler) = InGameIdler::from_addr(app.current_idler(m)?) else { return fail(Status::NotInGame, "no active idler") };
-    if !idler.is_class(m, campaign::classes::MAP_MANAGER)? {
-        return fail(Status::NotInGame, "no map manager");
+fn find_registered_window(m: &Memory, target: &str) -> eu4_harmony_core_base::Result<Option<GuiWindow>> {
+    use eu4_harmony_core_native::layout::ValVec;
+    let Some(mgr) = GuiManager::current(m)? else { return Ok(None) };
+    let scene = mgr.scene(m)?;
+    let scene_root = scene.map(GuiScene::root_addr);
+    let objs = ValVec::<usize>::from_addr(mgr.addr() + GuiManager::REGISTERED_WIDGETS).ok_or("missing registered widgets")?.read(m, 65536)?;
+    for obj in objs {
+        if obj == 0 {
+            continue;
+        }
+        let class = m.ptr(obj)?;
+        if class != m.at(classes::WINDOW_GUI) && class != m.at(classes::DERIVED_WINDOW_GUI) {
+            continue;
+        }
+        let Some(addr) = obj.checked_sub(GuiWindow::GUI) else { continue };
+        let Some(win) = GuiWindow::from_addr(addr) else { continue };
+        if win.dead(m)? {
+            continue;
+        }
+        let node = win.node(m)?;
+        if node == 0 || (Some(node) != scene_root && m.ptr(node + GuiScene::PARENT)? == 0) {
+            continue;
+        }
+        if let Some(gui) = GuiElement::from_addr(win.gui_addr()) {
+            if let Some(name) = element_name(m, gui)? {
+                if name == target {
+                    return Ok(Some(win));
+                }
+            }
+        }
     }
-    Ok(idler)
+    Ok(None)
+}
+
+fn active_idler(m: &Memory) -> GResult<ActiveIdler> {
+    let Some(app) = Application::current(m)? else { return fail(Status::NotInGame, "no application") };
+    let addr = app.current_idler(m)?;
+    let Some(idler) = InGameIdler::from_addr(addr) else { return fail(Status::NotInGame, "no active idler") };
+    if idler.is_class(m, campaign::classes::MAP_MANAGER)? {
+        Ok(ActiveIdler::InGame(idler))
+    } else if m.ptr(addr)? == m.at(classes::MAIN_MENU) {
+        Ok(ActiveIdler::MainMenu)
+    } else {
+        fail(Status::NotInGame, "no active game or main menu idler")
+    }
 }
 
 /// Inspects a live native window (or subwindow) and optional named child controls.
-pub fn window(_: Caller, args::Window { window, subwindow, controls }: args::Window) -> GResult<NativeWindowState> {
-    let m = display_memory()?;
-    let idler = active_idler(m)?;
-    let Some(root) = find_root_window(m, idler, &window)? else {
+pub fn window(_: Caller, args: args::Window) -> GResult<NativeWindowState> {
+    inspect_window(display_memory()?, args)
+}
+
+fn inspect_window(m: &Memory, args::Window { window, subwindow, controls }: args::Window) -> GResult<NativeWindowState> {
+    let root = match active_idler(m)? {
+        ActiveIdler::InGame(idler) => match find_root_window(m, idler, &window)? {
+            Some(win) => Some(win),
+            None => find_registered_window(m, &window)?,
+        },
+        ActiveIdler::MainMenu => find_registered_window(m, &window)?,
+    };
+    let Some(root) = root else {
         return Ok(NativeWindowState { found: false, open: false, dead: false, controls: Vec::new() });
     };
     let target = match subwindow.as_deref() {

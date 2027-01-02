@@ -21,6 +21,7 @@ const DECORATIVE_NO_SIGNAL_ALLOWLIST: &[(&str, &str)] = &[
     ("countrycourtview_abilitylistitem", "progress_bar_frame"),
     ("countryreligionview", "become_Defender_of_the_Faith"),
     ("flagship_designer", "flagship_designer"),
+    ("goto_box", "goto_box"),
     ("great_powers", "great_powers_bg"),
     ("guru_teaching_entry", "frame_button"),
     ("history_window", "background"),
@@ -79,7 +80,7 @@ impl Audit {
                 if EventWindow::from_addr(popup.addr()).is_some_and(|w| w.open(m) == Ok(true)) {
                     audit.roots.insert(m.ptr(popup.addr() + EventWindow::GUI_WINDOW)?);
                 }
-            } else if popup.is_class(m, classes::CALLBACK_DIALOG)? {
+            } else if panels::is_callback_dialog_vtable(m, m.ptr(popup.addr())?) {
                 if let Some(dialog) = eu4_harmony_core_native::objects::GuiDialog::from_addr(popup.addr()) {
                     if !dialog.done(m)? {
                         if let Some(win) = dialog.window(m)? {
@@ -130,8 +131,9 @@ impl Audit {
             return Ok(());
         }
         let id = DisplayedObjectId::from_addr(addr);
-        let primary = left && panels::has_primary_binding(m, idler, id, toggle)?;
-        let secondary = !left && right && panels::has_right_click_binding(id);
+        let extension_bound = !toggle && eu4_harmony_core_interface::has_active_subscription(addr);
+        let primary = left && (extension_bound || panels::has_primary_binding(m, idler, id, toggle)?);
+        let secondary = !left && right && (extension_bound || panels::has_right_click_binding(id));
         if primary || secondary {
             return Ok(());
         }
@@ -249,7 +251,10 @@ impl Signal {
 
 fn classify(window: &str, name: &str, signal: &Signal, stubbed: impl Fn(u32) -> bool) -> Option<Reason> {
     if signal.empty {
-        return (!DECORATIVE_NO_SIGNAL_ALLOWLIST.contains(&(window, name))).then_some(Reason::EmptySignalNotDecorative);
+        let decorative = DECORATIVE_NO_SIGNAL_ALLOWLIST.contains(&(window, name))
+            || ((window.starts_with("eu4harmony_") || window.starts_with("eu4h_"))
+                && matches!(name, "eu4h_background" | "eu4h_button_area_background" | "eu4h_shield_left" | "eu4h_shield_right"));
+        return (!decorative).then_some(Reason::EmptySignalNotDecorative);
     }
     if signal.targets.iter().any(|&rva| stubbed(rva)) {
         return Some(Reason::NativeCallbackStubbed);
@@ -276,6 +281,9 @@ mod tests {
         for name in ["buy", "checkbox"] {
             assert_eq!(classify("panel", name, &signal, |_| false), Some(Reason::EmptySignalNotDecorative));
         }
+        assert_eq!(classify("eu4harmony_qa_play_parity_army_sync", "eu4h_background", &signal, |_| false), None);
+        assert_eq!(classify("eu4h_ribbon", "eu4h_background", &signal, |_| false), None);
+        assert_eq!(classify("eu4h_popup_1", "eu4h_shield_left", &signal, |_| false), None);
     }
 
     #[test]

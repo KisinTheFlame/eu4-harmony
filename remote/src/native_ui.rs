@@ -11,7 +11,7 @@ group! {
     /// Finds a live native window on the in-game idler's window list
     /// (optionally descending into a named subwindow) and reports its open
     /// state plus the visibility and focus state of named child controls.
-    remote_world Window "window" {
+    remote_anywhere Window "window" {
         /// Root window name (e.g. `"provinceview"`).
         window: String,
         /// Optional subwindow name inside `window` (e.g. `"top_section_window"`).
@@ -21,7 +21,7 @@ group! {
     } -> NativeWindowState, "found, open, dead, and controls (name, kind, visible, dead, disabled, focused)";
 
     /// Snapshots live windows, their controls and container rows in parent-first order.
-    remote_world Tree "tree" {
+    remote_anywhere Tree "tree" {
         /// Optional window name. Matches roots first, then nested windows.
         window: Option<String>,
         /// Defaults to true. Omit closed windows and rows of hidden containers.
@@ -29,7 +29,7 @@ group! {
     } -> NativeUiTree, "display readiness and windows by hierarchical path";
 
     /// Reads the displayed tooltip and its source strings without evaluating providers.
-    remote_world Tooltip "tooltip" {} -> NativeTooltipSnapshot, "display readiness, visibility, hit element and tooltip text";
+    remote_anywhere Tooltip "tooltip" {} -> NativeTooltipSnapshot, "display readiness, visibility, hit element and tooltip text";
 }
 
 /// Read-only state of one named child control inside a native EU4 window.
@@ -116,6 +116,10 @@ pub struct NativeWindowEntry {
     pub relation: String,
     pub open: bool,
     pub slide_state: i32,
+    /// Pre-order scene traversal rank (`0` = backmost, higher = drawn in front),
+    /// when attached to the active GUI scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw_rank: Option<u32>,
     pub position: GuiPoint,
     pub controls: Vec<NativeElementSnapshot>,
     pub containers: Vec<NativeContainerSnapshot>,
@@ -189,6 +193,7 @@ mod tests {
                 relation: "list_row".into(),
                 open: true,
                 slide_state: 0,
+                draw_rank: Some(3),
                 position: GuiPoint { x: 4, y: -3 },
                 controls: vec![],
                 containers: vec![],

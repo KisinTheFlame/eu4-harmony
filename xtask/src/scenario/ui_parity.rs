@@ -31,12 +31,12 @@ mod matrix;
 
 pub struct UiParity;
 
-const VANILLA: &str = "[test-switches]\ngame-paths = [\"drawing-thread\"]\nfixed-rng-seed = 111444\n";
-const THREE_THREAD: &str = "[thread-boundary]\nenabled = true\n[test-switches]\nfixed-rng-seed = 111444\n";
+pub(super) const VANILLA: &str = "[test-switches]\ngame-paths = [\"drawing-thread\"]\nfixed-rng-seed = 111444\n";
+pub(super) const THREE_THREAD: &str = "[thread-boundary]\nenabled = true\n[test-switches]\nfixed-rng-seed = 111444\n";
 const EARLY: &str = "test-regular-1444";
 const MIDDLE: &str = "observer-1600.1.1";
 const LATE: &str = "observer-1800.7.1";
-const UI_STEP: Duration = Duration::from_secs(15);
+pub(super) const UI_STEP: Duration = Duration::from_secs(15);
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Record {
@@ -50,6 +50,22 @@ pub struct Record {
     projection_failures: usize,
     unbound: usize,
     ledger: String,
+}
+
+impl Record {
+    pub(super) fn report_lines(&self) -> Vec<String> {
+        vec![
+            format!(
+                "Vanilla stops {}. Three-thread stops {}. Discrepancies {}. Settlement timeouts {}.",
+                self.vanilla_stops, self.three_thread_stops, self.discrepancies, self.timeouts
+            ),
+            format!(
+                "Process hangs {}. Thread boundary violations {}. Projection failures {}. Unbound controls {}.",
+                self.hangs, self.violations, self.projection_failures, self.unbound
+            ),
+            format!("Full ledger in {}", self.ledger),
+        ]
+    }
 }
 
 impl TypedScenario for UiParity {
@@ -118,45 +134,60 @@ impl TypedScenario for UiParity {
     }
 
     fn report_record(&self, r: &Record) -> Vec<String> {
-        vec![
-            format!(
-                "Vanilla stops {}. Three-thread stops {}. Discrepancies {}. Settlement timeouts {}.",
-                r.vanilla_stops, r.three_thread_stops, r.discrepancies, r.timeouts
-            ),
-            format!(
-                "Process hangs {}. Thread boundary violations {}. Projection failures {}. Unbound controls {}.",
-                r.hangs, r.violations, r.projection_failures, r.unbound
-            ),
-            format!("Full ledger in {}", r.ledger),
-        ]
+        r.report_lines()
     }
 }
 
-type Run = BTreeMap<String, Capture>;
+pub(super) type Run = BTreeMap<String, Capture>;
 
-#[derive(Serialize)]
-struct Capture {
-    player: Option<CountryTag>,
-    date: Date,
-    navigation: Vec<Note>,
-    settled_timed_out: bool,
-    tree: NativeUiTree,
-    tooltips: Vec<TooltipSample>,
-}
-
-#[derive(Serialize)]
-struct Note {
-    action: String,
-    reason: String,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct TransitionSample {
+    pub label: String,
+    pub window: String,
+    pub open: bool,
+    pub sliding: bool,
+    pub slide_state: i32,
 }
 
 #[derive(Clone, Serialize)]
-struct TooltipSample {
-    window_path: String,
-    control_name: String,
-    control_kind: String,
+pub(super) struct VisualRoi {
+    pub name: String,
+    pub rect: ScreenRect,
+    pub channel_threshold: u32,
+    pub max_diff_ratio: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masked_rects: Vec<ScreenRect>,
+    #[serde(skip)]
+    pub frame: super::visual::Frame,
+}
+
+#[derive(Serialize)]
+pub(super) struct Capture {
+    pub player: Option<CountryTag>,
+    pub date: Date,
+    pub navigation: Vec<Note>,
+    pub settled_timed_out: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<TransitionSample>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visual_rois: Vec<VisualRoi>,
+    pub tree: NativeUiTree,
+    pub tooltips: Vec<TooltipSample>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Note {
+    pub action: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct TooltipSample {
+    pub window_path: String,
+    pub control_name: String,
+    pub control_kind: String,
     #[serde(flatten)]
-    tip: NativeTooltipSnapshot,
+    pub tip: NativeTooltipSnapshot,
 }
 
 impl TooltipSample {
@@ -166,46 +197,50 @@ impl TooltipSample {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-struct HangRecord {
-    mode: &'static str,
-    save: &'static str,
-    stop_id: String,
-    reason: String,
+pub(super) struct HangRecord {
+    pub mode: &'static str,
+    pub save: &'static str,
+    pub stop_id: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-struct UnboundAtStop {
-    stop_id: String,
+pub(super) struct UnboundAtStop {
+    pub stop_id: String,
     #[serde(flatten)]
-    violation: UnboundControlViolation,
+    pub violation: UnboundControlViolation,
 }
 
 #[derive(Default, Serialize)]
-struct Failures {
-    process_hangs: Vec<HangRecord>,
+pub(super) struct Failures {
+    pub process_hangs: Vec<HangRecord>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    unsettled_stops: BTreeSet<String>,
+    pub unsettled_stops: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    static_unbound: BTreeSet<UnboundAtStop>,
+    pub static_unbound: BTreeSet<UnboundAtStop>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    rejected_tree: Option<NativeUiTree>,
+    pub rejected_tree: Option<NativeUiTree>,
 }
 
 #[derive(Default, Serialize)]
-struct Ledger {
+pub(super) struct Ledger {
     #[serde(skip)]
-    game_dir: Option<PathBuf>,
-    enforce: bool,
-    max_hovers: usize,
-    interrupted_run: Option<String>,
-    vanilla: Run,
-    three_thread: Run,
-    discrepancies: Vec<Difference>,
+    pub title: Option<&'static str>,
+    #[serde(skip)]
+    pub file_stem: Option<&'static str>,
+    #[serde(skip)]
+    pub game_dir: Option<PathBuf>,
+    pub enforce: bool,
+    pub max_hovers: usize,
+    pub interrupted_run: Option<String>,
+    pub vanilla: Run,
+    pub three_thread: Run,
+    pub discrepancies: Vec<Difference>,
     #[serde(flatten)]
-    failures: Failures,
-    thread_boundary_violations: Vec<String>,
-    projection_failures: Vec<String>,
-    unbound_buttons: BTreeSet<String>,
+    pub failures: Failures,
+    pub thread_boundary_violations: Vec<String>,
+    pub projection_failures: Vec<String>,
+    pub unbound_buttons: BTreeSet<String>,
 }
 
 const EXCLUDED_GUI_FILES: &[&str] = &[
@@ -302,7 +337,7 @@ impl Ledger {
         Ok(())
     }
 
-    fn audit(&mut self, messages: Vec<String>) {
+    pub(super) fn audit(&mut self, messages: Vec<String>) {
         for message in messages {
             if message.contains("thread-boundary: violation") {
                 self.thread_boundary_violations.push(message);
@@ -317,7 +352,15 @@ impl Ledger {
         }
     }
 
-    fn summary(&self, dir: &Path) -> Record {
+    fn stem(&self) -> &'static str {
+        self.file_stem.unwrap_or("ui-parity-ledger")
+    }
+
+    fn heading(&self) -> &'static str {
+        self.title.unwrap_or("UI parity")
+    }
+
+    pub(super) fn summary(&self, dir: &Path) -> Record {
         let mut by_category = BTreeMap::new();
         for d in &self.discrepancies {
             *by_category.entry(d.category.into()).or_default() += 1;
@@ -346,11 +389,11 @@ impl Ledger {
             violations: self.thread_boundary_violations.len(),
             projection_failures: self.projection_failures.len(),
             unbound: self.unbound_buttons.len() + static_unbound,
-            ledger: dir.join("ui-parity-ledger.md").display().to_string(),
+            ledger: dir.join(format!("{}.md", self.stem())).display().to_string(),
         }
     }
 
-    fn check(&self, record: &Record) -> Played<()> {
+    pub(super) fn check(&self, record: &Record) -> Played<()> {
         if let Some(first) = self.failures.process_hangs.first() {
             return Err(Stop::Failed(format!("{} hung at {}: {}. See {}", first.mode, first.stop_id, first.reason, record.ledger)));
         }
@@ -362,28 +405,34 @@ impl Ledger {
         }
         if record.unbound != 0 || (self.enforce && (record.discrepancies != 0 || record.timeouts != 0)) {
             return Err(Stop::Failed(format!(
-                "{} UI discrepancies, {} settlement timeouts, {} unbound controls. See {}",
+                "{} discrepancies, {} settlement timeouts, {} unbound controls. See {}",
                 record.discrepancies, record.timeouts, record.unbound, record.ledger
             )));
         }
         Ok(())
     }
 
-    fn write(&self, dir: &Path) -> Played<()> {
-        self.write_files(dir).map_err(|e| Stop::Failed(format!("writing UI parity ledger in {} failed with {e}", dir.display())))
+    pub(super) fn write(&self, dir: &Path) -> Played<()> {
+        self.write_files(dir).map_err(|e| Stop::Failed(format!("writing {} ledger in {} failed with {e}", self.heading(), dir.display())))
     }
 
     fn write_files(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
-        let mut data = BufWriter::new(File::create(dir.join("ui-parity-ledger.json"))?);
+        let stem = self.stem();
+        let mut data = BufWriter::new(File::create(dir.join(format!("{stem}.json")))?);
         serde_json::to_writer(&mut data, self)?;
         data.flush()?;
-        let mut md = BufWriter::new(File::create(dir.join("ui-parity-ledger.md"))?);
+        let mut md = BufWriter::new(File::create(dir.join(format!("{stem}.md")))?);
         let summary = self.summary(dir);
         writeln!(
             md,
-            "# UI parity\n\n{} discrepancies, {} process hangs, and {} settlement timeouts. Enforcement is {}. Hover limit {} per stop, 24 on the opening HUD.\n",
-            summary.discrepancies, summary.hangs, summary.timeouts, self.enforce, self.max_hovers
+            "# {}\n\n{} discrepancies, {} process hangs, and {} settlement timeouts. Enforcement is {}. Hover limit {} per stop, 24 on the opening HUD.\n",
+            self.heading(),
+            summary.discrepancies,
+            summary.hangs,
+            summary.timeouts,
+            self.enforce,
+            self.max_hovers
         )?;
         if let Some(reason) = &self.interrupted_run {
             writeln!(md, "Incomplete run\n\n    {reason:?}\n")?;
@@ -459,13 +508,13 @@ impl Ledger {
 }
 
 #[derive(Debug, Serialize)]
-struct Difference {
-    stop_id: String,
-    category: &'static str,
-    window_path: String,
-    window_occurrence: usize,
+pub(super) struct Difference {
+    pub stop_id: String,
+    pub category: &'static str,
+    pub window_path: String,
+    pub window_occurrence: usize,
     #[serde(flatten)]
-    detail: Value,
+    pub detail: Value,
 }
 
 // Number equal keys in traversal order before sorting. This also preserves
@@ -568,11 +617,57 @@ fn canonicalize_equal_strength_outliner_units(capture: &Capture) -> (Vec<NativeW
             }
         }
     }
+    canonicalize_message_list_overflow_tail(&mut windows);
     (windows, tooltips)
 }
 
+// In `0x8148c5..0x814928`, `CListBox::Add(..., 1)` (`0x152e910` -> `0x1531850`)
+// positions only the 6 visible slots (`0..=5`) of `message_list` and hides
+// overflow rows (`index >= 6` at `0x15319c5`) without updating their `y`, after
+// which `0x814915` calls `entry->Show()` on the newly appended row. Every non-tail
+// overflow row (`6..N-1`) is hidden again by the next `Add`, leaving the single
+// tail overflow row `message_list[N]` (`N >= 6`) open at whatever residual slot
+// `y` it last held before crossing index 6. Because vanilla `0x14ca870` (`0x74c170`
+// -> `0x769ea0`) renders intervening `is_normal = 0` frames on a 20/50 ms wall-clock
+// timer between commands in a single batch, even two identical vanilla runs assign
+// different residual slot `y` multiples to overflow rows while keeping visible rows
+// `0..=5`, total entry count, row content, and relative control geometry identical.
+fn canonicalize_message_list_overflow_tail(windows: &mut [NativeWindowEntry]) {
+    const PREFIX: &str = "menubar/message_window_container/message_window/message_list[";
+    const VISIBLE_SLOTS: usize = 6;
+    let indices: Vec<usize> = windows.iter().enumerate().filter_map(|(idx, w)| (w.path.starts_with(PREFIX) && w.path.ends_with(']')).then_some(idx)).collect();
+    if indices.len() <= VISIBLE_SLOTS {
+        return;
+    }
+    let row0 = &windows[indices[0]];
+    let row1 = &windows[indices[1]];
+    let base_y = row0.position.y;
+    let step = row1.position.y - base_y;
+    if step <= 0 {
+        return;
+    }
+    let visible_grid_ok = indices[..VISIBLE_SLOTS].iter().enumerate().all(|(slot, &idx)| {
+        let w = &windows[idx];
+        w.open && w.position.x == 0 && w.position.y == base_y + (slot as i32) * step
+    });
+    let hidden_overflow_ok = indices[VISIBLE_SLOTS..indices.len() - 1].iter().all(|&idx| !windows[idx].open);
+    if !visible_grid_ok || !hidden_overflow_ok {
+        return;
+    }
+    let tail = &mut windows[*indices.last().expect("len > VISIBLE_SLOTS")];
+    let rel_y = tail.position.y - base_y;
+    if tail.open && tail.position.x == 0 && rel_y >= 0 && rel_y <= ((VISIBLE_SLOTS as i32 - 1) * step) && rel_y % step == 0 && rel_y != 0 {
+        let dy = -rel_y;
+        tail.position.y = base_y;
+        for rect in tail.controls.iter_mut().filter_map(|c| c.screen_rect.as_mut()) {
+            rect.y += dy;
+        }
+    }
+}
+
 fn is_mapicon_window(w: &NativeWindowEntry) -> bool {
-    w.name.ends_with("_mapicon") || w.path.split('/').next().is_some_and(|root| root.ends_with("_mapicon"))
+    let is_tag = |s: &str| s == "mapicon" || s.starts_with("mapicon_") || s.ends_with("_mapicon");
+    is_tag(&w.name) || w.path.split('/').next().is_some_and(is_tag)
 }
 
 fn point_matches(a: GuiPoint, b: GuiPoint, mapicon: bool) -> bool {
@@ -632,6 +727,117 @@ fn wall_clock_pulsing_alpha_bounds(
     None
 }
 
+fn union_screen_rect(a: Option<ScreenRect>, b: ScreenRect) -> Option<ScreenRect> {
+    if b.w <= 0 || b.h <= 0 {
+        return a;
+    }
+    match a {
+        Some(a) => {
+            let left = a.x.min(b.x);
+            let top = a.y.min(b.y);
+            let right = (a.x + a.w).max(b.x + b.w);
+            let bottom = (a.y + a.h).max(b.y + b.h);
+            Some(ScreenRect { x: left, y: top, w: right - left, h: bottom - top })
+        }
+        None => Some(b),
+    }
+}
+
+pub(super) fn window_subtree_bounds(windows: &[NativeWindowEntry], root_path: &str) -> Option<ScreenRect> {
+    let prefix = format!("{root_path}/");
+    let mut bounds = None;
+    for w in windows.iter().filter(|w| w.open && (w.path == root_path || w.path.starts_with(&prefix))) {
+        for r in w.controls.iter().filter(|c| c.visible).filter_map(|c| c.screen_rect) {
+            bounds = union_screen_rect(bounds, r);
+        }
+    }
+    bounds
+}
+
+fn rects_overlap(a: Option<ScreenRect>, b: Option<ScreenRect>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return false };
+    a.w > 0 && a.h > 0 && b.w > 0 && b.h > 0 && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+fn is_ancestor_path(a: &str, b: &str) -> bool {
+    b.strip_prefix(a).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn is_hud_root(path: &str) -> bool {
+    let root = path.split('/').next().unwrap_or(path);
+    HUD.contains(&root) || matches!(root, "alerts")
+}
+
+fn is_modal_or_dialog(w: &NativeWindowEntry) -> bool {
+    w.name.contains("Confirm")
+        || w.name.contains("Dialog")
+        || w.name.contains("Popup")
+        || w.controls.iter().any(|c| c.visible && matches!(c.name.as_str(), "AgreeButton" | "DeclineButton" | "OKButton" | "CenterOK"))
+}
+
+pub(super) fn pulsing_masked_rects(tree: &NativeUiTree, pad: i32) -> Vec<ScreenRect> {
+    let mut masks = Vec::new();
+    for w in tree.windows.iter().filter(|w| w.open) {
+        for c in w.controls.iter().filter(|c| c.visible) {
+            if wall_clock_pulsing_alpha_bounds(tree, tree, w, &c.name).is_some() {
+                if let Some(r) = c.screen_rect {
+                    masks.push(ScreenRect { x: r.x - pad, y: r.y - pad, w: r.w + 2 * pad, h: r.h + 2 * pad });
+                }
+            }
+        }
+    }
+    masks
+}
+
+pub(super) fn masked_region_diff_ratio(
+    a: &super::visual::Frame,
+    b: &super::visual::Frame,
+    rect: ScreenRect,
+    masks: &[ScreenRect],
+    channel_threshold: u32,
+) -> Option<f64> {
+    if a.width != b.width || a.height != b.height || a.width == 0 || a.height == 0 {
+        return None;
+    }
+    let sx = a.width as f64 / a.frame_width.max(1) as f64;
+    let sy = a.height as f64 / a.frame_height.max(1) as f64;
+    let scale_rect = |r: ScreenRect| -> (u32, u32, u32, u32) {
+        let x0 = ((r.x.max(0) as f64) * sx).floor() as u32;
+        let y0 = ((r.y.max(0) as f64) * sy).floor() as u32;
+        let x1 = (((r.x.saturating_add(r.w)).max(0) as f64) * sx).ceil().min(a.width as f64) as u32;
+        let y1 = (((r.y.saturating_add(r.h)).max(0) as f64) * sy).ceil().min(a.height as f64) as u32;
+        (x0, y0, x1, y1)
+    };
+    let (x0, y0, x1, y1) = scale_rect(rect);
+    if x0 >= a.width || y0 >= a.height || x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let stride = (a.width as usize).checked_mul(3)?;
+    let required = (a.height as usize).checked_mul(stride)?;
+    if a.bgr.len() < required || b.bgr.len() < required {
+        return None;
+    }
+    let scaled_masks: Vec<_> = masks.iter().copied().filter(|m| m.w > 0 && m.h > 0).map(scale_rect).collect();
+    let mut total = 0u64;
+    let mut changed = 0u64;
+    for y in y0..y1 {
+        let row = y as usize * stride;
+        for x in x0..x1 {
+            if scaled_masks.iter().any(|&(mx0, my0, mx1, my1)| x >= mx0 && x < mx1 && y >= my0 && y < my1) {
+                continue;
+            }
+            let at = row + x as usize * 3;
+            let diff =
+                u32::from(a.bgr[at].abs_diff(b.bgr[at])) + u32::from(a.bgr[at + 1].abs_diff(b.bgr[at + 1])) + u32::from(a.bgr[at + 2].abs_diff(b.bgr[at + 2]));
+            if diff >= channel_threshold {
+                changed += 1;
+            }
+            total += 1;
+        }
+    }
+    (total > 0).then(|| changed as f64 / total as f64)
+}
+
 #[derive(Default)]
 struct PulseSamples {
     first_stop: String,
@@ -640,7 +846,7 @@ struct PulseSamples {
     three_thread_values: Vec<u16>,
 }
 
-fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
+pub(super) fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
     let mut out = Vec::new();
     let mut pulse_samples: BTreeMap<&'static str, PulseSamples> = BTreeMap::new();
     for id in vanilla.keys().chain(three_thread.keys()).collect::<BTreeSet<_>>() {
@@ -652,6 +858,17 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
             add("open_window", "", 0, json!({"scope":"stop","change":presence(sides[0].is_some())}));
             continue;
         };
+        if a.player != b.player || a.date != b.date {
+            add(
+                "session_state",
+                "",
+                0,
+                json!({
+                    "vanilla": {"player": a.player, "date": a.date},
+                    "three_thread": {"player": b.player, "date": b.date},
+                }),
+            );
+        }
         let extra_closed_draws: Vec<_> = b.tree.closed_window_draws.iter().filter(|w| !a.tree.closed_window_draws.contains(w)).cloned().collect();
         if !extra_closed_draws.is_empty() {
             add(
@@ -664,14 +881,71 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
         if a.tree.cursor_index != b.tree.cursor_index {
             add("cursor", "", 0, json!({"vanilla":a.tree.cursor_index,"three_thread":b.tree.cursor_index}));
         }
+        for (((label, window), nth), samples) in pairs(&a.transitions, &b.transitions, |t| (t.label.as_str(), t.window.as_str())) {
+            let [Some(ta), Some(tb)] = samples else {
+                add("transition", window, nth, json!({"label":label,"change":presence(samples[0].is_some()),"vanilla":samples[0],"three_thread":samples[1]}));
+                continue;
+            };
+            if ta.open != tb.open || ta.sliding != tb.sliding || (ta.sliding && tb.sliding && ta.slide_state != tb.slide_state) {
+                add("transition", window, nth, json!({"label":label,"vanilla":ta,"three_thread":tb}));
+            }
+        }
+        for ((roi_name, nth), rois) in pairs(&a.visual_rois, &b.visual_rois, |r| r.name.as_str()) {
+            let [Some(ra), Some(rb)] = rois else {
+                add("visual_roi", "", nth, json!({"roi":roi_name,"change":presence(rois[0].is_some())}));
+                continue;
+            };
+            let mut masks = ra.masked_rects.clone();
+            masks.extend(rb.masked_rects.iter().copied());
+            match masked_region_diff_ratio(&ra.frame, &rb.frame, ra.rect, &masks, ra.channel_threshold) {
+                Some(ratio) if ratio <= ra.max_diff_ratio => {}
+                other => {
+                    add(
+                        "visual_roi",
+                        "",
+                        nth,
+                        json!({
+                            "roi": roi_name,
+                            "rect": ra.rect,
+                            "diff_ratio": other,
+                            "max_diff_ratio": ra.max_diff_ratio,
+                            "channel_threshold": ra.channel_threshold,
+                        }),
+                    );
+                }
+            }
+        }
         let (a_windows, a_tooltips) = canonicalize_equal_strength_outliner_units(a);
         let (b_windows, b_tooltips) = canonicalize_equal_strength_outliner_units(b);
+        struct RankedWindow<'a> {
+            path: &'a str,
+            nth: usize,
+            ra: u32,
+            rb: u32,
+            modal: bool,
+            a_bounds: Option<ScreenRect>,
+            b_bounds: Option<ScreenRect>,
+        }
+        let mut ranked_windows = Vec::new();
         for ((path, nth), windows) in pairs(&a_windows, &b_windows, |w| w.path.as_str()) {
             let [Some(wa), Some(wb)] = windows else {
                 add("open_window", path, nth, json!({"change":presence(windows[0].is_some())}));
                 continue;
             };
             let mapicon = is_mapicon_window(wa);
+            if wa.open && wb.open && !mapicon && matches!(wa.relation.as_str(), "root" | "subwindow") {
+                if let (Some(ra), Some(rb)) = (wa.draw_rank, wb.draw_rank) {
+                    ranked_windows.push(RankedWindow {
+                        path,
+                        nth,
+                        ra,
+                        rb,
+                        modal: is_modal_or_dialog(wa) || is_modal_or_dialog(wb),
+                        a_bounds: window_subtree_bounds(&a_windows, path),
+                        b_bounds: window_subtree_bounds(&b_windows, path),
+                    });
+                }
+            }
             if wa.open && wb.open && !point_matches(wa.position, wb.position, mapicon) {
                 add("window_position", path, nth, json!({"vanilla":wa.position,"three_thread":wb.position}));
             }
@@ -731,6 +1005,31 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
                 }
                 if x.visible && y.visible && !rect_matches(x.screen_rect, y.screen_rect, mapicon) {
                     field("control_rect", json!(x.screen_rect), json!(y.screen_rect));
+                }
+            }
+        }
+        for i in 0..ranked_windows.len() {
+            for j in (i + 1)..ranked_windows.len() {
+                let (wi, wj) = (&ranked_windows[i], &ranked_windows[j]);
+                if is_ancestor_path(wi.path, wj.path) || is_ancestor_path(wj.path, wi.path) || wi.ra == wj.ra || wi.rb == wj.rb {
+                    continue;
+                }
+                let overlaps = rects_overlap(wi.a_bounds, wj.a_bounds) || rects_overlap(wi.b_bounds, wj.b_bounds);
+                let modal_pair = (wi.modal || wj.modal) && !is_hud_root(wi.path) && !is_hud_root(wj.path);
+                if (overlaps || modal_pair) && ((wi.ra < wj.ra) != (wi.rb < wj.rb)) {
+                    let (back, front) = if wi.ra < wj.ra { (wi, wj) } else { (wj, wi) };
+                    add(
+                        "window_z_order",
+                        front.path,
+                        front.nth,
+                        json!({
+                            "behind_in_vanilla": back.path,
+                            "behind_occurrence": back.nth,
+                            "overlaps": overlaps,
+                            "vanilla_draw_ranks": [back.ra, front.ra],
+                            "three_thread_draw_ranks": [back.rb, front.rb],
+                        }),
+                    );
                 }
             }
         }
@@ -801,24 +1100,24 @@ fn diff_runs(vanilla: &Run, three_thread: &Run) -> Vec<Difference> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Point {
-    x: u32,
-    y: u32,
+pub(super) struct Point {
+    pub x: u32,
+    pub y: u32,
 }
 
-fn client_bounds(tree: &NativeUiTree) -> (u32, u32) {
+pub(super) fn client_bounds(tree: &NativeUiTree) -> (u32, u32) {
     match tree.client_size {
         Some(size) if size.x > 0 && size.y > 0 => (size.x as u32, size.y as u32),
         _ => (1920, 1080),
     }
 }
 
-fn map_center(tree: &NativeUiTree) -> Point {
+pub(super) fn map_center(tree: &NativeUiTree) -> Point {
     let (w, h) = client_bounds(tree);
     Point { x: w / 2, y: h / 2 }
 }
 
-fn map_terrain_candidates(tree: &NativeUiTree) -> Vec<Point> {
+pub(super) fn map_terrain_candidates(tree: &NativeUiTree) -> Vec<Point> {
     let (cw, ch) = client_bounds(tree);
     let center = map_center(tree);
     let pad = (ch as i32 / 120).max(10);
@@ -870,12 +1169,12 @@ fn map_terrain_candidates(tree: &NativeUiTree) -> Vec<Point> {
     clear
 }
 
-fn neutral_point(tree: &NativeUiTree) -> Point {
+pub(super) fn neutral_point(tree: &NativeUiTree) -> Point {
     let (w, h) = client_bounds(tree);
     Point { x: w / 2, y: 48.min(h / 2) }
 }
 
-fn center(r: ScreenRect, (cw, ch): (u32, u32)) -> Option<Point> {
+pub(super) fn center(r: ScreenRect, (cw, ch): (u32, u32)) -> Option<Point> {
     if r.w <= 0 || r.h <= 0 || r.x.saturating_add(r.w) <= 0 || r.y.saturating_add(r.h) <= 0 {
         return None;
     }
@@ -884,15 +1183,15 @@ fn center(r: ScreenRect, (cw, ch): (u32, u32)) -> Option<Point> {
     (x < cw && y < ch).then_some(Point { x, y })
 }
 
-fn ask_ui<T: serde::de::DeserializeOwned>(game: &mut Game, request: &impl eu4_harmony_remote::GroupRequest) -> Played<T> {
+pub(super) fn ask_ui<T: serde::de::DeserializeOwned>(game: &mut Game, request: &impl eu4_harmony_remote::GroupRequest) -> Played<T> {
     game.ask_within(request, UI_STEP)
 }
 
-fn move_to(game: &mut Game, Point { x, y }: Point) -> Played<()> {
+pub(super) fn move_to(game: &mut Game, Point { x, y }: Point) -> Played<()> {
     ask_ui(game, &InputRequest::Move { x, y, modifiers: None, scale: None })
 }
 
-fn animations_settled(tree: &NativeUiTree) -> bool {
+pub(super) fn animations_settled(tree: &NativeUiTree) -> bool {
     !tree.windows.iter().any(|w| w.open && w.slide_state != 0)
 }
 
@@ -916,7 +1215,54 @@ fn checked_tree(tree: NativeUiTree) -> Played<NativeUiTree> {
     Ok(tree)
 }
 
-fn capture_settled_tree(game: &mut Game, mode: &'static str, stop_id: &str, failures: &mut Failures) -> Played<NativeUiTree> {
+pub(super) fn capture_immediate_tree(game: &mut Game) -> Played<NativeUiTree> {
+    ask_ui(game, &NativeUiRequest::Tree { window: None, open_only: Some(true) })
+}
+
+/// Captures the first tree after a demand-backed open command has projected
+/// onto the GUI (`tree.settled == true`) without waiting for `animations_settled`,
+/// so sliding windows (`slide_state != 0`) are sampled right as they begin sliding.
+pub(super) fn capture_first_resolved_tree(game: &mut Game) -> Played<NativeUiTree> {
+    let request = NativeUiRequest::Tree { window: None, open_only: Some(true) };
+    let end = Instant::now() + Duration::from_millis(500);
+    loop {
+        let tree: NativeUiTree = ask_ui(game, &request)?;
+        if tree.settled || Instant::now() >= end {
+            return Ok(tree);
+        }
+        sleep(Duration::from_millis(8));
+    }
+}
+
+pub(super) fn sample_transition(tree: &NativeUiTree, label: &str, watch_windows: &[&str]) -> Vec<TransitionSample> {
+    watch_windows
+        .iter()
+        .map(|&target| {
+            let found = tree.windows.iter().find(|w| w.open && (w.path == target || w.name == target || w.path.rsplit('/').next() == Some(target)));
+            let slide_state = found.map_or(0, |w| w.slide_state);
+            TransitionSample { label: label.into(), window: target.into(), open: found.is_some(), sliding: slide_state != 0, slide_state }
+        })
+        .collect()
+}
+
+pub(super) fn capture_visual_roi(
+    game: &mut Game,
+    tree: &NativeUiTree,
+    name: impl Into<String>,
+    rect: ScreenRect,
+    extra_masks: Vec<ScreenRect>,
+    channel_threshold: u32,
+    max_diff_ratio: f64,
+) -> Played<VisualRoi> {
+    move_to(game, neutral_point(tree))?;
+    sleep(Duration::from_millis(60));
+    let frame = super::visual::capture(game, None)?;
+    let mut masked_rects = pulsing_masked_rects(tree, 3);
+    masked_rects.extend(extra_masks);
+    Ok(VisualRoi { name: name.into(), rect, channel_threshold, max_diff_ratio, masked_rects, frame })
+}
+
+pub(super) fn capture_settled_tree(game: &mut Game, mode: &'static str, stop_id: &str, failures: &mut Failures) -> Played<NativeUiTree> {
     let request = NativeUiRequest::Tree { window: None, open_only: Some(true) };
     let preview: NativeUiTree = ask_ui(game, &request)?;
     move_to(game, neutral_point(&preview))?;
@@ -958,18 +1304,18 @@ const PROVINCE: &[&str] = &["provinceview", "province_window", "top_section_wind
 const UNIT: &[&str] = &["single_unitpanel", "unitpanel", "actual"];
 const MACRO: &[&str] = &["macro_build_interface"];
 
-fn matches_window(w: &NativeWindowEntry, filters: &[&str]) -> bool {
+pub(super) fn matches_window(w: &NativeWindowEntry, filters: &[&str]) -> bool {
     filters.is_empty()
         || filters
             .iter()
             .any(|f| w.path == *f || (!f.is_empty() && (w.name == *f || w.path.starts_with(f) || w.path.split('/').any(|part| part.starts_with(f)))))
 }
 
-fn controls<'a>(tree: &'a NativeUiTree, filters: &'a [&str]) -> impl Iterator<Item = (&'a NativeWindowEntry, &'a NativeElementSnapshot)> {
+pub(super) fn controls<'a>(tree: &'a NativeUiTree, filters: &'a [&str]) -> impl Iterator<Item = (&'a NativeWindowEntry, &'a NativeElementSnapshot)> {
     tree.windows.iter().filter(move |w| matches_window(w, filters)).flat_map(|w| w.controls.iter().map(move |c| (w, c)))
 }
 
-fn click_control(tree: &NativeUiTree, windows: &[&str], names: &[&str]) -> Result<Point, &'static str> {
+pub(super) fn click_control(tree: &NativeUiTree, windows: &[&str], names: &[&str]) -> Result<Point, &'static str> {
     let bounds = client_bounds(tree);
     let mut reason = "missing";
     for name in names {
@@ -990,14 +1336,14 @@ fn click_control(tree: &NativeUiTree, windows: &[&str], names: &[&str]) -> Resul
     Err(reason)
 }
 
-struct Target<'a> {
-    path: &'a str,
-    name: &'a str,
-    kind: &'a str,
-    point: Point,
+pub(super) struct Target<'a> {
+    pub path: &'a str,
+    pub name: &'a str,
+    pub kind: &'a str,
+    pub point: Point,
 }
 
-fn hover_targets<'a>(tree: &'a NativeUiTree, focus_prefixes: &'a [&str], max: usize) -> Vec<Target<'a>> {
+pub(super) fn hover_targets<'a>(tree: &'a NativeUiTree, focus_prefixes: &'a [&str], max: usize) -> Vec<Target<'a>> {
     // Reserve room for first rows even on pages with many direct controls.
     const HIGHLIGHTS: &[&str] = &[
         "observer_select_country",
@@ -1061,11 +1407,11 @@ fn hover_targets<'a>(tree: &'a NativeUiTree, focus_prefixes: &'a [&str], max: us
     let mut ranked = Vec::new();
     for (w, c) in controls(tree, focus_prefixes) {
         let Some(r) = c.screen_rect else { continue };
-        if c.name.is_empty() || !c.visible || r.w < 6 || r.h < 6 {
+        if c.name.is_empty() || !c.visible || r.w < 6 || r.h < 6 || matches!(c.name.as_str(), "eu4h_background" | "eu4h_button_area_background") {
             continue;
         }
         let Some(point) = center(r, bounds) else { continue };
-        let hud = HUD.iter().any(|h| w.path.starts_with(h)) || w.name.ends_with("_mapicon");
+        let hud = HUD.iter().any(|h| w.path.starts_with(h)) || is_mapicon_window(w);
         let direct = matches!(w.relation.as_str(), "root" | "subwindow");
         let first = w.path.ends_with("[0]");
         let priority = if !direct && !first {
@@ -1103,7 +1449,7 @@ fn hover_targets<'a>(tree: &'a NativeUiTree, focus_prefixes: &'a [&str], max: us
     result
 }
 
-fn sample_tooltips(game: &mut Game, targets: Vec<Target<'_>>) -> Played<Vec<TooltipSample>> {
+pub(super) fn sample_tooltips(game: &mut Game, targets: Vec<Target<'_>>) -> Played<Vec<TooltipSample>> {
     let mut samples = Vec::with_capacity(targets.len());
     for target in targets {
         move_to(game, target.point)?;
@@ -1187,7 +1533,20 @@ fn play_run(
                 settle_questions(game)?;
             }
             let tree = capture_settled_tree(game, mode, &last_stop, failures)?;
-            let mut tour = Tour { game, mode, run, reference, tree, date: loaded.date, max_hovers, notes: vec![], failures, last_stop: &mut last_stop };
+            let mut tour = Tour {
+                game,
+                mode,
+                run,
+                reference,
+                tree,
+                date: loaded.date,
+                max_hovers,
+                notes: vec![],
+                pending_transitions: vec![],
+                pending_visual_rois: vec![],
+                failures,
+                last_stop: &mut last_stop,
+            };
             tour.dismiss_menu()?;
             match entry {
                 SessionEntry::Start("TUR") => tour.ottomans()?,
@@ -1240,6 +1599,8 @@ struct Tour<'a> {
     date: Date,
     max_hovers: usize,
     notes: Vec<Note>,
+    pending_transitions: Vec<TransitionSample>,
+    pending_visual_rois: Vec<VisualRoi>,
     failures: &'a mut Failures,
     last_stop: &'a mut String,
 }
@@ -1247,7 +1608,7 @@ struct Tour<'a> {
 // The option list is live. An answer can invalidate later questions or
 // cause another event. Re-read it after every answer and require two quiet
 // frames after the viewer change before inspecting any panel.
-fn settle_questions(game: &mut Game) -> Played<()> {
+pub(super) fn settle_questions(game: &mut Game) -> Played<()> {
     let deadline = Instant::now() + UI_STEP;
     let mut quiet = false;
     loop {
@@ -1343,6 +1704,45 @@ impl Tour<'_> {
         self.refresh()
     }
 
+    fn click_with_transition(&mut self, label: &str, Point { x, y }: Point, button: Button, watch_windows: &[&str]) -> Played<()> {
+        let () = ask_ui(self.game, &InputRequest::Click { x, y, button: Some(button), count: None, modifiers: None, scale: None })?;
+        let resolved = capture_first_resolved_tree(self.game)?;
+        self.pending_transitions.extend(sample_transition(&resolved, label, watch_windows));
+        self.refresh()
+    }
+
+    fn record_window_roi(&mut self, name: &str, windows: &[&str], channel_threshold: u32, max_diff_ratio: f64) -> Played<()> {
+        let mut rect = None;
+        for w in self.tree.windows.iter().filter(|w| w.open && matches_window(w, windows)) {
+            if let Some(sub) = window_subtree_bounds(&self.tree.windows, &w.path) {
+                rect = union_screen_rect(rect, sub);
+            }
+        }
+        if let Some(rect) = rect {
+            let roi = capture_visual_roi(self.game, &self.tree, name, rect, Vec::new(), channel_threshold, max_diff_ratio)?;
+            self.pending_visual_rois.push(roi);
+        } else {
+            self.note(format!("visual roi {name}"), format!("no visible bounds for {windows:?}"));
+        }
+        Ok(())
+    }
+
+    fn record_control_roi(&mut self, name: &str, windows: &[&str], control_names: &[&str], channel_threshold: u32, max_diff_ratio: f64) -> Played<()> {
+        let mut rect = None;
+        for (_, c) in controls(&self.tree, windows).filter(|(_, c)| c.visible && control_names.contains(&c.name.as_str())) {
+            if let Some(r) = c.screen_rect {
+                rect = union_screen_rect(rect, r);
+            }
+        }
+        if let Some(rect) = rect {
+            let roi = capture_visual_roi(self.game, &self.tree, name, rect, Vec::new(), channel_threshold, max_diff_ratio)?;
+            self.pending_visual_rois.push(roi);
+        } else {
+            self.note(format!("visual control roi {name}"), format!("no visible bounds for {control_names:?} in {windows:?}"));
+        }
+        Ok(())
+    }
+
     fn try_click_control(&mut self, windows: &[&str], names: &[&str]) -> Played<bool> {
         match click_control(&self.tree, windows, names) {
             Ok(point) => {
@@ -1407,6 +1807,8 @@ impl Tour<'_> {
             date: clock.date,
             navigation: std::mem::take(&mut self.notes),
             settled_timed_out: !self.tree.settled || !animations_settled(&self.tree),
+            transitions: std::mem::take(&mut self.pending_transitions),
+            visual_rois: std::mem::take(&mut self.pending_visual_rois),
             tree: self.tree.clone(),
             tooltips,
         };
@@ -1480,8 +1882,32 @@ impl Tour<'_> {
     }
 
     fn tab(&mut self, tab: &str) -> Played<()> {
-        if !self.open(TABS) {
+        let already_open = self.open(TABS);
+        if !already_open {
             self.try_click_control(&["topbar"], &["player_shield"])?;
+        }
+        if already_open {
+            if let Ok(point) = click_control(&self.tree, TABS, &[tab]) {
+                let page = match tab {
+                    "tab_economy" => "countryeconomyview",
+                    "tab_technology" => "countrytechnologyview",
+                    "tab_court" => "countrycourtview",
+                    "tab_gov" => "countrygovernmentview",
+                    "tab_diplomacy" => "countrydiplomacyview",
+                    "tab_trade" => "countrytradeview",
+                    "tab_religion" => "countryreligionview",
+                    "tab_missions" => "countrymissionsview",
+                    "tab_decisions" => "countrydecisionsview",
+                    "tab_ideas" => "countryideasview",
+                    "tab_stability" => "countrystabilityview",
+                    "tab_military" => "countrymilitaryview",
+                    "tab_subjects" => "countrysubjectview",
+                    "tab_estates" => "countryestatesview",
+                    _ => "countryview_tabs",
+                };
+                self.click_with_transition(&format!("switch_{tab}"), point, Button::Left, &[page, "countryview_tabs"])?;
+                return Ok(());
+            }
         }
         self.try_click_control(TABS, &[tab])?;
         Ok(())
@@ -1506,7 +1932,307 @@ impl Tour<'_> {
         self.game.check(session.player == Some(CountryTag(*b"TUR")), format!("expected Ottomans, got {session:?}"))?;
         self.stop("1444_tur_hud", HUD_FOCUS)?;
         self.country_pages_for("1444_tur", false)?;
-        self.game.check(!self.open(TABS), "expected country tabs to close cleanly after Ottoman 14-page tour")
+        self.game.check(!self.open(TABS), "expected country tabs to close cleanly after Ottoman 14-page tour")?;
+        self.ottoman_estates_and_crownland()?;
+        self.ottoman_provinces_edicts_macro_and_finder()
+    }
+
+    fn ottoman_estates_and_crownland(&mut self) -> Played<()> {
+        self.tab("tab_estates")?;
+        self.require_window("countryestatesview")?;
+
+        // 1. Crownland interaction confirmation prompt (Escape cancel + 'c' shortcut confirm).
+        let crownland_btn = [2usize, 0, 1].into_iter().find_map(|idx| {
+            let row = format!("crown_land_interactions[{idx}]");
+            click_control(&self.tree, &[&row], &["interaction_button"]).ok().map(|_| row)
+        });
+        if let Some(row) = crownland_btn {
+            *self.last_stop = "1444_tur_crownland_confirm_open".into();
+            let pt = click_control(&self.tree, &[&row], &["interaction_button"]).map_err(|w| Stop::Failed(format!("crownland button {w}")))?;
+            self.click(pt, Button::Left)?;
+            self.wait_for("crownland DefaultConfirm", |t| t.has_window("DefaultConfirm"))?;
+            self.stop("1444_tur_crownland_confirm_open", &["DefaultConfirm", "countryestatesview"])?;
+            self.key("escape")?;
+            self.game.check(!self.has_window("DefaultConfirm"), "Escape did not dismiss crownland confirmation")?;
+            self.stop("1444_tur_crownland_escaped", &["countryestatesview"])?;
+
+            let pt = click_control(&self.tree, &[&row], &["interaction_button"]).map_err(|w| Stop::Failed(format!("crownland reopen {w}")))?;
+            self.click(pt, Button::Left)?;
+            self.wait_for("crownland DefaultConfirm reopen", |t| t.has_window("DefaultConfirm"))?;
+            self.key("c")?;
+            self.wait_for("crownland DefaultConfirm accepted", |t| !t.has_window("DefaultConfirm"))?;
+            settle_questions(self.game)?;
+            self.refresh()?;
+            self.stop("1444_tur_crownland_confirmed", &["countryestatesview"])?;
+        }
+
+        // 2. Estate privileges: open picker -> click grantable privilege -> diff confirm & Z-order ->
+        // Escape cancel -> click again -> 'c' confirm -> picker stays open & privilege disabled ->
+        // scroll picker & main estates list -> assert zero phantom horizontal scrollbars.
+        let plus_slot = self
+            .tree
+            .windows
+            .iter()
+            .find_map(|w| {
+                w.containers
+                    .iter()
+                    .find(|c| c.name == "privileges_list" && c.visible && c.row_count > 0 && c.row_count <= 5)
+                    .map(|c| format!("{}/privileges_list[{}]", w.path, c.row_count - 1))
+            })
+            .ok_or_else(|| Stop::Failed("no estate row with an open privilege slot in 1444 Ottomans".into()))?;
+        let open_pt =
+            click_control(&self.tree, &[&plus_slot], &["privilege_frame_button", "privilege_button"]).map_err(|w| Stop::Failed(format!("open picker {w}")))?;
+        self.click(open_pt, Button::Left)?;
+        self.wait_for("estate_privileges_window", |t| t.has_window("estate_privileges_window"))?;
+
+        let (grant_row, grant_title) = self
+            .tree
+            .windows
+            .iter()
+            .filter(|w| w.open && w.path.contains("estate_privileges_window/privileges_listbox["))
+            .find_map(|w| {
+                let enabled = click_control(&self.tree, &[&w.path], &["privilege_frame_button", "privilege_button"]).is_ok();
+                let title = w.controls.iter().find(|c| c.name == "title").and_then(|c| c.text.clone()).unwrap_or_default();
+                (enabled && !title.is_empty()).then_some((w.path.clone(), title))
+            })
+            .ok_or_else(|| Stop::Failed("no visible grantable estate privilege found in picker".into()))?;
+
+        let grant_pt = click_control(&self.tree, &[&grant_row], &["privilege_frame_button", "privilege_button"])
+            .map_err(|w| Stop::Failed(format!("{grant_row} click {w}")))?;
+        self.click(grant_pt, Button::Left)?;
+        self.wait_for("privilege DefaultConfirm", |t| t.has_window("DefaultConfirm"))?;
+        self.stop("1444_tur_privilege_confirm_open", &["DefaultConfirm", "estate_privileges_window", "countryestatesview"])?;
+
+        self.key("escape")?;
+        self.game.check(
+            !self.has_window("DefaultConfirm") && self.has_window("estate_privileges_window"),
+            "Escape should cancel privilege confirmation while keeping estate_privileges_window open",
+        )?;
+        self.stop("1444_tur_privilege_escaped", &["estate_privileges_window", "countryestatesview"])?;
+
+        let grant_pt = click_control(&self.tree, &[&grant_row], &["privilege_frame_button", "privilege_button"])
+            .map_err(|w| Stop::Failed(format!("{grant_row} second click {w}")))?;
+        self.click(grant_pt, Button::Left)?;
+        self.wait_for("privilege DefaultConfirm reopen", |t| t.has_window("DefaultConfirm"))?;
+        self.key("c")?;
+        self.wait_for("privilege DefaultConfirm closed on 'c'", |t| !t.has_window("DefaultConfirm"))?;
+        settle_questions(self.game)?;
+        self.refresh()?;
+        self.game.check(self.has_window("estate_privileges_window"), "estate_privileges_window closed after confirming privilege grant")?;
+        let granted_disabled = self
+            .tree
+            .windows
+            .iter()
+            .find(|w| {
+                w.open
+                    && w.path.contains("estate_privileges_window/privileges_listbox[")
+                    && w.controls.iter().any(|c| c.name == "title" && c.text.as_deref() == Some(grant_title.as_str()))
+            })
+            .is_some_and(|w| {
+                w.controls.iter().filter(|c| matches!(c.name.as_str(), "privilege_button" | "privilege_frame_button")).all(|c| c.disabled == Some(true))
+            });
+        self.game.check(granted_disabled, format!("granted privilege {grant_title:?} did not become disabled in open picker"))?;
+        self.stop("1444_tur_privilege_granted", &["estate_privileges_window", "countryestatesview"])?;
+
+        let bounds = client_bounds(&self.tree);
+        let picker_scroll = controls(&self.tree, &["estate_privileges_window"])
+            .find_map(|(_, c)| (c.visible && c.name == "title_banner").then_some(c.screen_rect).flatten().and_then(|r| center(r, bounds)));
+        if let Some(Point { x, y }) = picker_scroll {
+            let () = ask_ui(self.game, &InputRequest::Scroll { x, y, direction: Direction::Down, amount: Some(5), modifiers: None, scale: None })?;
+            self.refresh()?;
+            self.stop("1444_tur_privilege_picker_scrolled", &["estate_privileges_window", "countryestatesview"])?;
+        }
+        self.close(&["estate_privileges_window"])?;
+
+        let main_scroll =
+            controls(&self.tree, &["countryestatesview"]).find_map(|(_, c)| c.visible.then_some(c.screen_rect).flatten().and_then(|r| center(r, bounds)));
+        if let Some(Point { x, y }) = main_scroll {
+            let () = ask_ui(self.game, &InputRequest::Scroll { x, y, direction: Direction::Down, amount: Some(4), modifiers: None, scale: None })?;
+            self.refresh()?;
+            for w in self.tree.windows.iter().filter(|w| w.open && w.name == "estate_item") {
+                let rows = w.containers.iter().find(|c| c.name == "privileges_list").map_or(0, |c| c.row_count);
+                if rows <= 6 {
+                    let phantom = w.controls.iter().any(|c| c.name == "privileges_scrollbar" && c.visible);
+                    self.game.check(!phantom, format!("phantom visible privileges_scrollbar on {} with {rows} slots", w.path))?;
+                }
+            }
+            self.stop("1444_tur_estates_post_grant_scrolled", &["countryestatesview"])?;
+            let () = ask_ui(self.game, &InputRequest::Scroll { x, y, direction: Direction::Up, amount: Some(4), modifiers: None, scale: None })?;
+            self.refresh()?;
+        }
+        self.close_country()
+    }
+
+    fn ottoman_provinces_edicts_macro_and_finder(&mut self) -> Played<()> {
+        // 1. In-place province switch without closing provinceview (`316` Kocaeli -> `1764` Burgas, both Ottoman-owned).
+        self.province(ProvinceId(316))?;
+        let first_name = self.displayed_text("provinceview", "provincename")?;
+        self.look(ProvinceId(1764), 130)?;
+        let mut switched = false;
+        for pt in map_terrain_candidates(&self.tree) {
+            self.click_with_transition("tur_province_in_place", pt, Button::Left, &["provinceview", "province_window"])?;
+            if self.open(PROVINCE) && self.displayed_text("provinceview", "provincename").ok().as_deref() != Some(first_name.as_str()) {
+                switched = true;
+                break;
+            }
+            self.pending_transitions.clear();
+        }
+        self.game.check(switched, "could not switch open provinceview in-place from Kocaeli to Burgas")?;
+        self.stop("1444_tur_province_in_place_switched", PROVINCE)?;
+
+        // 2. Non-capital state (`317` Hudavendigar): concentrate development + state edict confirmation & post-state.
+        self.province(ProvinceId(317))?;
+        self.try_click_control(PROVINCE, &["states_tab_button", "state_tab"])?;
+        self.require_window("state_window")?;
+        if let Ok(pt) = click_control(&self.tree, &["provinceview", "state_window"], &["concentrate_development"]) {
+            self.click(pt, Button::Left)?;
+            self.wait_for("concentrate confirmation", |t| t.open(&["DefaultConfirm", "CountryMessage"]))?;
+            self.stop("1444_tur_concentrate_confirm", &["DefaultConfirm", "CountryMessage", "state_window"])?;
+            self.key("escape")?;
+            self.wait_for("concentrate cancelled", |t| !t.open(&["DefaultConfirm", "CountryMessage"]))?;
+            self.stop("1444_tur_concentrate_cancelled", &["state_window", "provinceview"])?;
+        }
+        let edicts_pt =
+            click_control(&self.tree, &["state_window"], &["view_edicts_button"]).map_err(|w| Stop::Failed(format!("Hudavendigar view_edicts_button {w}")))?;
+        self.click(edicts_pt, Button::Left)?;
+        self.wait_for("edicts_window", |t| t.has_window("edicts_window"))?;
+        self.click_enabled_row("edicts_window", "edicts_listbox", "select_edicts_button")?;
+        self.wait_for("edict DefaultConfirm", |t| t.has_window("DefaultConfirm"))?;
+        self.stop("1444_tur_edict_confirm", &["DefaultConfirm", "edicts_window", "state_window"])?;
+        self.key("c")?;
+        self.wait_for("edict confirmed", |t| !t.has_window("DefaultConfirm"))?;
+        self.stop("1444_tur_edict_enacted", &["state_window", "provinceview"])?;
+        self.close(PROVINCE)?;
+
+        // 3. Macrobuilder mercenary company recruitment rows, land units, and buildings.
+        self.setup_command("cash 500")?;
+        self.look(ProvinceId(322), 130)?;
+        self.open_picker("1444_tur_macro_open", "topbar", "open_build_interface_button", "macro_build_interface")?;
+        let merc_pt = click_control(&self.tree, &["land_units_header", "macro_build_interface"], &["recruit_mercs_button"])
+            .map_err(|w| Stop::Failed(format!("recruit_mercs_button {w}")))?;
+        self.click(merc_pt, Button::Left)?;
+        self.wait_for("hire_mercenary_company_window", |t| t.has_window("hire_mercenary_company_window"))?;
+        self.stop("1444_tur_macro_mercs", &["hire_mercenary_company_window", "macro_build_interface"])?;
+        let (_merc_row_path, merc_row_pt) = self
+            .tree
+            .windows
+            .iter()
+            .filter(|w| w.open && w.path.contains("hire_mercenary_company_window/mercenary_company_list["))
+            .find_map(|w| click_control(&self.tree, &[&w.path], &["list_button1", "list_button2"]).ok().map(|pt| (w.path.clone(), pt)))
+            .ok_or_else(|| Stop::Failed("no hireable mercenary company row in 1444 Ottomans".into()))?;
+        let gold_before = self.displayed_text("topbar", "text_gold")?;
+        self.click(merc_row_pt, Button::Left)?;
+        let mut hire_pt = None;
+        let mut seen_cursors = Vec::new();
+        for pt in map_terrain_candidates(&self.tree) {
+            move_to(self.game, pt)?;
+            let probe_end = Instant::now() + Duration::from_millis(400);
+            let probe = loop {
+                let t = capture_immediate_tree(self.game)?;
+                if (t.settled && t.cursor_index == Some(20)) || Instant::now() >= probe_end {
+                    break t;
+                }
+                sleep(Duration::from_millis(20));
+            };
+            seen_cursors.push((pt.x, pt.y, probe.cursor_index));
+            if probe.cursor_index == Some(20) {
+                self.game.check(
+                    !probe.windows.iter().any(|w| w.open && w.name == "build_unit_mapicon"),
+                    "mercenary company selection spawned build_unit_mapicon markers",
+                )?;
+                hire_pt = Some(pt);
+                break;
+            }
+        }
+        let hire_pt = hire_pt.ok_or_else(|| {
+            Stop::Failed(format!("selecting a mercenary company did not arm recruitment cursor 20 on owned terrain (seen: {seen_cursors:?})"))
+        })?;
+        self.stop("1444_tur_macro_merc_selected", &["hire_mercenary_company_window", "macro_build_interface"])?;
+        self.click(hire_pt, Button::Left)?;
+        self.wait_for("mercenary company hired", |t| {
+            t.has_window("hire_mercenary_company_window") && t.displayed_text("topbar", "text_gold").ok().as_deref() != Some(gold_before.as_str())
+        })?;
+        self.stop("1444_tur_macro_merc_hired", &["hire_mercenary_company_window", "macro_build_interface"])?;
+        let troops_pt = click_control(&self.tree, &["land_units_header", "macro_build_interface"], &["build_troops_button"])
+            .map_err(|w| Stop::Failed(format!("build_troops_button {w}")))?;
+        self.click(troops_pt, Button::Left)?;
+        self.wait_for("land unit rows", |t| t.open(&["window_for_land_units", "list_to_fill"]))?;
+        let unit_pt = click_control(&self.tree, &["list_to_fill[0]", "window_for_land_units"], &["build_button"])
+            .map_err(|w| Stop::Failed(format!("land unit build_button {w}")))?;
+        self.click(unit_pt, Button::Left)?;
+        self.wait_for("regiment target map icons", |t| t.open(&["window_for_land_units", "list_to_fill"]) && t.has_window("build_unit_mapicon"))?;
+        self.stop("1444_tur_macro_unit_targets", &["macro_build_interface", "build_unit_mapicon"])?;
+        self.close(MACRO)?;
+
+        // 4. Find window (`goto_box`): type query -> diff results -> click row -> verify camera jump + provinceview.
+        if !self.try_click_control(&["minimap_panel"], &["button_goto"])? {
+            self.key("f")?;
+        }
+        self.wait_for("goto_box", |t| t.has_window("goto_box"))?;
+        self.stop("1444_tur_finder_open", &["goto_box"])?;
+        let () = ask_ui(self.game, &InputRequest::Type { text: "Ankara".into() })?;
+        self.wait_for("Ankara finder results", |t| t.populated_rows("goto_box", "provinces").is_ok())?;
+        self.stop("1444_tur_finder_typed", &["goto_box"])?;
+        let cam_before: Camera = ask_ui(self.game, &CameraRequest::Get {})?;
+        let row_pt = click_control(&self.tree, &["goto_box/provinces[0]"], &["button"]).map_err(|w| Stop::Failed(format!("finder result row {w}")))?;
+        self.click(row_pt, Button::Left)?;
+        self.wait_for("finder closed", |t| !t.has_window("goto_box"))?;
+        let cam_after: Camera = ask_ui(self.game, &CameraRequest::Get {})?;
+        self.game.check((cam_before.x, cam_before.y) != (cam_after.x, cam_after.y), "clicking finder result did not move camera")?;
+        self.stop("1444_tur_finder_jumped", HUD_FOCUS)?;
+        for pt in map_terrain_candidates(&self.tree) {
+            self.click(pt, Button::Left)?;
+            if self.open(PROVINCE) {
+                break;
+            }
+        }
+        self.require_window("provinceview")?;
+        self.stop("1444_tur_finder_selected", PROVINCE)?;
+        self.close(PROVINCE)?;
+
+        // 5. Foreign diplomacy: red Declare War button visual ROI + in-place target country switch (`328` Candar -> `324` Karaman).
+        self.setup_command("fast_diplo")?;
+        self.right_click_province(ProvinceId(328))?;
+        if !self.open(&["diploaction_list["]) {
+            self.try_click_control(DIPLO, &["show_diploactions"])?;
+        }
+        let first_foreign = self.displayed_text("countrydiplomacyview", "label_nation")?;
+        if let Some(war_row) = self.tree.windows.iter().find(|w| {
+            w.open
+                && w.path.contains("diploaction_list[")
+                && w.controls
+                    .iter()
+                    .any(|c| c.name == "button_diploaction" && c.text.as_deref().is_some_and(|t| t.to_ascii_lowercase().contains("declare war")))
+        }) {
+            let war_path = war_row.path.clone();
+            self.record_control_roi("tur_declare_war_button", &[&war_path], &["button_diploaction"], 60, 0.025)?;
+        }
+        self.stop("1444_tur_diplo_candar", DIPLO)?;
+
+        self.look(ProvinceId(324), 130)?;
+        let mut target_switched = false;
+        for pt in map_terrain_candidates(&self.tree) {
+            self.click_with_transition("tur_diplo_target_in_place", pt, Button::Right, DIPLO)?;
+            if self.open(DIPLO) && self.displayed_text("countrydiplomacyview", "label_nation").ok().as_deref() != Some(first_foreign.as_str()) {
+                target_switched = true;
+                break;
+            }
+            self.pending_transitions.clear();
+        }
+        self.game.check(target_switched, "could not switch open countrydiplomacyview target country in-place")?;
+        self.stop("1444_tur_diplo_karaman_in_place", DIPLO)?;
+        self.close_country()?;
+        self.setup_command("fast_diplo")?;
+
+        // 6. Ledger charts/statistics visual ROI.
+        if !self.try_click_control(&["minimap_panel", "menubar"], &["ledger_button"])? {
+            self.key("l")?;
+        }
+        self.wait_for("ledger", |t| t.has_window("ledger"))?;
+        self.try_click_control(&["ledger"], &["next", "next_button"])?;
+        self.record_window_roi("tur_ledger_page", &["ledger"], 60, 0.025)?;
+        self.stop("1444_tur_ledger_roi", &["ledger"])?;
+        self.close(&["ledger"])
     }
 
     fn ming_and_mamluks(&mut self) -> Played<()> {
@@ -1519,6 +2245,46 @@ impl Tour<'_> {
         self.tab("tab_religion")?;
         self.stop("1444_mng_start_tab_religion", &["countryreligionview"])?;
         self.close_country()?;
+
+        // Celestial Empire decree confirmation + post-state.
+        self.setup_command("meritocracy 100")?;
+        self.panel("1444_mng_celestial_decrees", 8, "celestial_window")?;
+        self.click_enabled_row("celestial_window", "decree_listbox", "select_button")?;
+        self.wait_for("celestial decree confirmation", |t| t.has_window("DefaultConfirm"))?;
+        self.stop("1444_mng_decree_confirm", &["DefaultConfirm", "celestial_window"])?;
+        self.key("c")?;
+        self.wait_for("celestial decree enacted", |t| !t.has_window("DefaultConfirm"))?;
+        self.stop("1444_mng_decree_enacted", &["celestial_window"])?;
+        self.close(&["celestial_window"])?;
+
+        // Government reform confirmation + post-state.
+        self.setup_command("reformprogress 250")?;
+        self.tab("tab_gov")?;
+        let reform_open =
+            click_control(&self.tree, &["countrygovernmentview"], &["government_change"]).map_err(|w| Stop::Failed(format!("Ming government_change {w}")))?;
+        self.click(reform_open, Button::Left)?;
+        self.wait_for("government reform tiers", |t| t.open(&["gov_view_reform_entry"]))?;
+        let unselected_reform = self
+            .tree
+            .windows
+            .iter()
+            .filter(|w| {
+                w.open
+                    && w.name == "gov_view_reform_entry"
+                    && !w.controls.iter().any(|c| c.name == "reform_selected_frame" && c.visible)
+                    && w.controls.iter().any(|c| c.name == "reform_button" && c.disabled != Some(true))
+            })
+            .find_map(|w| click_control(&self.tree, &[&w.path], &["reform_button"]).ok())
+            .ok_or_else(|| Stop::Failed("no enabled unselected government reform visible for Ming with 250 progress".into()))?;
+        self.click(unselected_reform, Button::Left)?;
+        self.wait_for("government reform DefaultConfirm", |t| t.has_window("DefaultConfirm"))?;
+        self.stop("1444_mng_reform_confirm", &["DefaultConfirm", "countrygovernmentview"])?;
+        self.key("c")?;
+        self.wait_for("government reform enacted", |t| !t.has_window("DefaultConfirm"))?;
+        self.stop("1444_mng_reform_enacted", &["gov_view_reform_entry", "countrygovernmentview"])?;
+        self.close(&["gov_view_reform_select"])?;
+        self.close_country()?;
+
         if self.tag("MAM")? {
             self.tab("tab_gov")?;
             self.stop("1444_mam_tab_gov", &["countrygovernmentview"])?;
@@ -1590,6 +2356,9 @@ impl Tour<'_> {
         ] {
             self.tab(&format!("tab_{tab}"))?;
             let id = if tab == "diplomacy" { "diplomacy_self" } else { tab };
+            if tab == "missions" {
+                self.record_window_roi(&format!("{prefix}_missions_icons"), &[page], 60, 0.025)?;
+            }
             self.stop(&format!("{prefix}_tab_{id}"), &[page])?;
             match tab {
                 "economy" if english_diplomacy => {
@@ -1927,7 +2696,13 @@ impl Tour<'_> {
         }
         self.stop("1444_eng_ledger_open", &["ledger"])?;
         for i in 1..=4 {
-            self.visit(&format!("1444_eng_ledger_{i}"), &["ledger"], &["next", "next_button"], &["ledger"])?;
+            if i == 3 {
+                self.try_click_control(&["ledger"], &["next", "next_button"])?;
+                self.record_window_roi("eng_ledger_3", &["ledger"], 60, 0.025)?;
+                self.stop("1444_eng_ledger_3", &["ledger"])?;
+            } else {
+                self.visit(&format!("1444_eng_ledger_{i}"), &["ledger"], &["next", "next_button"], &["ledger"])?;
+            }
         }
         self.close(&["ledger"])
     }
@@ -2040,6 +2815,7 @@ mod tests {
             relation: "root".into(),
             open: true,
             slide_state: 0,
+            draw_rank: None,
             position: GuiPoint::default(),
             controls: vec![control("take_loan")],
             containers: vec![NativeContainerSnapshot { name: "rows".into(), kind: "list_box".into(), visible: true, row_count: 4 }],
@@ -2052,6 +2828,8 @@ mod tests {
             date: Date(42),
             navigation: Vec::new(),
             settled_timed_out: false,
+            transitions: Vec::new(),
+            visual_rois: Vec::new(),
             tree: NativeUiTree {
                 unbound_controls: vec![],
                 closed_window_draws: vec![],
@@ -2443,6 +3221,7 @@ mod tests {
             relation: "list_row".into(),
             open: true,
             slide_state: 0,
+            draw_rank: None,
             position: GuiPoint::default(),
             controls: vec![entry, strength],
             containers: Vec::new(),
@@ -2519,5 +3298,153 @@ mod tests {
         sub_a.tree.windows = vec![big_a];
         sub_b.tree.windows = vec![big_b];
         assert!(diff_runs(&run(sub_a), &run(sub_b)).is_empty());
+    }
+
+    #[test]
+    fn z_order_transitions_and_masked_visual_rois_catch_regressions_without_false_positives() {
+        use crate::scenario::visual::Frame;
+
+        // 1. Z-order: buried confirmation modal behind picker fails with `window_z_order`;
+        // disjoint non-modal HUD bars with different ranks do not false-fire.
+        let mut a = capture();
+        let mut picker = window("countryestatesview/estate_privileges_window");
+        picker.relation = "subwindow".into();
+        picker.draw_rank = Some(1);
+        picker.controls[0].screen_rect = Some(ScreenRect { x: 500, y: 400, w: 300, h: 250 });
+        let mut confirm = window("DefaultConfirm");
+        confirm.controls[0].screen_rect = Some(ScreenRect { x: 550, y: 430, w: 240, h: 180 });
+        confirm.controls.push(NativeElementSnapshot { screen_rect: Some(ScreenRect { x: 580, y: 560, w: 80, h: 30 }), ..control("AgreeButton") });
+        confirm.draw_rank = Some(2);
+        let mut hud_left = window("topbar");
+        hud_left.draw_rank = Some(0);
+        hud_left.controls[0].screen_rect = Some(ScreenRect { x: 0, y: 0, w: 100, h: 40 });
+        let mut hud_right = window("minimap_panel");
+        hud_right.draw_rank = Some(3);
+        hud_right.controls[0].screen_rect = Some(ScreenRect { x: 1700, y: 900, w: 200, h: 150 });
+        a.tree.windows = vec![hud_left, picker, confirm, hud_right];
+        a.tooltips.clear();
+
+        let mut b = a.clone_for_test();
+        // Invert disjoint HUD bars only -> zero diffs.
+        b.tree.windows[0].draw_rank = Some(3);
+        b.tree.windows[3].draw_rank = Some(0);
+        assert!(diff_runs(&run(a.clone_for_test()), &run(b)).is_empty());
+
+        // Bury DefaultConfirm beneath estate_privileges_window -> caught as `window_z_order`.
+        let mut buried = a.clone_for_test();
+        buried.tree.windows[1].draw_rank = Some(5);
+        buried.tree.windows[2].draw_rank = Some(2);
+        let z_diffs = diff_runs(&run(a.clone_for_test()), &run(buried));
+        assert_eq!(z_diffs.len(), 1);
+        assert_eq!(z_diffs[0].category, "window_z_order");
+        assert_eq!(z_diffs[0].window_path, "DefaultConfirm");
+
+        // 2. Immediate transition parity: transient blanking or spurious slide_state re-trigger is caught.
+        let mut ta = capture();
+        ta.tooltips.clear();
+        ta.transitions.push(TransitionSample {
+            label: "switch_tab_technology".into(),
+            window: "countrytechnologyview".into(),
+            open: true,
+            sliding: false,
+            slide_state: 0,
+        });
+        let mut tb = ta.clone_for_test();
+        assert!(diff_runs(&run(ta.clone_for_test()), &run(tb.clone_for_test())).is_empty());
+        tb.transitions[0].sliding = true;
+        tb.transitions[0].slide_state = 1;
+        let t_diffs = diff_runs(&run(ta), &run(tb));
+        assert_eq!(t_diffs.len(), 1);
+        assert_eq!(t_diffs[0].category, "transition");
+
+        // 3. Visual ROI: differences inside masked pulsing rects are ignored; unmasked shader diffs fail.
+        let base_frame = Frame { width: 32, height: 32, frame_width: 32, frame_height: 32, bgr: vec![40; 32 * 32 * 3] };
+        let mut other_frame = base_frame.clone();
+        // Mutate pixels inside masked pulsing glow `[0..8] x [0..8]`.
+        for y in 0..8 {
+            for x in 0..8 {
+                let at = (y * 32 + x) * 3;
+                other_frame.bgr[at] = 240;
+            }
+        }
+        let mut va = capture();
+        va.tooltips.clear();
+        va.visual_rois.push(VisualRoi {
+            name: "missions".into(),
+            rect: ScreenRect { x: 0, y: 0, w: 32, h: 32 },
+            channel_threshold: 60,
+            max_diff_ratio: 0.02,
+            masked_rects: vec![ScreenRect { x: 0, y: 0, w: 8, h: 8 }],
+            frame: base_frame,
+        });
+        let mut vb = va.clone_for_test();
+        vb.visual_rois[0].frame = other_frame.clone();
+        assert!(diff_runs(&run(va.clone_for_test()), &run(vb)).is_empty());
+
+        // Now mutate unmasked mission icon pixels `[16..24] x [16..24]` -> caught as `visual_roi`.
+        for y in 16..24 {
+            for x in 16..24 {
+                let at = (y * 32 + x) * 3;
+                other_frame.bgr[at + 2] = 250;
+            }
+        }
+        let mut vb_bad = va.clone_for_test();
+        vb_bad.visual_rois[0].frame = other_frame;
+        let roi_diffs = diff_runs(&run(va), &run(vb_bad));
+        assert_eq!(roi_diffs.len(), 1);
+        assert_eq!(roi_diffs[0].category, "visual_roi");
+
+        // 4. `message_list` overflow tail (`index >= 6`) canonicalizes valid residual 22 px slot `y`
+        // caused by `0x769ea0` wall-clock intervening frames, while still catching visible-row or
+        // content/geometry discrepancies.
+        let msg_row = |idx: usize, open: bool, y: i32, title: &str| {
+            let mut w = window("MessageInterfaceListItem");
+            w.path = format!("menubar/message_window_container/message_window/message_list[{idx}]");
+            w.open = open;
+            w.position = GuiPoint { x: 0, y };
+            w.controls[0].name = "title".into();
+            w.controls[0].text = Some(title.into());
+            w.controls[0].screen_rect = Some(ScreenRect { x: 3670, y: 1729 + y, w: 110, h: 10 });
+            w
+        };
+        let mut ma = capture();
+        ma.tooltips.clear();
+        ma.tree.windows = (0..6)
+            .map(|i| msg_row(i, true, (i as i32) * 22, &format!("Visible {i}")))
+            .chain((6..10).map(|i| msg_row(i, false, 110, &format!("Hidden {i}"))))
+            .chain(std::iter::once(msg_row(10, true, 88, "Took Decision")))
+            .collect();
+        let mut mb = ma.clone_for_test();
+        mb.tree.windows[10] = msg_row(10, true, 44, "Took Decision");
+        assert!(diff_runs(&run(ma.clone_for_test()), &run(mb.clone_for_test())).is_empty());
+
+        // Visible row `0..=5` position drift still fails strictly.
+        let mut mb_visible_drift = mb.clone_for_test();
+        mb_visible_drift.tree.windows[2].position.y = 66;
+        assert!(!diff_runs(&run(ma.clone_for_test()), &run(mb_visible_drift)).is_empty());
+
+        // Invalid non-slot `y` or wrong control text on the overflow tail still fails strictly.
+        let mut mb_bad_slot = mb.clone_for_test();
+        mb_bad_slot.tree.windows[10] = msg_row(10, true, 45, "Took Decision");
+        assert!(!diff_runs(&run(ma.clone_for_test()), &run(mb_bad_slot)).is_empty());
+
+        let mut mb_bad_text = mb;
+        mb_bad_text.tree.windows[10] = msg_row(10, true, 44, "Rival Announced");
+        assert!(!diff_runs(&run(ma), &run(mb_bad_text)).is_empty());
+    }
+
+    impl Capture {
+        fn clone_for_test(&self) -> Self {
+            Self {
+                player: self.player,
+                date: self.date,
+                navigation: self.navigation.iter().map(|n| Note { action: n.action.clone(), reason: n.reason.clone() }).collect(),
+                settled_timed_out: self.settled_timed_out,
+                transitions: self.transitions.clone(),
+                visual_rois: self.visual_rois.clone(),
+                tree: self.tree.clone(),
+                tooltips: self.tooltips.clone(),
+            }
+        }
     }
 }

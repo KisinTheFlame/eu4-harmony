@@ -3,7 +3,7 @@
 use super::{
     active_idler, args, classes,
     controls::{self, Screen},
-    element_name, encode_game_text, functions, scanner, settled, GResult, NativeUiTree, MAX_SUBWINDOWS, MAX_WINDOWS,
+    element_name, encode_game_text, functions, scanner, settled, ActiveIdler, GResult, NativeUiTree, MAX_SUBWINDOWS, MAX_WINDOWS,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -18,7 +18,9 @@ use eu4_harmony_remote::native_ui::{GuiPoint, NativeContainerSnapshot, NativeEle
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DEPTH: usize = 12;
+const MAX_SCENE_DEPTH: usize = 64;
 const MAX_REGISTERED: usize = 65536;
+const MAX_SCENE_NODES: usize = 262144;
 const MAX_CHILDREN: usize = 4096;
 const MAX_LINKS: usize = 1024;
 const OVERLAPPING: usize = 0x738;
@@ -223,6 +225,7 @@ impl Window {
 struct Walk<'a> {
     m: &'a Memory,
     screen: Option<Screen>,
+    scene_ranks: &'a BTreeMap<usize, u32>,
     open_only: bool,
     pending: BTreeMap<usize, Window>,
     visited: BTreeSet<usize>,
@@ -239,12 +242,14 @@ impl Walk<'_> {
             None => Window::read(self.m, win)?,
         };
         let [x, y] = win.position().read_array(self.m)?;
+        let draw_rank = win.node(self.m).ok().filter(|&n| n != 0).and_then(|node| self.scene_ranks.get(&node).copied());
         self.windows.push(NativeWindowEntry {
             path: path.clone(),
             name: window.name,
             relation: relation.into(),
             open: win.open(self.m)?,
             slide_state: win.slide_state(self.m)?,
+            draw_rank,
             position: GuiPoint { x, y },
             controls: controls_of(self.m, self.screen, win)?,
             containers: window.containers.iter().map(|c| c.snapshot.clone()).collect(),
@@ -265,18 +270,49 @@ impl Walk<'_> {
     }
 }
 
-fn scene_root_ranks(m: &Memory, scene: Option<GuiScene>) -> Result<BTreeMap<usize, usize>> {
+/// Pre-order traversal over both scene roots matching `0x14dd7a0`'s back-to-front
+/// painting order, recording dense ranks for every live window container node.
+fn scene_window_ranks(m: &Memory, scene: Option<GuiScene>, window_nodes: &BTreeSet<usize>) -> Result<BTreeMap<usize, u32>> {
     let mut ranks = BTreeMap::new();
     let Some(scene) = scene else { return Ok(ranks) };
+    if window_nodes.is_empty() {
+        return Ok(ranks);
+    }
     let mut seen = BTreeSet::new();
-    for parent in [scene.root_addr(), scene.addr() + GuiScene::SECOND_ROOT] {
-        let mut child = m.ptr(parent + GuiScene::FIRST_CHILD)?;
-        while child != 0 && seen.len() < MAX_REGISTERED && seen.insert(child) {
-            if m.ptr(child + GuiScene::PARENT)? == parent {
-                let rank = ranks.len();
+    let mut frames = Vec::new();
+    for root in [scene.root_addr(), scene.addr() + GuiScene::SECOND_ROOT] {
+        if !seen.insert(root) {
+            continue;
+        }
+        if window_nodes.contains(&root) {
+            let rank = ranks.len() as u32;
+            ranks.entry(root).or_insert(rank);
+        }
+        let first = m.ptr(root + GuiScene::FIRST_CHILD)?;
+        if first != 0 {
+            frames.push((root, first, 1usize));
+        }
+        while let Some((parent, child, depth)) = frames.pop() {
+            if seen.len() >= MAX_SCENE_NODES {
+                break;
+            }
+            let sib = m.ptr(child + GuiScene::NEXT_SIBLING)?;
+            if sib != 0 {
+                frames.push((parent, sib, depth));
+            }
+            if !seen.insert(child) || m.ptr(child + GuiScene::PARENT)? != parent {
+                continue;
+            }
+            if window_nodes.contains(&child) {
+                let rank = ranks.len() as u32;
                 ranks.entry(child).or_insert(rank);
             }
-            child = m.ptr(child + GuiScene::NEXT_SIBLING)?;
+            if depth < MAX_SCENE_DEPTH {
+                let grandchild = m.ptr(child + GuiScene::FIRST_CHILD)?;
+                if grandchild != 0 {
+                    frames.push((child, grandchild, depth + 1));
+                }
+            }
         }
     }
     Ok(ranks)
@@ -328,8 +364,10 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
     let manager = GuiManager::current(m)?;
     let scene = manager.map(|mgr| mgr.scene(m)).transpose()?.flatten();
     let scene_root = scene.map(GuiScene::root_addr);
-    let scene_ranks = scene_root_ranks(m, scene)?;
-    let mut audit = scanner::Audit::new(m, idler)?;
+    let mut audit = match idler {
+        ActiveIdler::InGame(ig) => scanner::Audit::new(m, ig)?,
+        ActiveIdler::MainMenu => scanner::Audit::default(),
+    };
     let mut idler_roots = BTreeSet::new();
     let mut live = Vec::new();
     let mut seen = BTreeSet::new();
@@ -345,7 +383,7 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
         for obj in pointers(m, mgr.addr() + GuiManager::REGISTERED_WIDGETS, MAX_REGISTERED)? {
             if obj != 0 {
                 let class = m.ptr(obj)?;
-                if class == m.at(classes::SCROLLBAR) {
+                if class == m.at(classes::SCROLLBAR) && matches!(idler, ActiveIdler::InGame(_)) {
                     audit.scrollbar(m, obj)?;
                 }
                 if class == m.at(classes::WINDOW_GUI) || class == m.at(classes::DERIVED_WINDOW_GUI) {
@@ -356,57 +394,68 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
             }
         }
     }
-    for win in idler.windows().read(m, MAX_WINDOWS)? {
-        idler_roots.insert(win.addr());
-        register(win.addr())?;
-    }
-    for dialog in idler.open_dialogs().read(m, MAX_WINDOWS)? {
-        if let Some(win) = dialog.window(m)? {
+    if let ActiveIdler::InGame(ig) = idler {
+        for win in ig.windows().read(m, MAX_WINDOWS)? {
             idler_roots.insert(win.addr());
             register(win.addr())?;
         }
+        for dialog in ig.open_dialogs().read(m, MAX_WINDOWS)? {
+            if let Some(win) = dialog.window(m)? {
+                idler_roots.insert(win.addr());
+                register(win.addr())?;
+            }
+        }
+        audit.include(&idler_roots);
     }
 
-    audit.include(&idler_roots);
     let mut pending = BTreeMap::new();
     let mut children = BTreeSet::new();
+    let mut window_nodes = BTreeSet::new();
     for &win in &live {
+        if let Ok(node) = win.node(m) {
+            if node != 0 {
+                window_nodes.insert(node);
+            }
+        }
         let data = Window::read(m, win)?;
         children.extend(data.children().map(|w| w.addr()));
         pending.insert(win.addr(), data);
     }
-    // Audit before applying the remote client's filter. A hidden container
-    // can retain open rows, so only descend through visible owners.
-    let mut stack = audit.roots();
-    let mut scanned = BTreeSet::new();
-    while let Some(addr) = stack.pop() {
-        if !scanned.insert(addr) {
-            continue;
-        }
-        if scanned.len() > MAX_REGISTERED {
-            return Err("too many managed GUI windows".to_string().into());
-        }
-        let Some(win) = live_window(m, addr)? else { continue };
-        if !win.open(m)? || win.slide_state(m)? == GuiWindow::SLIDE_CLOSING {
-            continue;
-        }
-        let data = match pending.entry(addr) {
-            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::btree_map::Entry::Vacant(e) => e.insert(Window::read(m, win)?),
-        };
-        if scanner::system_menu(&data.name) {
-            continue;
-        }
-        stack.extend(data.subwindows.iter().map(|(_, w)| w.addr()));
-        stack.extend(data.containers.iter().filter(|c| c.snapshot.visible).flat_map(|c| c.rows.iter().map(|row| row.addr())));
-        let addresses = control_addresses(m, win)?;
-        for &at in &addresses {
-            if m.ptr(at)? == m.at(classes::SCROLLBAR) {
-                audit.scrollbar(m, at)?
+    let scene_ranks = scene_window_ranks(m, scene, &window_nodes)?;
+    if let ActiveIdler::InGame(ig) = idler {
+        // Audit before applying the remote client's filter. A hidden container
+        // can retain open rows, so only descend through visible owners.
+        let mut stack = audit.roots();
+        let mut scanned = BTreeSet::new();
+        while let Some(addr) = stack.pop() {
+            if !scanned.insert(addr) {
+                continue;
             }
-        }
-        for at in addresses {
-            audit.check(m, idler, &data.name, at)?;
+            if scanned.len() > MAX_REGISTERED {
+                return Err("too many managed GUI windows".to_string().into());
+            }
+            let Some(win) = live_window(m, addr)? else { continue };
+            if !win.open(m)? || win.slide_state(m)? == GuiWindow::SLIDE_CLOSING {
+                continue;
+            }
+            let data = match pending.entry(addr) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => e.insert(Window::read(m, win)?),
+            };
+            if scanner::system_menu(&data.name) {
+                continue;
+            }
+            stack.extend(data.subwindows.iter().map(|(_, w)| w.addr()));
+            stack.extend(data.containers.iter().filter(|c| c.snapshot.visible).flat_map(|c| c.rows.iter().map(|row| row.addr())));
+            let addresses = control_addresses(m, win)?;
+            for &at in &addresses {
+                if m.ptr(at)? == m.at(classes::SCROLLBAR) {
+                    audit.scrollbar(m, at)?
+                }
+            }
+            for at in addresses {
+                audit.check(m, ig, &data.name, at)?;
+            }
         }
     }
     let is_settled = settled(m, idler);
@@ -433,10 +482,10 @@ pub(super) fn inspect_tree(m: &Memory, args::Tree { window, open_only }: args::T
             nested.push(win);
         }
     }
-    roots.sort_by_key(|win| win.node(m).ok().and_then(|node| scene_ranks.get(&node).copied()).unwrap_or(usize::MAX));
+    roots.sort_by_key(|win| win.node(m).ok().and_then(|node| scene_ranks.get(&node).copied()).unwrap_or(u32::MAX));
     let screen = Screen::read(m, manager)?;
     let client_size = screen.and_then(Screen::client_size);
-    let mut walk = Walk { m, screen, open_only, pending, visited: BTreeSet::new(), windows: Vec::new() };
+    let mut walk = Walk { m, screen, scene_ranks: &scene_ranks, open_only, pending, visited: BTreeSet::new(), windows: Vec::new() };
     for win in if roots.is_empty() { nested } else { roots } {
         if let Some(data) = walk.pending.get(&win.addr()) {
             walk.visit(win, data.name.clone(), "root", 0)?;

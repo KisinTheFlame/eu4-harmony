@@ -34,6 +34,7 @@ mod mod_compat;
 mod on_actions;
 mod paused_commands;
 mod perf;
+mod play_parity;
 mod quarantine;
 mod repairs;
 mod sessions;
@@ -305,6 +306,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &camera_tour::CameraTour,
         &gui_tour::GuiTour,
         &ui_parity::UiParity,
+        &play_parity::PlayParity,
         &on_actions::OnActions,
         &features::Features,
         &text::Text,

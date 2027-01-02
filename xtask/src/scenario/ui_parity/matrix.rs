@@ -92,21 +92,21 @@ impl Tour<'_> {
         Ok(())
     }
 
-    fn setup_command(&mut self, command: &str) -> Played<()> {
+    pub(super) fn setup_command(&mut self, command: &str) -> Played<()> {
         self.game.console(command)?;
         settle_questions(self.game)?;
         self.refresh()?;
         self.dismiss_menu()
     }
 
-    fn displayed_text(&self, window: &str, name: &str) -> Played<String> {
+    pub(super) fn displayed_text(&self, window: &str, name: &str) -> Played<String> {
         controls(&self.tree, &[window])
             .find_map(|(_, c)| (c.name == name && c.visible).then_some(c.text.as_deref()).flatten().filter(|s| !s.trim().is_empty()))
             .map(str::to_owned)
             .ok_or_else(|| Stop::Failed(format!("{} missing text in {window}/{name}", self.last_stop)))
     }
 
-    fn populated_rows(&self, window: &str, list: &str) -> Played<String> {
+    pub(super) fn populated_rows(&self, window: &str, list: &str) -> Played<String> {
         self.tree
             .windows
             .iter()
@@ -119,13 +119,14 @@ impl Tour<'_> {
             .ok_or_else(|| Stop::Failed(format!("{} missing rows in {window}/{list}", self.last_stop)))
     }
 
-    fn click_enabled_row(&mut self, window: &str, list: &str, button: &str) -> Played<String> {
+    pub(super) fn click_enabled_row(&mut self, window: &str, list: &str, button: &str) -> Played<String> {
         let rows = self.populated_rows(window, list)?;
         let row = self
             .tree
             .windows
             .iter()
             .filter(|w| w.path.strip_prefix(&rows).is_some_and(|suffix| !suffix.contains('/')))
+            .filter(|w| !w.controls.iter().any(|c| c.visible && matches!(c.name.as_str(), "decree_button_seal" | "decree_button_check")))
             .filter_map(|w| w.controls.iter().find(|c| c.name == button && c.disabled != Some(true)).map(|c| (w, c)))
             .min_by_key(|(w, c)| !(w.open && c.visible))
             .map(|(w, _)| w.path.clone())
@@ -137,7 +138,7 @@ impl Tour<'_> {
     }
 
     // A command can settle after the click even while the date is paused.
-    fn wait_for(&mut self, expected: &str, ready: impl Fn(&Self) -> bool) -> Played<()> {
+    pub(super) fn wait_for(&mut self, expected: &str, ready: impl Fn(&Self) -> bool) -> Played<()> {
         let deadline = Instant::now() + UI_STEP;
         while !ready(self) {
             if Instant::now() >= deadline {
@@ -148,11 +149,11 @@ impl Tour<'_> {
         Ok(())
     }
 
-    fn has_window(&self, name: &str) -> bool {
+    pub(super) fn has_window(&self, name: &str) -> bool {
         self.tree.windows.iter().any(|w| w.open && (w.name == name || w.path.rsplit('/').next() == Some(name)))
     }
 
-    fn require_window(&self, name: &str) -> Played<()> {
+    pub(super) fn require_window(&self, name: &str) -> Played<()> {
         self.game.check(self.has_window(name), format!("{} did not open {name}", self.last_stop))
     }
 
@@ -173,7 +174,7 @@ impl Tour<'_> {
         self.stop(id, &[window])
     }
 
-    fn open_picker(&mut self, id: &str, source: &str, button: &str, window: &str) -> Played<()> {
+    pub(super) fn open_picker(&mut self, id: &str, source: &str, button: &str, window: &str) -> Played<()> {
         *self.last_stop = id.into();
         let point = click_control(&self.tree, &[source], &[button]).map_err(|why| Stop::Failed(format!("{id}: {source}/{button} {why}")))?;
         self.click(point, Button::Left)?;
@@ -181,7 +182,7 @@ impl Tour<'_> {
         self.required_stop(id, window)
     }
 
-    fn panel(&mut self, id: &str, frame: i32, window: &str) -> Played<()> {
+    pub(super) fn panel(&mut self, id: &str, frame: i32, window: &str) -> Played<()> {
         let slots = self.slots();
         let button = slots
             .iter()
