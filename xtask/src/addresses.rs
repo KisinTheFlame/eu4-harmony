@@ -316,9 +316,16 @@ fn what_rva(repo: &Path, index: &Index, image: Option<&Image>, sym_store: Option
         _ => {}
     }
     for a in &asked {
-        let sym_note = sym_store.and_then(|s| s.lookup_win(*a)).map(|(aligned, sym)| {
-            let file = if sym.src_file.is_empty() { String::new() } else { format!(" [{}]", sym.src_file) };
-            format!(" | linux({}): {}{file}", aligned.confidence.label(), sym.display_name)
+        let sym_note = sym_store.and_then(|s| {
+            if let Some((aligned, sym)) = s.lookup_win(*a) {
+                let file = if sym.src_file.is_empty() { String::new() } else { format!(" [{}]", sym.src_file) };
+                return Some(format!(" | linux({}): {}{file}", aligned.confidence.label(), sym.display_name));
+            }
+            s.cache
+                .vtables
+                .iter()
+                .find(|vt| vt.win_vtable_rva == *a)
+                .map(|vt| format!(" | linux(vtable): {} ({} slots, {} votes)", vt.class_name, vt.slots.len(), vt.votes))
         });
         let sym_suffix = sym_note.as_deref().unwrap_or("");
         match index.get(a) {

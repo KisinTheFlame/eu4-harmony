@@ -25,6 +25,7 @@ pub struct ElfFunction {
     pub method_name: String,
     pub display_name: String,
     pub src_file: String,
+    pub is_ctor: bool,
     pub is_dtor: bool,
 }
 
@@ -73,8 +74,14 @@ pub fn read_elf_image_bounds(path: &Path) -> Result<(u64, u64)> {
     if phentsize < 56 || phnum == 0 {
         return Err(format!("{} has no ELF64 program headers", path.display()));
     }
+    let total_bytes = phentsize.checked_mul(phnum).ok_or_else(|| format!("{} program header table overflows", path.display()))?;
+    const MAX_PHDR_BYTES: usize = 16 * 1024 * 1024;
+    let file_len = file.metadata().map_err(|e| format!("cannot stat {}: {e}", path.display()))?.len();
+    if total_bytes > MAX_PHDR_BYTES || phoff.checked_add(total_bytes as u64).is_none_or(|end| end > file_len) {
+        return Err(format!("{} has out-of-bounds ELF64 program headers", path.display()));
+    }
     file.seek(SeekFrom::Start(phoff)).map_err(|e| format!("cannot seek {}: {e}", path.display()))?;
-    let mut phbuf = vec![0u8; phentsize * phnum];
+    let mut phbuf = vec![0u8; total_bytes];
     file.read_exact(&mut phbuf).map_err(|e| format!("cannot read ELF program headers of {}: {e}", path.display()))?;
 
     let mut min_va = u64::MAX;
@@ -190,6 +197,7 @@ impl ElfImage {
                     method_name: parsed.method_name,
                     display_name: parsed.display_name,
                     src_file,
+                    is_ctor: parsed.is_ctor,
                     is_dtor: parsed.is_dtor,
                 });
             } else if st_type == STT_OBJECT && st_size >= 24 && mangled.starts_with("_ZTV") {
@@ -292,53 +300,75 @@ pub struct ParsedSymbol {
     pub class_name: String,
     pub method_name: String,
     pub display_name: String,
+    pub is_ctor: bool,
     pub is_dtor: bool,
 }
 
+const MAX_DEMANGLE_DEPTH: usize = 64;
+
 /// Parses an Itanium C++ mangled symbol into readable `(class, method, display)`.
 pub fn parse_itanium_symbol(mangled: &str) -> ParsedSymbol {
+    parse_itanium_symbol_inner(mangled, 0)
+}
+
+fn parse_itanium_symbol_inner(mangled: &str, depth: usize) -> ParsedSymbol {
+    if depth >= MAX_DEMANGLE_DEPTH {
+        return ParsedSymbol { class_name: String::new(), method_name: mangled.to_string(), display_name: mangled.to_string(), is_ctor: false, is_dtor: false };
+    }
     if let Some(rest) = mangled.strip_prefix("_ZThn") {
         // Non-virtual thunk: `_ZThn<offset>_N...`
         if let Some((_, inner)) = rest.split_once('_') {
-            let mut p = parse_itanium_symbol(&format!("_Z{inner}"));
+            let mut p = parse_itanium_symbol_inner(&format!("_Z{inner}"), depth + 1);
             p.display_name = format!("[thunk] {}", p.display_name);
             return p;
         }
     }
     if let Some(cls) = parse_ztv_class(mangled) {
-        return ParsedSymbol { class_name: cls.clone(), method_name: String::from("vtable"), display_name: format!("vtable for {cls}"), is_dtor: false };
+        return ParsedSymbol {
+            class_name: cls.clone(),
+            method_name: String::from("vtable"),
+            display_name: format!("vtable for {cls}"),
+            is_ctor: false,
+            is_dtor: false,
+        };
     }
     if let Some(rest) = mangled.strip_prefix("_ZN").or_else(|| mangled.strip_prefix("_ZNK")) {
         let is_const = mangled.starts_with("_ZNK");
-        if let Some((parts, is_dtor, tail)) = parse_nested_name(rest) {
+        if let Some((parts, is_ctor, is_dtor, tail)) = parse_nested_name(rest) {
             if parts.len() >= 2 {
                 let class_name = parts[..parts.len() - 1].join("::");
                 let method_name = parts[parts.len() - 1].clone();
                 let params = decode_param_list(tail);
                 let suffix = if is_const { " const" } else { "" };
                 let display_name = format!("{class_name}::{method_name}({params}){suffix}");
-                return ParsedSymbol { class_name, method_name, display_name, is_dtor };
+                return ParsedSymbol { class_name, method_name, display_name, is_ctor, is_dtor };
             }
             if let Some(only) = parts.first() {
                 let params = decode_param_list(tail);
-                return ParsedSymbol { class_name: String::new(), method_name: only.clone(), display_name: format!("{only}({params})"), is_dtor };
+                return ParsedSymbol { class_name: String::new(), method_name: only.clone(), display_name: format!("{only}({params})"), is_ctor, is_dtor };
             }
         }
     }
     if let Some(rest) = mangled.strip_prefix("_ZL").or_else(|| mangled.strip_prefix("_Z")) {
         if let Some((name, tail)) = read_length_prefixed(rest) {
             let params = decode_param_list(tail);
-            return ParsedSymbol { class_name: String::new(), method_name: name.to_string(), display_name: format!("{name}({params})"), is_dtor: false };
+            return ParsedSymbol {
+                class_name: String::new(),
+                method_name: name.to_string(),
+                display_name: format!("{name}({params})"),
+                is_ctor: false,
+                is_dtor: false,
+            };
         }
     }
-    ParsedSymbol { class_name: String::new(), method_name: mangled.to_string(), display_name: mangled.to_string(), is_dtor: false }
+    ParsedSymbol { class_name: String::new(), method_name: mangled.to_string(), display_name: mangled.to_string(), is_ctor: false, is_dtor: false }
 }
 
 /// Parses `_ZTV8CCountry` or `_ZTVN3ns14CBarE` into its qualified class name.
 pub fn parse_ztv_class(mangled: &str) -> Option<String> {
     let rest = mangled.strip_prefix("_ZTV")?;
     if let Some(nested) = rest.strip_prefix('N') {
-        let (parts, _, _) = parse_nested_name(nested)?;
+        let (parts, _, _, _) = parse_nested_name(nested)?;
         return (!parts.is_empty()).then(|| parts.join("::"));
     }
     let (name, tail) = read_length_prefixed(rest)?;
@@ -350,16 +380,17 @@ pub fn parse_ztv_class(mangled: &str) -> Option<String> {
     }
 }
 
-fn parse_nested_name(mut s: &str) -> Option<(Vec<String>, bool, &str)> {
+fn parse_nested_name(mut s: &str) -> Option<(Vec<String>, bool, bool, &str)> {
     // Optional qualifiers `L` / `K` / `V` / `r` before nested components.
     while let Some(next) = s.strip_prefix('L').or_else(|| s.strip_prefix('K')).or_else(|| s.strip_prefix('V')).or_else(|| s.strip_prefix('r')) {
         s = next;
     }
     let mut parts: Vec<String> = Vec::new();
+    let mut is_ctor = false;
     let mut is_dtor = false;
     while !s.is_empty() {
         if let Some(tail) = s.strip_prefix('E') {
-            return (!parts.is_empty()).then_some((parts, is_dtor, tail));
+            return (!parts.is_empty()).then_some((parts, is_ctor, is_dtor, tail));
         }
         if let Some(after) = s.strip_prefix("St") {
             parts.push(String::from("std"));
@@ -380,11 +411,12 @@ fn parse_nested_name(mut s: &str) -> Option<(Vec<String>, bool, &str)> {
             }
             continue;
         }
-        if s.len() >= 2 {
+        if s.len() >= 2 && s.is_char_boundary(2) {
             let tag = &s[..2];
             if matches!(tag, "C1" | "C2" | "C3") {
                 let ctor = parts.last().cloned().unwrap_or_else(|| String::from("ctor"));
                 parts.push(ctor);
+                is_ctor = true;
                 s = &s[2..];
                 continue;
             }
@@ -417,7 +449,7 @@ fn read_length_prefixed(s: &str) -> Option<(&str, &str)> {
     }
     let len: usize = s[..digits].parse().ok()?;
     let rest = &s[digits..];
-    if rest.len() < len {
+    if rest.len() < len || !rest.is_char_boundary(len) {
         return None;
     }
     Some((&rest[..len], &rest[len..]))
@@ -432,15 +464,47 @@ fn skip_template_args(s: &str) -> Option<&str> {
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
-            b'I' | b'N' | b'L' => {
+            b'I' | b'N' => {
                 depth += 1;
                 i += 1;
+            }
+            b'L' => {
+                // Non-type literal template argument `L<type>[n]<digits>E` (skip until matching `E`).
+                i += 1;
+                let mut lit_depth = 1usize;
+                while i < bytes.len() && lit_depth > 0 {
+                    match bytes[i] {
+                        b'I' | b'N' | b'L' => lit_depth += 1,
+                        b'E' => lit_depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                if lit_depth != 0 {
+                    return None;
+                }
+            }
+            b'S' | b'T' => {
+                // Substitution (`S_`, `S<base36>_`, `St`/`Ss`/`Sa`...) or template param (`T_`, `T<seq>_`).
+                if i + 1 < bytes.len() && matches!(bytes[i + 1], b't' | b'a' | b'b' | b's' | b'i' | b'o' | b'd') && bytes[i] == b'S' {
+                    i += 2;
+                } else {
+                    let mut j = i + 1;
+                    while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j].is_ascii_uppercase()) {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b'_' {
+                        i = j + 1;
+                    } else {
+                        i += 1;
+                    }
+                }
             }
             b'E' => {
                 depth = depth.saturating_sub(1);
                 i += 1;
                 if depth == 0 {
-                    return Some(&s[i..]);
+                    return s.is_char_boundary(i).then_some(&s[i..]);
                 }
             }
             b'0'..=b'9' => {
@@ -450,7 +514,7 @@ fn skip_template_args(s: &str) -> Option<&str> {
                 }
                 let n: usize = s[start..i].parse().ok()?;
                 i = i.checked_add(n)?;
-                if i > bytes.len() {
+                if i > bytes.len() || !s.is_char_boundary(i) {
                     return None;
                 }
             }
@@ -511,26 +575,39 @@ fn decode_param_list(mut s: &str) -> String {
 }
 
 fn decode_one_type(s: &str) -> (String, &str) {
+    decode_one_type_inner(s, 0)
+}
+
+fn decode_one_type_inner(s: &str, depth: usize) -> (String, &str) {
+    if depth >= MAX_DEMANGLE_DEPTH {
+        return (String::from("..."), s);
+    }
     if let Some(rest) = s.strip_prefix('P') {
-        let (inner, rem) = decode_one_type(rest);
+        let (inner, rem) = decode_one_type_inner(rest, depth + 1);
         return (format!("{inner}*"), rem);
     }
     if let Some(rest) = s.strip_prefix('R') {
-        let (inner, rem) = decode_one_type(rest);
+        let (inner, rem) = decode_one_type_inner(rest, depth + 1);
         return (format!("{inner}&"), rem);
     }
     if let Some(rest) = s.strip_prefix('K') {
-        let (inner, rem) = decode_one_type(rest);
+        let (inner, rem) = decode_one_type_inner(rest, depth + 1);
         return (format!("const {inner}"), rem);
     }
     if let Some(rest) = s.strip_prefix('S') {
+        if let Some(after) = rest.strip_prefix("s") {
+            return (String::from("std::string"), after);
+        }
+        if let Some(after) = rest.strip_prefix("t") {
+            let (inner, rem) = decode_one_type_inner(after, depth + 1);
+            return (format!("std::{inner}"), rem);
+        }
         if let Some(after) = rest.strip_prefix('_') {
             return (String::from("T"), after);
         }
-        if let Some(pos) = rest.find('_') {
-            if pos <= 4 {
-                return (String::from("T"), &rest[pos + 1..]);
-            }
+        let seq_len = rest.bytes().take_while(|b| b.is_ascii_digit() || b.is_ascii_uppercase()).count();
+        if seq_len > 0 && rest.as_bytes().get(seq_len) == Some(&b'_') {
+            return (String::from("T"), &rest[seq_len + 1..]);
         }
     }
     if let Some((name, rem)) = read_length_prefixed(s) {
@@ -542,7 +619,7 @@ fn decode_one_type(s: &str) -> (String, &str) {
         return (name.to_string(), rem);
     }
     if let Some(nested) = s.strip_prefix('N') {
-        if let Some((parts, _, rem)) = parse_nested_name(nested) {
+        if let Some((parts, _, _, rem)) = parse_nested_name(nested) {
             return (parts.join("::"), rem);
         }
     }
@@ -627,5 +704,32 @@ mod tests {
         assert!(f.display_name.starts_with("GetProvinceToDevelopInCountry(const CCountry&"));
 
         assert_eq!(parse_ztv_class("_ZTV8CCountry").as_deref(), Some("CCountry"));
+    }
+
+    #[test]
+    fn handles_ctors_std_substitutions_template_literals_and_malformed_inputs() {
+        let ctor = parse_itanium_symbol("_ZN8CCountryC1Ev");
+        assert_eq!(ctor.class_name, "CCountry");
+        assert_eq!(ctor.method_name, "CCountry");
+        assert!(ctor.is_ctor);
+        assert!(!ctor.is_dtor);
+
+        let std_str = parse_itanium_symbol("_ZN4CGui10LoadStringERKSsSt6vectorIiSaIiEE");
+        assert_eq!(std_str.class_name, "CGui");
+        assert_eq!(std_str.method_name, "LoadString");
+        assert!(std_str.display_name.contains("const std::string&"), "{}", std_str.display_name);
+        assert!(std_str.display_name.contains("std::vector<...>"), "{}", std_str.display_name);
+
+        let tmpl = parse_itanium_symbol("_ZN5ArrayIiLi42EE3GetEv");
+        assert_eq!(tmpl.class_name, "Array<...>");
+        assert_eq!(tmpl.method_name, "Get");
+
+        // Deeply nested pointer chains and non-ASCII UTF-8 must never panic or overflow.
+        let deep = format!("_Z1f{}i", "P".repeat(256));
+        let parsed_deep = parse_itanium_symbol(&deep);
+        assert_eq!(parsed_deep.method_name, "f");
+
+        let utf8 = parse_itanium_symbol("_ZN3\u{4e2d}1aEv");
+        assert!(!utf8.display_name.is_empty());
     }
 }

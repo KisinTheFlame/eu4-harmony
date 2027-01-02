@@ -8,7 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Current on-disk cache schema version.
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
+/// Maximum decompressed cache payload accepted from disk (256 MiB).
+const MAX_CACHE_DECOMPRESSED_BYTES: usize = 256 * 1024 * 1024;
 /// Official Steam 1.37.5 Linux `eu4` depot manifest (`depot 236854`).
 pub const EXPECTED_LINUX_MANIFEST: &str = "3592972945336766005";
 /// SHA-256 of the official Steam 1.37.5 Linux `eu4` binary from `depot 236854`.
@@ -129,34 +131,35 @@ impl SymbolStore {
 }
 
 /// Resolves the optional official 1.37.5 Linux `eu4` binary path:
-/// 1. `EU4_LINUX_BINARY` environment variable
-/// 2. `linux_binary` in `%LOCALAPPDATA%\eu4-harmony-dev\ghidra.toml`
+/// 1. `EU4_LINUX_BINARY` environment variable (errors if explicitly set to a missing path)
+/// 2. `linux_binary` in `%LOCALAPPDATA%\eu4-harmony-dev\ghidra.toml` (errors if explicitly set to a missing path)
 /// 3. `<steam_library>\steamapps\content\app_236850\depot_236854\eu4`
-pub fn discover_linux_binary(dev_dir: &Path) -> Option<PathBuf> {
+pub fn discover_linux_binary(dev_dir: &Path) -> Result<Option<PathBuf>> {
     if let Ok(env) = std::env::var("EU4_LINUX_BINARY") {
         let trimmed = env.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
             if p.is_file() {
-                return Some(p);
+                return Ok(Some(p));
             }
+            return Err(format!("EU4_LINUX_BINARY points to missing file: {}", p.display()));
         }
     }
     let cfg_path = ghidra_cfg::config_path(dev_dir);
-    if let Ok(cfg) = ghidra_cfg::load_ghidra_toml(&cfg_path) {
-        if let Some(p) = cfg.linux_binary {
-            if p.is_file() {
-                return Some(p);
-            }
+    let cfg = ghidra_cfg::load_ghidra_toml(&cfg_path)?;
+    if let Some(p) = cfg.linux_binary {
+        if p.is_file() {
+            return Ok(Some(p));
         }
+        return Err(format!("linux_binary in {} points to missing file: {}", cfg_path.display(), p.display()));
     }
     for lib in eu4_harmony_folders::steam_libraries() {
         let candidate = lib.join("steamapps").join("content").join("app_236850").join("depot_236854").join("eu4");
         if candidate.is_file() {
-            return Some(candidate);
+            return Ok(Some(candidate));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Human-readable setup guide printed when a user explicitly invokes `sym` or
@@ -178,7 +181,7 @@ pub fn missing_linux_binary_guide(dev_dir: &Path) -> String {
 pub fn cache_path(dev_dir: &Path, win_sha256: &str, lin_sha256: &str) -> PathBuf {
     let w = &win_sha256[..16.min(win_sha256.len())];
     let l = &lin_sha256[..16.min(lin_sha256.len())];
-    dev_dir.join("symbols").join(format!("align-v{CACHE_VERSION}-{w}-{l}.json.z"))
+    dev_dir.join("symbols").join("linux-align").join(format!("align-v{CACHE_VERSION}-{w}-{l}.json.z"))
 }
 
 pub fn load_or_build(dev_dir: &Path, win_path: &Path, lin_path: &Path, force_rebuild: bool) -> Result<(SymbolStore, PathBuf, bool)> {
@@ -210,26 +213,15 @@ pub fn load_or_build(dev_dir: &Path, win_path: &Path, lin_path: &Path, force_reb
 
 fn read_compressed_cache(path: &Path) -> Result<AlignmentCache> {
     let compressed = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let json = miniz_oxide::inflate::decompress_to_vec(&compressed).map_err(|e| format!("cannot decompress {}: {e:?}", path.display()))?;
+    let json = miniz_oxide::inflate::decompress_to_vec_with_limit(&compressed, MAX_CACHE_DECOMPRESSED_BYTES)
+        .map_err(|e| format!("cannot decompress {}: {e:?}", path.display()))?;
     serde_json::from_slice(&json).map_err(|e| format!("cannot parse {}: {e}", path.display()))
 }
 
 fn write_compressed_cache(path: &Path, cache: &AlignmentCache) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
     let json = serde_json::to_vec(cache).map_err(|e| format!("cannot serialize symbol cache: {e}"))?;
     let compressed = miniz_oxide::deflate::compress_to_vec(&json, 4);
-    let tmp = path.with_file_name(format!("align.{}.tmp", std::process::id()));
-    if let Err(e) = fs::write(&tmp, compressed) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("cannot write {}: {e}", tmp.display()));
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("cannot move {} to {}: {e}", tmp.display(), path.display()));
-    }
-    Ok(())
+    ghidra_cfg::atomic_write_bytes(path, &compressed)
 }
 
 #[cfg(test)]

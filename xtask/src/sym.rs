@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 /// 1.37.5 Linux `eu4` binary are available locally; returns `Ok(None)` silently
 /// when the optional Linux companion is not installed.
 pub fn load_optional(dev_dir: &Path, game_dir: Option<&Path>) -> Option<SymbolStore> {
-    let lin_path = cache::discover_linux_binary(dev_dir)?;
+    let lin_path = cache::discover_linux_binary(dev_dir).ok()??;
     let dir = eu4_harmony_folders::game_dir(game_dir).ok()?;
     let win_path = dir.join("eu4.exe");
     if !win_path.is_file() {
@@ -25,17 +25,35 @@ pub fn load_optional(dev_dir: &Path, game_dir: Option<&Path>) -> Option<SymbolSt
     cache::load_or_build(dev_dir, &win_path, &lin_path, false).ok().map(|(store, _, _)| store)
 }
 
-/// Resolves a Linux target specification (hex VA or symbol name substring) into
-/// a Linux VA for `cargo xtask decompile --linux`.
-pub fn resolve_linux_target(dev_dir: &Path, game_dir: Option<&Path>, raw: &str) -> Result<u64> {
-    let trimmed = raw.trim();
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-        if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return u64::from_str_radix(hex, 16).map_err(|_| format!("invalid Linux VA {raw:?}"));
+/// Resolves one or more Linux target specifications (hex VAs or symbol names)
+/// into Linux VAs for `cargo xtask decompile --linux`, loading the symbol cache
+/// at most once across the entire batch.
+pub fn resolve_linux_targets(dev_dir: &Path, game_dir: Option<&Path>, raws: &[String]) -> Result<Vec<u64>> {
+    let mut store_opt: Option<SymbolStore> = None;
+    let mut out = Vec::with_capacity(raws.len());
+    for raw in raws {
+        let trimmed = raw.trim();
+        if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+            if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                out.push(u64::from_str_radix(hex, 16).map_err(|_| format!("invalid Linux VA {raw:?}"))?);
+                continue;
+            }
         }
+        let store = match &store_opt {
+            Some(s) => s,
+            None => {
+                let (loaded, _, _, _) = load_required(dev_dir, game_dir, false)?;
+                store_opt.insert(loaded)
+            }
+        };
+        out.push(resolve_linux_symbol_in_store(store, raw)?);
     }
-    let (store, _, _, _) = load_required(dev_dir, game_dir, false)?;
-    // Exact mangled or exact `Class::Method` match first.
+    Ok(out)
+}
+
+fn resolve_linux_symbol_in_store(store: &SymbolStore, raw: &str) -> Result<u64> {
+    let trimmed = raw.trim();
+    // Exact mangled, full display signature, exact `Class::Method`, or free function first.
     let exact: Vec<&cache::LinuxSymbolEntry> = store
         .cache
         .linux_symbols
@@ -44,16 +62,17 @@ pub fn resolve_linux_target(dev_dir: &Path, game_dir: Option<&Path>, raw: &str) 
             s.mangled == trimmed
                 || s.display_name.eq_ignore_ascii_case(trimmed)
                 || (!s.class_name.is_empty() && format!("{}::{}", s.class_name, s.method_name).eq_ignore_ascii_case(trimmed))
-                || s.method_name.eq_ignore_ascii_case(trimmed)
+                || (s.class_name.is_empty() && s.method_name.eq_ignore_ascii_case(trimmed))
         })
         .collect();
-    if exact.len() == 1 {
-        return Ok(exact[0].va);
+    let candidates = if !exact.is_empty() { exact } else { store.cache.linux_symbols.iter().filter(|s| s.method_name.eq_ignore_ascii_case(trimmed)).collect() };
+    if candidates.len() == 1 {
+        return Ok(candidates[0].va);
     }
-    if exact.len() > 1 {
+    if candidates.len() > 1 {
         let mut msg = format!("multiple Linux symbols match {raw:?} (pass an exact 0xVA or mangled name):\n");
-        for sym in exact.iter().take(15) {
-            msg.push_str(&format!("  {:#x}  {}\n", sym.va, sym.display_name));
+        for sym in candidates.iter().take(15) {
+            msg.push_str(&format!("  {:#x}  {}  ({})\n", sym.va, sym.display_name, sym.mangled));
         }
         return Err(msg.trim_end().to_string());
     }
@@ -61,7 +80,7 @@ pub fn resolve_linux_target(dev_dir: &Path, game_dir: Option<&Path>, raw: &str) 
 }
 
 fn load_required(dev_dir: &Path, game_dir: Option<&Path>, force_rebuild: bool) -> Result<(SymbolStore, PathBuf, PathBuf, bool)> {
-    let lin_path = cache::discover_linux_binary(dev_dir).ok_or_else(|| cache::missing_linux_binary_guide(dev_dir))?;
+    let lin_path = cache::discover_linux_binary(dev_dir)?.ok_or_else(|| cache::missing_linux_binary_guide(dev_dir))?;
     let dir = eu4_harmony_folders::game_dir(game_dir)?;
     let win_path = dir.join("eu4.exe");
     if !win_path.is_file() {
@@ -79,14 +98,39 @@ pub fn run(raw: &[String]) -> Result<()> {
     let (game_dir, limit, win_only, args) = parse_common_flags(rest)?;
 
     match sub.as_str() {
-        "status" => cmd_status(&dev_dir, game_dir.as_deref()),
-        "rebuild" => cmd_rebuild(&dev_dir, game_dir.as_deref()),
+        "status" => {
+            if !args.is_empty() || win_only {
+                return Err(format!("unexpected arguments to `sym status`\n{}", usage()));
+            }
+            cmd_status(&dev_dir, game_dir.as_deref())
+        }
+        "rebuild" => {
+            if !args.is_empty() || win_only {
+                return Err(format!("unexpected arguments to `sym rebuild`\n{}", usage()));
+            }
+            cmd_rebuild(&dev_dir, game_dir.as_deref())
+        }
         "find" => cmd_find(&dev_dir, game_dir.as_deref(), &args, limit, win_only),
         "class" => cmd_class(&dev_dir, game_dir.as_deref(), &args, limit, win_only),
         "file" => cmd_file(&dev_dir, game_dir.as_deref(), &args, limit, win_only),
-        "vtable" => cmd_vtable(&dev_dir, game_dir.as_deref(), &args, limit),
-        "getters" => cmd_getters(&dev_dir, game_dir.as_deref(), &args, limit),
-        "win" => cmd_win(&dev_dir, game_dir.as_deref(), &args),
+        "vtable" => {
+            if win_only {
+                return Err("--win-only is not valid for `sym vtable`".into());
+            }
+            cmd_vtable(&dev_dir, game_dir.as_deref(), &args, limit)
+        }
+        "getters" => {
+            if win_only || args.len() > 1 {
+                return Err(format!("invalid arguments to `sym getters`\n{}", usage()));
+            }
+            cmd_getters(&dev_dir, game_dir.as_deref(), &args, limit)
+        }
+        "win" => {
+            if win_only {
+                return Err("--win-only is not valid for `sym win`".into());
+            }
+            cmd_win(&dev_dir, game_dir.as_deref(), &args)
+        }
         other => Err(format!("unknown sym subcommand {other:?}\n{}", usage())),
     }
 }
@@ -138,7 +182,7 @@ fn parse_common_flags(raw: &[String]) -> Result<(Option<PathBuf>, usize, bool, V
 }
 
 fn cmd_status(dev_dir: &Path, game_dir: Option<&Path>) -> Result<()> {
-    let Some(lin_path) = cache::discover_linux_binary(dev_dir) else {
+    let Some(lin_path) = cache::discover_linux_binary(dev_dir)? else {
         println!("{}", cache::missing_linux_binary_guide(dev_dir));
         return Ok(());
     };
@@ -254,7 +298,11 @@ fn cmd_file(dev_dir: &Path, game_dir: Option<&Path>, args: &[String], limit: usi
 fn cmd_vtable(dev_dir: &Path, game_dir: Option<&Path>, args: &[String], limit: usize) -> Result<()> {
     let [query] = args else { return Err("sym vtable needs a class name or 0xWinVtableRva".into()) };
     let (store, _, _, _) = load_required(dev_dir, game_dir, false)?;
-    let rva_opt = query.strip_prefix("0x").or_else(|| query.strip_prefix("0X")).and_then(|h| u64::from_str_radix(h, 16).ok());
+    let rva_opt = if let Some(hex) = query.strip_prefix("0x").or_else(|| query.strip_prefix("0X")) {
+        Some(u64::from_str_radix(hex, 16).map_err(|_| format!("invalid vtable RVA {query:?}"))?)
+    } else {
+        None
+    };
     let q = query.to_ascii_lowercase();
     let matched: Vec<&cache::AlignedVtable> =
         store.cache.vtables.iter().filter(|vt| rva_opt.map_or_else(|| vt.class_name.to_ascii_lowercase().contains(&q), |r| vt.win_vtable_rva == r)).collect();
@@ -272,8 +320,8 @@ fn cmd_vtable(dev_dir: &Path, game_dir: Option<&Path>, args: &[String], limit: u
             vt.votes
         );
         for (slot, &(wrva, lidx)) in vt.slots.iter().enumerate() {
-            let sym = &store.cache.linux_symbols[lidx];
-            println!("  +{:#04x} [{:2}]  win {:#09x}  {}", slot * 8, slot, wrva, sym.display_name);
+            let display = store.cache.linux_symbols.get(lidx).map_or("<out-of-range>", |s| s.display_name.as_str());
+            println!("  +{:#04x} [{:2}]  win {:#09x}  {display}", slot * 8, slot, wrva);
         }
     }
     if matched.len() > limit.min(10) {

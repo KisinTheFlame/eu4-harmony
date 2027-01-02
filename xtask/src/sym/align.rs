@@ -25,10 +25,19 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
     let mut win_to_lin: HashMap<usize, (usize, Confidence, String)> = HashMap::new();
     let mut lin_to_win: HashMap<usize, usize> = HashMap::new();
 
-    // Pass 1a: unique ASCII string 1:1 anchor.
+    // Pass 1a: unique ASCII string 1:1 anchor (conflict-free & deterministic).
+    let mut w_cands: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    let mut l_cands: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for (s, &widx) in &win_unique_str {
         if let Some(&lidx) = lin_unique_str.get(s) {
-            if !win_to_lin.contains_key(&widx) && !lin_to_win.contains_key(&lidx) {
+            w_cands.entry(widx).or_default().insert(lidx);
+            l_cands.entry(lidx).or_default().insert(widx);
+        }
+    }
+    for (widx, lset) in w_cands {
+        if lset.len() == 1 {
+            let lidx = *lset.iter().next().unwrap();
+            if l_cands.get(&lidx).is_some_and(|wset| wset.len() == 1) {
                 win_to_lin.insert(widx, (lidx, Confidence::High, String::from("ustr")));
                 lin_to_win.insert(lidx, widx);
             }
@@ -36,13 +45,13 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
     }
 
     // Pass 1b: exact multi-string set fingerprint (>= 2 strings unique to 1 func on each side).
-    let mut w_sig: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
+    let mut w_sig: BTreeMap<Vec<String>, Vec<usize>> = BTreeMap::new();
     for (&widx, set) in &win_func_strs {
         if !win_to_lin.contains_key(&widx) && set.len() >= 2 {
             w_sig.entry(set.iter().cloned().collect()).or_default().push(widx);
         }
     }
-    let mut l_sig: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
+    let mut l_sig: BTreeMap<Vec<String>, Vec<usize>> = BTreeMap::new();
     for (&lidx, set) in &lin_func_strs {
         if !lin_to_win.contains_key(&lidx) && set.len() >= 2 {
             l_sig.entry(set.iter().cloned().collect()).or_default().push(lidx);
@@ -62,11 +71,13 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
         }
     }
 
-    // Build reverse function -> (vtable_idx, slot_idx) indices.
+    // Build reverse function -> (vtable_idx, slot_idx) indices and slot sharing counts.
     let mut win_fn_to_vts: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    let mut win_slot_freq: HashMap<usize, usize> = HashMap::new();
     for (vi, vt) in win.vtables.iter().enumerate() {
         for (si, &widx) in vt.slots.iter().enumerate() {
             win_fn_to_vts.entry(widx).or_default().push((vi, si));
+            *win_slot_freq.entry(widx).or_insert(0) += 1;
         }
     }
     let mut lin_fn_to_vts: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
@@ -76,10 +87,13 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
         }
     }
 
-    // Pass 2: Iterative vtable slot anchor unlocking.
+    // Pass 2: Iterative vtable slot anchor unlocking with conflict rejection and
+    // strict mutual unique-winner filtering (prevents base-class slot ties and
+    // weak 1-vote misalignments).
     let mut matched_vtables: Vec<(usize, usize, usize)> = Vec::new();
     let mut used_wvt: HashSet<usize> = HashSet::new();
     let mut used_lvt: HashSet<usize> = HashSet::new();
+    const MAX_ICF_SLOT_FREQ: usize = 16;
     for _round in 0..3 {
         let mut vt_votes: HashMap<(usize, usize), usize> = HashMap::new();
         for (&widx, &(lidx, conf, _)) in &win_to_lin {
@@ -102,27 +116,69 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
                 }
             }
         }
-        let mut ranked: Vec<((usize, usize), usize)> = vt_votes.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        // Discard any (wvi, lvi) pair with conflicting High slot anchors.
+        let mut by_w: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+        let mut by_l: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+        for ((wvi, lvi), votes) in vt_votes {
+            if votes < 2 {
+                continue;
+            }
+            let has_conflict = win.vtables[wvi].slots.iter().zip(&lin.vtables[lvi].norm_slots).any(|(&ws, &ls)| {
+                let w_conflict = win_to_lin.get(&ws).is_some_and(|&(mapped_l, c, _)| c == Confidence::High && mapped_l != ls);
+                let l_conflict =
+                    lin_to_win.get(&ls).is_some_and(|&mapped_w| mapped_w != ws && win_to_lin.get(&mapped_w).is_some_and(|&(_, c, _)| c == Confidence::High));
+                w_conflict || l_conflict
+            });
+            if has_conflict {
+                continue;
+            }
+            by_w.entry(wvi).or_default().push((lvi, votes));
+            by_l.entry(lvi).or_default().push((wvi, votes));
+        }
+
+        let unique_top = |list: &mut Vec<(usize, usize)>| -> Option<(usize, usize)> {
+            list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            match list.as_slice() {
+                [(best, score)] => Some((*best, *score)),
+                [(best, score), (_, second), ..] if *score > *second => Some((*best, *score)),
+                _ => None,
+            }
+        };
+
+        let mut best_for_w: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+        for (wvi, mut list) in by_w {
+            if let Some(top) = unique_top(&mut list) {
+                best_for_w.insert(wvi, top);
+            }
+        }
+        let mut best_for_l: HashMap<usize, usize> = HashMap::new();
+        for (lvi, mut list) in by_l {
+            if let Some((best_w, _)) = unique_top(&mut list) {
+                best_for_l.insert(lvi, best_w);
+            }
+        }
 
         let mut added_vt = 0usize;
-        for ((wvi, lvi), votes) in ranked {
+        for (wvi, (lvi, votes)) in best_for_w {
             if used_wvt.contains(&wvi) || used_lvt.contains(&lvi) {
                 continue;
             }
-            let len = win.vtables[wvi].slots.len();
-            if votes >= 2 || (votes == 1 && len <= 40) {
-                used_wvt.insert(wvi);
-                used_lvt.insert(lvi);
-                matched_vtables.push((wvi, lvi, votes));
-                added_vt += 1;
-                let slot_conf = if votes >= 2 { Confidence::High } else { Confidence::Medium };
-                let src = format!("vtable(v={votes})");
-                for (&wslot, &lslot) in win.vtables[wvi].slots.iter().zip(&lin.vtables[lvi].norm_slots) {
-                    if !win_to_lin.contains_key(&wslot) && !lin_to_win.contains_key(&lslot) {
-                        win_to_lin.insert(wslot, (lslot, slot_conf, src.clone()));
-                        lin_to_win.insert(lslot, wslot);
-                    }
+            if best_for_l.get(&lvi) != Some(&wvi) {
+                continue;
+            }
+            used_wvt.insert(wvi);
+            used_lvt.insert(lvi);
+            matched_vtables.push((wvi, lvi, votes));
+            added_vt += 1;
+            let src = format!("vtable(v={votes})");
+            for (&wslot, &lslot) in win.vtables[wvi].slots.iter().zip(&lin.vtables[lvi].norm_slots) {
+                if win_slot_freq.get(&wslot).copied().unwrap_or(0) > MAX_ICF_SLOT_FREQ {
+                    continue;
+                }
+                if !win_to_lin.contains_key(&wslot) && !lin_to_win.contains_key(&lslot) {
+                    win_to_lin.insert(wslot, (lslot, Confidence::High, src.clone()));
+                    lin_to_win.insert(lslot, wslot);
                 }
             }
         }
@@ -133,7 +189,8 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
 
     // Pass 3: Constructor vtable-write anchor.
     // If exactly one unmatched Windows function writes a matched vtable RVA via RIP-relative LEA,
-    // and Linux has a unique constructor (`class == method`) referencing that vtable, pair them.
+    // and Linux has a unique constructor (`is_ctor && class_name == vtable.class_name`) referencing
+    // that vtable, pair them.
     let win_vt_writers = collect_win_vtable_writers(&win);
     let lin_vt_writers = collect_lin_vtable_writers(&lin);
     for &(wvi, lvi, _) in &matched_vtables {
@@ -146,7 +203,7 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
             .filter(|l| {
                 !lin_to_win.contains_key(l) && {
                     let f = &lin.functions[*l];
-                    !f.is_dtor && f.class_name == lin.vtables[lvi].class_name && f.method_name == f.class_name
+                    f.is_ctor && f.class_name == lin.vtables[lvi].class_name
                 }
             })
             .collect();
@@ -157,47 +214,67 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
         }
     }
 
-    // Pass 4: Conservative direct callgraph propagation with size-ratio sanity checks.
+    // Pass 4: Conservative direct callgraph propagation driven by High anchors,
+    // with size-ratio checks and mutual uniqueness filtering.
     let (w_callees, w_callers) = build_win_callgraph(&win);
     let (l_callees, l_callers) = build_lin_callgraph(&lin);
     for round in 1..=5 {
-        let mut votes: HashMap<(usize, usize), usize> = HashMap::new();
-        for (&widx, &(lidx, _, _)) in &win_to_lin {
+        let mut high_votes: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut total_votes: HashMap<(usize, usize), usize> = HashMap::new();
+        for (&widx, &(lidx, conf, _)) in &win_to_lin {
+            let is_high = conf == Confidence::High;
             let wu: Vec<usize> = w_callees[widx].iter().copied().filter(|c| !win_to_lin.contains_key(c)).collect();
             let lu: Vec<usize> = l_callees[lidx].iter().copied().filter(|c| !lin_to_win.contains_key(c)).collect();
             if wu.len() == 1 && lu.len() == 1 && size_compatible(win.funcs[wu[0]].size(), lin.functions[lu[0]].size) {
-                *votes.entry((wu[0], lu[0])).or_insert(0) += 2;
+                *total_votes.entry((wu[0], lu[0])).or_insert(0) += 2;
+                if is_high {
+                    *high_votes.entry((wu[0], lu[0])).or_insert(0) += 2;
+                }
             }
             let wcu: Vec<usize> = w_callers[widx].iter().copied().filter(|c| !win_to_lin.contains_key(c)).collect();
             let lcu: Vec<usize> = l_callers[lidx].iter().copied().filter(|c| !lin_to_win.contains_key(c)).collect();
             if wcu.len() == 1 && lcu.len() == 1 && size_compatible(win.funcs[wcu[0]].size(), lin.functions[lcu[0]].size) {
-                *votes.entry((wcu[0], lcu[0])).or_insert(0) += 2;
+                *total_votes.entry((wcu[0], lcu[0])).or_insert(0) += 2;
+                if is_high {
+                    *high_votes.entry((wcu[0], lcu[0])).or_insert(0) += 2;
+                }
             }
         }
-        let mut nbr_votes: HashMap<usize, HashMap<usize, usize>> = HashMap::new();
-        for (&widx, &(lidx, _, _)) in &win_to_lin {
+        let mut nbr_w_to_l: HashMap<usize, HashMap<usize, usize>> = HashMap::new();
+        let mut nbr_l_to_w: HashMap<usize, HashMap<usize, usize>> = HashMap::new();
+        for (&widx, &(lidx, conf, _)) in &win_to_lin {
+            if conf != Confidence::High {
+                continue;
+            }
             let wu: Vec<usize> = w_callees[widx].iter().copied().filter(|c| !win_to_lin.contains_key(c)).collect();
             let lu: Vec<usize> = l_callees[lidx].iter().copied().filter(|c| !lin_to_win.contains_key(c)).collect();
             if wu.len() > 1 && wu.len() <= 8 && lu.len() > 1 && lu.len() <= 8 {
                 for &wc in &wu {
                     for &lc in &lu {
                         if size_compatible(win.funcs[wc].size(), lin.functions[lc].size) {
-                            *nbr_votes.entry(wc).or_default().entry(lc).or_insert(0) += 1;
+                            *nbr_w_to_l.entry(wc).or_default().entry(lc).or_insert(0) += 1;
+                            *nbr_l_to_w.entry(lc).or_default().entry(wc).or_insert(0) += 1;
                         }
                     }
                 }
             }
         }
-        for (wc, lmap) in nbr_votes {
-            let mut top: Vec<(usize, usize)> = lmap.into_iter().collect();
+        let best_clear = |map: &HashMap<usize, usize>| -> Option<(usize, usize)> {
+            let mut top: Vec<(usize, usize)> = map.iter().map(|(&k, &v)| (k, v)).collect();
             top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            let clear_winner = (top.len() == 1 && top[0].1 >= 3) || (top.len() >= 2 && top[0].1 >= 4 && top[0].1 >= top[1].1 * 2);
-            if clear_winner {
-                *votes.entry((wc, top[0].0)).or_insert(0) += top[0].1;
+            let ok = (top.len() == 1 && top[0].1 >= 3) || (top.len() >= 2 && top[0].1 >= 4 && top[0].1 >= top[1].1 * 2);
+            ok.then(|| top[0])
+        };
+        for (wc, lmap) in &nbr_w_to_l {
+            if let Some((lc, sc)) = best_clear(lmap) {
+                if nbr_l_to_w.get(&lc).and_then(best_clear).is_some_and(|(back_w, _)| back_w == *wc) {
+                    *total_votes.entry((*wc, lc)).or_insert(0) += sc;
+                    *high_votes.entry((*wc, lc)).or_insert(0) += sc;
+                }
             }
         }
 
-        let mut ranked: Vec<((usize, usize), usize)> = votes.into_iter().filter(|&(_, sc)| sc >= 3).collect();
+        let mut ranked: Vec<((usize, usize), usize)> = total_votes.into_iter().filter(|&(_, sc)| sc >= 3).collect();
         ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
         let mut added = 0usize;
@@ -205,7 +282,8 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
             if win_to_lin.contains_key(&wc) || lin_to_win.contains_key(&lc) {
                 continue;
             }
-            let conf = if sc >= 6 { Confidence::High } else { Confidence::Medium };
+            let hsc = high_votes.get(&(wc, lc)).copied().unwrap_or(0);
+            let conf = if hsc >= 6 { Confidence::High } else { Confidence::Medium };
             win_to_lin.insert(wc, (lc, conf, format!("cg_r{round}(v={sc})")));
             lin_to_win.insert(lc, wc);
             added += 1;
@@ -223,7 +301,7 @@ pub fn build_alignment(win_path: &Path, win_sha256: &str, lin_path: &Path, lin_s
             continue;
         }
         let wrva = win.funcs[widx].begin_rva;
-        if let Some(code) = win.text_slice(wrva, 16) {
+        if let Some(code) = win.text_slice_up_to(wrva, 16) {
             if let Some((offset, kind)) = decode_short_msvc_getter(code) {
                 getters.push(GetterOffset {
                     class_name: lf.class_name.clone(),
@@ -303,44 +381,47 @@ fn size_compatible(win_size: u64, lin_size: u64) -> bool {
     }
 }
 
-/// Decodes common 2-instruction x64 MSVC member getter sequences (`[rcx + off]; ret`).
+/// Decodes common 2-instruction x64 MSVC member getter sequences (`[rcx + off]; ret`),
+/// rejecting signed negative displacements.
 pub fn decode_short_msvc_getter(code: &[u8]) -> Option<(u32, &'static str)> {
+    let pos_i32 = |b: [u8; 4]| u32::try_from(i32::from_le_bytes(b)).ok();
+    let pos_i8 = |b: u8| u32::try_from(b as i8).ok();
     if code.len() >= 8 {
         if code[0..3] == [0x48, 0x8b, 0x81] && code[7] == 0xc3 {
-            return Some((u32::from_le_bytes([code[3], code[4], code[5], code[6]]), "u64/ptr"));
+            return Some((pos_i32([code[3], code[4], code[5], code[6]])?, "u64/ptr"));
         }
         if code[0..3] == [0x0f, 0xb6, 0x81] && code[7] == 0xc3 {
-            return Some((u32::from_le_bytes([code[3], code[4], code[5], code[6]]), "bool/u8"));
+            return Some((pos_i32([code[3], code[4], code[5], code[6]])?, "bool/u8"));
         }
         if code[0..3] == [0x48, 0x8d, 0x81] && code[7] == 0xc3 {
-            return Some((u32::from_le_bytes([code[3], code[4], code[5], code[6]]), "&field"));
+            return Some((pos_i32([code[3], code[4], code[5], code[6]])?, "&field"));
         }
     }
     if code.len() >= 7 {
         if code[0..2] == [0x8b, 0x81] && code[6] == 0xc3 {
-            return Some((u32::from_le_bytes([code[2], code[3], code[4], code[5]]), "i32/u32"));
+            return Some((pos_i32([code[2], code[3], code[4], code[5]])?, "i32/u32"));
         }
         if code[0..2] == [0x8a, 0x81] && code[6] == 0xc3 {
-            return Some((u32::from_le_bytes([code[2], code[3], code[4], code[5]]), "bool/u8"));
+            return Some((pos_i32([code[2], code[3], code[4], code[5]])?, "bool/u8"));
         }
     }
     if code.len() >= 5 {
         if code[0..3] == [0x48, 0x8b, 0x41] && code[4] == 0xc3 {
-            return Some((u32::from(code[3]), "u64/ptr"));
+            return Some((pos_i8(code[3])?, "u64/ptr"));
         }
         if code[0..3] == [0x0f, 0xb6, 0x41] && code[4] == 0xc3 {
-            return Some((u32::from(code[3]), "bool/u8"));
+            return Some((pos_i8(code[3])?, "bool/u8"));
         }
         if code[0..3] == [0x48, 0x8d, 0x41] && code[4] == 0xc3 {
-            return Some((u32::from(code[3]), "&field"));
+            return Some((pos_i8(code[3])?, "&field"));
         }
     }
     if code.len() >= 4 {
         if code[0..2] == [0x8b, 0x41] && code[3] == 0xc3 {
-            return Some((u32::from(code[2]), "i32/u32"));
+            return Some((pos_i8(code[2])?, "i32/u32"));
         }
         if code[0..2] == [0x8a, 0x41] && code[3] == 0xc3 {
-            return Some((u32::from(code[2]), "bool/u8"));
+            return Some((pos_i8(code[2])?, "bool/u8"));
         }
     }
     None
@@ -384,7 +465,7 @@ impl WinImage {
             return Err(format!("{} is not a PE image", path.display()));
         }
         let pe_off = read_u32(raw, 0x3c) as usize;
-        if pe_off + 24 + 144 > raw.len() || &raw[pe_off..pe_off + 4] != b"PE\0\0" {
+        if pe_off.checked_add(24 + 144).is_none_or(|end| end > raw.len()) || raw.get(pe_off..pe_off + 4) != Some(b"PE\0\0") {
             return Err(format!("{} has a malformed PE header", path.display()));
         }
         let num_sec = usize::from(read_u16(raw, pe_off + 6));
@@ -392,14 +473,23 @@ impl WinImage {
         if opt_size < 144 || read_u16(raw, pe_off + 24) != 0x20b {
             return Err(format!("{} is not a PE32+ image", path.display()));
         }
+        let num_dirs = read_u32(raw, pe_off + 24 + 108);
+        if num_dirs <= 3 {
+            return Err(format!("{} has no exception data directory", path.display()));
+        }
         let image_base = read_u64(raw, pe_off + 24 + 24);
-        let exc_rva = read_u32(raw, pe_off + 24 + 112 + 24) as u64;
+        let exc_rva = u64::from(read_u32(raw, pe_off + 24 + 112 + 24));
         let exc_size = read_u32(raw, pe_off + 24 + 112 + 28) as usize;
+
+        let sec_off = pe_off.checked_add(24).and_then(|v| v.checked_add(opt_size)).ok_or("PE section table offset overflow")?;
+        let sec_bytes = num_sec.checked_mul(40).ok_or("PE section count overflow")?;
+        if sec_off.checked_add(sec_bytes).is_none_or(|end| end > raw.len()) {
+            return Err(format!("{} has truncated PE section headers", path.display()));
+        }
 
         let mut text_sec = None;
         let mut rdata_sec = None;
         let mut sections: Vec<(u64, u64, usize, usize)> = Vec::with_capacity(num_sec);
-        let sec_off = pe_off + 24 + opt_size;
         for i in 0..num_sec {
             let o = sec_off + i * 40;
             let name = std::str::from_utf8(&raw[o..o + 8]).unwrap_or("").trim_end_matches('\0');
@@ -416,27 +506,29 @@ impl WinImage {
         }
         let (text_va, text_vs, text_rp, text_rs) = text_sec.ok_or("PE missing .text section")?;
         let (rdata_va, _rdata_vs, rdata_rp, rdata_rs) = rdata_sec.ok_or("PE missing .rdata section")?;
-        let text_bytes = raw[text_rp..text_rp + text_rs].to_vec();
-        let rdata_bytes = raw[rdata_rp..rdata_rp + rdata_rs].to_vec();
+        let text_bytes = raw.get(text_rp..text_rp.checked_add(text_rs).ok_or("PE .text overflow")?).ok_or("PE .text out of bounds")?.to_vec();
+        let rdata_bytes = raw.get(rdata_rp..rdata_rp.checked_add(rdata_rs).ok_or("PE .rdata overflow")?).ok_or("PE .rdata out of bounds")?.to_vec();
 
         // Parse .pdata RUNTIME_FUNCTION entries.
         let pdata_off = sections
             .iter()
-            .find_map(|&(va, _, rp, rs)| (exc_rva >= va && exc_rva < va + rs as u64).then_some(rp + (exc_rva - va) as usize))
+            .find_map(|&(va, _, rp, rs)| (exc_rva >= va && exc_rva < va.saturating_add(rs as u64)).then(|| rp.checked_add((exc_rva - va) as usize)).flatten())
             .ok_or("PE missing .pdata section")?;
+        let pdata_slice = raw.get(pdata_off..pdata_off.checked_add(exc_size).ok_or("PE .pdata size overflow")?).ok_or("PE .pdata section out of bounds")?;
         let mut pdata_map: BTreeMap<u64, u64> = BTreeMap::new();
-        for chunk in raw[pdata_off..pdata_off + exc_size].chunks_exact(12) {
+        for chunk in pdata_slice.chunks_exact(12) {
             let b = u64::from(read_u32(chunk, 0));
             let e = u64::from(read_u32(chunk, 4));
             if b != 0 && e > b {
                 pdata_map.insert(b, e);
             }
         }
+        let in_pdata = |rva: u64| -> bool { pdata_map.range(..=rva).next_back().is_some_and(|(_, &e)| rva < e) };
 
         // Collect all aligned .rdata targets referenced by RIP-relative LEA in .text (vtable candidates).
         let mut lea_rdata: BTreeSet<u64> = BTreeSet::new();
         for_each_rip_lea(&text_bytes, text_va, |_, target_rva| {
-            if target_rva >= rdata_va && target_rva < rdata_va + rdata_rs as u64 && (target_rva & 7) == 0 {
+            if target_rva >= rdata_va && target_rva < rdata_va.saturating_add(rdata_rs as u64) && (target_rva & 7) == 0 {
                 lea_rdata.insert(target_rva);
             }
         });
@@ -453,9 +545,9 @@ impl WinImage {
                 }
                 let fva = read_u64(&rdata_bytes, pos);
                 let Some(frva) = fva.checked_sub(image_base) else { break };
-                if frva >= text_va && frva < text_va + text_vs {
+                if frva >= text_va && frva < text_va.saturating_add(text_vs) {
                     slots.push(frva);
-                    if !pdata_map.contains_key(&frva) {
+                    if !in_pdata(frva) {
                         leaf_candidates.insert(frva);
                     }
                     pos += 8;
@@ -468,9 +560,11 @@ impl WinImage {
             }
         }
 
-        // Direct E8 call targets pointing to 16-byte-aligned addresses outside .pdata are leaf functions.
+        // Direct E8 call targets pointing to 16-byte-aligned addresses outside any
+        // `.pdata` function body are leaf functions (excluding interior addresses
+        // prevents bogus bytes inside `.pdata` bodies from shadowing real functions).
         for_each_rel32_call(&text_bytes, text_va, |_, target_rva| {
-            if target_rva >= text_va && target_rva < text_va + text_vs && (target_rva & 0x0f) == 0 && !pdata_map.contains_key(&target_rva) {
+            if target_rva >= text_va && target_rva < text_va.saturating_add(text_vs) && (target_rva & 0x0f) == 0 && !in_pdata(target_rva) {
                 leaf_candidates.insert(target_rva);
             }
         });
@@ -508,6 +602,12 @@ impl WinImage {
     fn text_slice(&self, rva: u64, len: usize) -> Option<&[u8]> {
         let off = usize::try_from(rva.checked_sub(self.text_va)?).ok()?;
         self.text_bytes.get(off..off.checked_add(len)?)
+    }
+
+    fn text_slice_up_to(&self, rva: u64, max_len: usize) -> Option<&[u8]> {
+        let off = usize::try_from(rva.checked_sub(self.text_va)?).ok()?;
+        let end = off.saturating_add(max_len).min(self.text_bytes.len());
+        (off < end).then(|| &self.text_bytes[off..end])
     }
 }
 
@@ -573,7 +673,7 @@ fn collect_linux_strings(lin: &ElfImage) -> (HashMap<String, usize>, HashMap<usi
     let starts: Vec<u64> = lin.functions.iter().map(|f| f.va).collect();
     let func_at = |va: u64| -> Option<usize> {
         let idx = starts.partition_point(|&s| s <= va).checked_sub(1)?;
-        (va < lin.functions[idx].va + lin.functions[idx].size).then_some(idx)
+        (va < lin.functions[idx].va.saturating_add(lin.functions[idx].size)).then_some(idx)
     };
 
     let mut str_to_funcs: HashMap<String, HashSet<usize>> = HashMap::new();
@@ -644,15 +744,19 @@ fn collect_lin_vtable_writers(lin: &ElfImage) -> HashMap<u64, BTreeSet<usize>> {
     let starts: Vec<u64> = lin.functions.iter().map(|f| f.va).collect();
     let func_at = |va: u64| -> Option<usize> {
         let idx = starts.partition_point(|&s| s <= va).checked_sub(1)?;
-        (va < lin.functions[idx].va + lin.functions[idx].size).then_some(idx)
+        (va < lin.functions[idx].va.saturating_add(lin.functions[idx].size)).then_some(idx)
     };
     let mut out: HashMap<u64, BTreeSet<usize>> = HashMap::new();
     if lin.text_bytes.len() >= 7 {
         for i in 0..=lin.text_bytes.len() - 7 {
-            // `mov qword ptr [reg], imm32` (48 c7 00..07 imm32) or `mov reg, imm32` (b8..bf imm32)
+            // `mov qword ptr [reg], imm32` (48 c7 00..07 excluding SIB 0x04 / RIP-rel 0x05) or `mov reg, imm32` (b8..bf imm32)
             let imm_opt = if (0xb8..=0xbf).contains(&lin.text_bytes[i]) {
                 Some(u64::from(read_u32(&lin.text_bytes, i + 1)))
-            } else if lin.text_bytes[i] == 0x48 && lin.text_bytes[i + 1] == 0xc7 && (lin.text_bytes[i + 2] & 0xf8) == 0x00 {
+            } else if lin.text_bytes[i] == 0x48
+                && lin.text_bytes[i + 1] == 0xc7
+                && (lin.text_bytes[i + 2] & 0xf8) == 0x00
+                && !matches!(lin.text_bytes[i + 2], 0x04 | 0x05)
+            {
                 Some(u64::from(read_u32(&lin.text_bytes, i + 3)))
             } else {
                 None
@@ -727,5 +831,8 @@ mod tests {
         assert_eq!(decode_short_msvc_getter(&[0x48, 0x8b, 0x41, 0x38, 0xc3, 0xcc, 0xcc, 0xcc]), Some((0x38, "u64/ptr")));
         assert_eq!(decode_short_msvc_getter(&[0x48, 0x8d, 0x81, 0x50, 0x0a, 0x00, 0x00, 0xc3]), Some((0xa50, "&field")));
         assert_eq!(decode_short_msvc_getter(&[0x48, 0x89, 0x5c, 0x24, 0x08, 0xc3]), None);
+        // Reject signed negative displacements (`[rcx - 8]` = 0xf8, `[rcx - 4]` = 0xfffffffc).
+        assert_eq!(decode_short_msvc_getter(&[0x48, 0x8b, 0x41, 0xf8, 0xc3]), None);
+        assert_eq!(decode_short_msvc_getter(&[0x8b, 0x81, 0xfc, 0xff, 0xff, 0xff, 0xc3]), None);
     }
 }

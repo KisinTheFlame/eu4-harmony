@@ -28,6 +28,8 @@ pub fn bridge_hash() -> String {
 #[derive(Debug, Clone, Serialize)]
 pub struct DecompileTarget {
     pub rva: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub absolute_va: bool,
     pub pdata_start: Option<u64>,
     pub allow_transient_recovery: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,7 +162,7 @@ pub fn init_project(toolchain: &Toolchain, layout: &ProjectLayout, module_path: 
         return Err(format!("Ghidra finished without creating {}", layout.ghidra_project_dir.join("harmony.gpr").display()));
     }
 
-    let marker = config::new_ready_marker(&layout.module_name, &layout.sha256, image_base, image_size);
+    let marker = config::new_ready_marker(&layout.module_name, &layout.program_name, &layout.sha256, image_base, image_size);
     let json = serde_json::to_string_pretty(&marker).map_err(|e| e.to_string())?;
     atomic_write(&layout.ready_path, &format!("{json}\n"))?;
     Ok(marker)
@@ -236,7 +238,7 @@ pub fn decompile_oneshot(
         layout.ghidra_project_dir.display().to_string(),
         "harmony".to_string(),
         "-process".to_string(),
-        layout.module_name.clone(),
+        layout.program_name.clone(),
         "-noanalysis".to_string(),
         "-readOnly".to_string(),
         "-log".to_string(),
@@ -399,7 +401,7 @@ fn ensure_warm_server_locked(toolchain: &Toolchain, layout: &ProjectLayout) -> R
         layout.ghidra_project_dir.display().to_string(),
         "harmony".to_string(),
         "-process".to_string(),
-        layout.module_name.clone(),
+        layout.program_name.clone(),
         "-noanalysis".to_string(),
         "-readOnly".to_string(),
         "-log".to_string(),

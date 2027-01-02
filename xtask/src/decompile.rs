@@ -56,7 +56,7 @@ pub fn run(raw: &[String]) -> Result<()> {
 
     let toolchain = config::resolve_toolchain(&dev_dir)?;
     let (module_path, module_name) = if parsed.linux {
-        let p = crate::sym::cache::discover_linux_binary(&dev_dir).ok_or_else(|| crate::sym::cache::missing_linux_binary_guide(&dev_dir))?;
+        let p = crate::sym::cache::discover_linux_binary(&dev_dir)?.ok_or_else(|| crate::sym::cache::missing_linux_binary_guide(&dev_dir))?;
         (p, String::from("eu4-linux"))
     } else {
         let dir = eu4_harmony_folders::game_dir(parsed.game_dir.as_deref())?;
@@ -66,13 +66,14 @@ pub fn run(raw: &[String]) -> Result<()> {
         }
         (p, parsed.module.clone())
     };
+    let program_name = module_path.file_name().and_then(|n| n.to_str()).unwrap_or(&module_name).to_string();
     let bridge_hash = bridge::bridge_hash();
 
     match parsed.mode {
         Mode::Init { rebuild } => {
             let sha256 = crate::saves::hash_file(&module_path)?;
             config::record_sha256(&dev_dir, &module_path, &sha256);
-            let layout = config::project_layout(&dev_dir, &module_name, &sha256, &bridge_hash);
+            let layout = config::project_layout(&dev_dir, &module_name, &program_name, &sha256, &bridge_hash);
             if !rebuild {
                 if let Some(ready) = layout.read_ready() {
                     println!("already initialized: {} ({}) at {}", ready.module, &ready.sha256[..16.min(ready.sha256.len())], layout.root.display());
@@ -90,7 +91,7 @@ pub fn run(raw: &[String]) -> Result<()> {
         }
         Mode::Query { rvas, oneshot, timeout_seconds, format_options, no_types, sig_spec, type_specs } => {
             let sha256 = config::resolve_cached_sha256(&dev_dir, &module_path)?;
-            let layout = config::project_layout(&dev_dir, &module_name, &sha256, &bridge_hash);
+            let mut layout = config::project_layout(&dev_dir, &module_name, &program_name, &sha256, &bridge_hash);
             let ready = layout.read_ready().ok_or_else(|| {
                 let flag = if parsed.linux {
                     String::from(" --linux")
@@ -101,18 +102,12 @@ pub fn run(raw: &[String]) -> Result<()> {
                 };
                 format!("no analyzed Ghidra project for {} ({}); run `cargo xtask decompile --init{flag}` first", module_name, &sha256[..16.min(sha256.len())])
             })?;
+            if let Some(ref recorded_program) = ready.program_name {
+                layout.program_name = recorded_program.clone();
+            }
 
-            let rvas: Vec<u64> = if parsed.linux {
-                let mut resolved = Vec::with_capacity(parsed.raw_targets.len());
-                for raw_t in &parsed.raw_targets {
-                    let va = crate::sym::resolve_linux_target(&dev_dir, parsed.game_dir.as_deref(), raw_t)?;
-                    let rel = va.checked_sub(ready.image_base).ok_or_else(|| format!("Linux VA {va:#x} is below ELF image base {:#x}", ready.image_base))?;
-                    resolved.push(rel);
-                }
-                resolved
-            } else {
-                rvas
-            };
+            let rvas: Vec<u64> =
+                if parsed.linux { crate::sym::resolve_linux_targets(&dev_dir, parsed.game_dir.as_deref(), &parsed.raw_targets)? } else { rvas };
 
             let is_eu4 = !parsed.linux && module_name.eq_ignore_ascii_case("eu4.exe");
             let overlay = if is_eu4 && !no_types { types::load(&crate::repo())? } else { None };
@@ -132,6 +127,7 @@ pub fn run(raw: &[String]) -> Result<()> {
                     .iter()
                     .map(|&rva| DecompileTarget {
                         rva,
+                        absolute_va: parsed.linux,
                         pdata_start: exceptions.as_ref().and_then(|ex| u32::try_from(rva).ok().and_then(|r| ex.primary(r)).map(u64::from)),
                         allow_transient_recovery: true,
                         r#override: query_override.clone(),
@@ -144,7 +140,13 @@ pub fn run(raw: &[String]) -> Result<()> {
                 // mid-function address before `.pdata` is consulted.
                 let initial_targets: Vec<DecompileTarget> = rvas
                     .iter()
-                    .map(|&rva| DecompileTarget { rva, pdata_start: None, allow_transient_recovery: parsed.linux, r#override: query_override.clone() })
+                    .map(|&rva| DecompileTarget {
+                        rva,
+                        absolute_va: parsed.linux,
+                        pdata_start: None,
+                        allow_transient_recovery: parsed.linux,
+                        r#override: query_override.clone(),
+                    })
                     .collect();
                 bridge::decompile_warm(&toolchain, &layout, &initial_targets, timeout_seconds, overlay.as_ref())?
             };
@@ -163,6 +165,7 @@ pub fn run(raw: &[String]) -> Result<()> {
                             let rva = rvas[idx];
                             DecompileTarget {
                                 rva,
+                                absolute_va: false,
                                 pdata_start: exceptions.as_ref().and_then(|ex| u32::try_from(rva).ok().and_then(|r| ex.primary(r)).map(u64::from)),
                                 allow_transient_recovery: true,
                                 r#override: query_override.clone(),
@@ -187,6 +190,9 @@ pub fn run(raw: &[String]) -> Result<()> {
             }
             let symbol_rvas = overlay.as_ref().map_or_else(HashMap::new, types::WireOverlay::symbol_rvas);
 
+            // Keep Linux ELF addresses as absolute VAs and disable low-base hex
+            // literal subtraction (0x400000 would otherwise corrupt ordinary integer constants).
+            let (fmt_base, fmt_size) = if parsed.linux { (0, 0) } else { (image_base, ready.image_size) };
             let mut any_failed = false;
             for (i, item) in results.iter().enumerate() {
                 if !item.ok {
@@ -195,7 +201,7 @@ pub fn run(raw: &[String]) -> Result<()> {
                 if i > 0 {
                     println!();
                 }
-                print!("{}", format::format_item(&module_name, item, image_base, ready.image_size, &index, &symbol_rvas, format_options));
+                print!("{}", format::format_item(&module_name, item, fmt_base, fmt_size, &index, &symbol_rvas, format_options));
             }
             if any_failed {
                 Err("one or more functions failed to decompile".into())
@@ -216,11 +222,11 @@ fn overlay_aligned_symbols(index: &mut addresses::Index, store: &crate::sym::cac
         if aligned.confidence < Confidence::High {
             continue;
         }
-        if let Some(label) = store.short_label(aligned.win_rva, Confidence::High) {
-            let entry = index.entry(aligned.win_rva).or_default();
-            if entry.name.is_empty() {
-                entry.name = format!("[sym] {label}");
-            }
+        let Some(sym) = store.cache.linux_symbols.get(aligned.linux_idx) else { continue };
+        let label = if sym.class_name.is_empty() { sym.method_name.clone() } else { format!("{}::{}", sym.class_name, sym.method_name) };
+        let entry = index.entry(aligned.win_rva).or_default();
+        if entry.name.is_empty() {
+            entry.name = format!("[sym] {label}");
         }
     }
     // Also show medium-confidence match for the queried entry function(s) themselves.
@@ -237,7 +243,7 @@ fn overlay_aligned_symbols(index: &mut addresses::Index, store: &crate::sym::cac
 
 /// Reads PE32+ `(ImageBase, SizeOfImage)` from the file header without reading
 /// or mapping the whole binary.
-fn read_pe_image_bounds(path: &Path) -> Result<(u64, u64)> {
+pub(crate) fn read_pe_image_bounds(path: &Path) -> Result<(u64, u64)> {
     const PE_OPTIONAL_NEEDED: usize = 60;
     let mut file = File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut head = [0u8; 4096];
